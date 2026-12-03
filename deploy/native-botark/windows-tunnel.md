@@ -1,5 +1,27 @@
 # Windows native host tunnel
 
+## Private transit through transit-host
+
+The production Windows route can use two SSH connections. Windows forwards its native host to `127.0.0.1:19474` on transit-host. The relay-host relay forwards its own `127.0.0.1:19475` to that transit-host port. The relay uses the existing Windows API credential at `/etc/aianywhere-botark-relay/windows-token`. The transit-host SSH account accepts only the Windows transit public key. Its own native BotArk service retains `127.0.0.1:19473`.
+
+On Windows, set `$transitHost` to the transit-host hostname or address already present in OpenSSH's `known_hosts`. Set `$admin` to the trusted administrative SSH destination for transit-host. If it uses a dedicated administrative identity, add its `-i` option to the provisioning `ssh` and `scp` commands. The long-running Windows supervisor generates and uses its own restricted transit key.
+
+```powershell
+.\deploy\native-botark\windows-tunnel.ps1 -Action prepare -Transit -RelayHost $transitHost -RelayPort 22
+$nativeDir = Join-Path $env:LOCALAPPDATA 'AIAnywhere\BotArkNative'
+$setup = '/run/aianywhere-windows-transit-setup.sh'
+scp -o StrictHostKeyChecking=yes .\deploy\native-botark\windows-tunnel-relay.sh "${admin}:$setup"
+if ($LASTEXITCODE -ne 0) { throw 'Transit setup upload failed' }
+Get-Content -LiteralPath (Join-Path $nativeDir 'windows-tunnel-transit-ed25519.pub') |
+    ssh -T -o StrictHostKeyChecking=yes $admin "tr -d '\r' | bash $setup --transit"
+if ($LASTEXITCODE -ne 0) { throw 'Transit SSH setup failed' }
+.\deploy\native-botark\windows-tunnel.ps1 -Action register -Transit
+```
+
+The **AI Anywhere Windows BotArk Tunnel via transit-host** shortcut starts the transit supervisor when this Windows user logs in. The supervisor retries at 15-second intervals when SSH exits. Both SSH peers detect lost sessions using 20-second keepalives. Verify the second leg on relay-host using the catalog check below with port `19475`. After switching the relay, run `.\deploy\native-botark\windows-tunnel.ps1 -Action disable` to stop the former direct tunnel and remove its startup shortcut. This retains its dedicated key and configuration for recovery with the direct `register` command.
+
+## Direct connection to the relay
+
 The native Windows BotArk build listens on `127.0.0.1:19473` and reads its API token from `%LOCALAPPDATA%\AIAnywhere\BotArkNative\host.token` by default. The launcher can override this path with `BOTARK_NATIVE_TOKEN_FILE`. A separate SSH process forwards the relay's `127.0.0.1:19474` to that Windows port. The cloud BotArk installation can continue using the relay's `127.0.0.1:19473`. [Build and install the native Windows version](windows.md)
 
 ## Provision
