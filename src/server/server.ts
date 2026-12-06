@@ -566,13 +566,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (action === 'collab.files.remove' && board.fileInUse(payload.projectId, payload.fileId)) throw new Error('collab_file_in_use');
               data = sharedFiles.handle(action, payload);
               changed = action !== 'collab.files.list';
-            } else if (['collab.createProject', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
-              if (meta.account?.role !== 'owner' && (action === 'collab.configureCoordinator' ||
+            } else if (['collab.createProject', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
+              if (meta.account?.role !== 'owner' && (action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
                   (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
               data = board.edit(action, payload, approvedIdentityForRoute,
-                action === 'collab.addPlan' || action === 'collab.configureReview' || payload.webSearch === true ? agentCatalog() : [],
+                action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog() : [],
                 meta.account?.accountId ?? meta.device.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');

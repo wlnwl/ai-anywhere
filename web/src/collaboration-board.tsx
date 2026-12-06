@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { CollabMember, CollabProject, PublicationAgent } from '../../src/shared/collaboration';
+import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type PublicationAgent } from '../../src/shared/collaboration';
+import { defaultRoomResponders } from '../../src/shared/agent-mentions';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
-import { CollaborationRoom } from './collaboration-room';
+import { CollaborationRoom, type RoomAgent } from './collaboration-room';
 import { publicationIssue } from './room-publication';
 import { PublicationWorkbench } from './publication-workbench';
 import { CollaborationFiles } from './collaboration-files';
@@ -210,6 +211,40 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   </main>;
 }
 
+function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
+  project: CollabProject; agents: RoomAgent[]; busy: boolean; canManage: boolean; commit: Commit;
+}) {
+  const [draft, setDraft] = useState<string[]>();
+  const configured = project.roomResponderIds !== undefined;
+  const selected = defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, draft ?? project.roomResponderIds).map(agent => agent.id);
+  const heading = t('聊天室默认回复者', 'Default room responders');
+
+  async function save(ids: string[] | null) {
+    if (await commit('collab.configureRoomResponders', { projectId: project.id, roomResponderIds: ids })) setDraft(undefined);
+  }
+
+  return <section className="collab-section" aria-label={heading}>
+    <h3>{heading}</h3>
+    <p className="collab-help">{configured
+      ? t('当前使用项目名单。', 'Using this project’s selection.')
+      : t('当前由系统自动选择。', 'Using automatic selection.')}{' '}
+      {t(`未 @ 成员时，最多由 ${COLLAB_ROOM_MAX_TARGETS} 个成员回复。清空并保存可关闭自动回复。`,
+        `Up to ${COLLAB_ROOM_MAX_TARGETS} members reply when nobody is mentioned. Save an empty selection to turn off automatic replies.`)}</p>
+    <div className="collab-fields">{agents.map(agent => <label key={agent.id} className="collab-check">
+      <input type="checkbox" value={agent.id} checked={selected.includes(agent.id)}
+        disabled={!canManage || busy || (!selected.includes(agent.id) && selected.length >= COLLAB_ROOM_MAX_TARGETS)}
+        onChange={event => setDraft(event.target.checked ? [...selected, agent.id] : selected.filter(id => id !== agent.id))} />
+      {agent.name}</label>)}</div>
+    {!agents.length && <p className="collab-help">{t('请先在项目中启用 Agent。', 'Enable an agent in this project first.')}</p>}
+    {canManage ? <div className="collab-channel-actions">
+      <button type="button" className="collab-primary" disabled={busy || JSON.stringify(selected) === JSON.stringify(project.roomResponderIds)}
+        onClick={() => void save(selected)}>{t('保存回复者', 'Save responders')}</button>
+      <button type="button" disabled={busy || (!configured && !draft)}
+        onClick={() => void save(null)}>{t('恢复自动选择', 'Restore automatic selection')}</button>
+    </div> : <p className="collab-help">{t('仅团队管理员可更改默认回复者。', 'Only the team owner can change the default responders.')}</p>}
+  </section>;
+}
+
 function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
   project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
@@ -258,9 +293,10 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     if (isBotArkProvider(channel.provider)) return t('已绑定 BotArk 账号', 'BotArk account linked');
     return channel.provider === 'dot' ? t('已配置事件桥', 'Event bridge configured') : t('API 已启用', 'API enabled');
   };
-  const runAgents = catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id))
-    .map(agent => ({ ...agent, name: name(agent.id), online: agent.online ?? onlineIds.includes(agent.id) }));
-  const coordinators = runAgents.filter(agent => agent.online && agent.publicationRead);
+  const projectAgents = catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
+    ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
+  }));
+  const coordinators = projectAgents.filter(agent => agent.online && agent.publicationRead);
   const tasks = project.tasks.filter(task => !task.roomMessageId && !task.publicationId).sort((a, b) => b.createdAt - a.createdAt);
   const loadPatch = async (taskId: string) => (await request<{content: string}>('collab.taskPatch', { projectId: project.id, taskId })).content;
 
@@ -334,10 +370,8 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     <div className="workspace-room-pane" hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
       configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
       useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }}
-      agents={catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
-        ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
-      }))} /></div>
-    {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={runAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
+      agents={projectAgents} /></div>
+    {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={projectAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
       selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch}
       request={request} attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
     <section className="workspace-form-pane" hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
@@ -397,6 +431,8 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     </section>
     <section className="workspace-form-pane" hidden={tab !== 'settings'} aria-label={t('项目设置', 'Project settings')}>
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
+    <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={projectAgents}
+      busy={busy} canManage={canManageChannels} commit={commit} />
     <section className="collab-section">
       <h3>{t('执行设备', 'Workers')}</h3>
       <button type="button" className="collab-add-agent" onClick={connectAgent}>{t('连接其他 Agent', 'Connect another agent')}</button>

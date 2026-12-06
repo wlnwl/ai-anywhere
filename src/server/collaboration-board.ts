@@ -793,7 +793,7 @@ export class CollaborationBoard {
       return agent;
     });
     if (webSearch && (!explicit.length || explicit.some(agent => !agent.webSearch))) throw new Error('collab_web_search_unavailable');
-    const invited = explicit.length || webSearch || !text.trim() ? explicit : defaultRoomResponders(members, COLLAB_ROOM_MAX_TARGETS);
+    const invited = explicit.length || webSearch || !text.trim() ? explicit : defaultRoomResponders(members, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
     const ids = invited.map(agent => agent.id);
     const createdAt = Date.now();
     messages.push({ id, authorId: author.id, authorName: author.name, text, createdAt, targetDeviceIds: ids,
@@ -844,6 +844,17 @@ export class CollaborationBoard {
         }
         project.coordinatorId = id;
       }
+    } else if (action === 'collab.configureRoomResponders') {
+      const ids = payload.roomResponderIds;
+      if (ids === null) delete project.roomResponderIds;
+      else {
+        if (!Array.isArray(ids) || ids.length > COLLAB_ROOM_MAX_TARGETS || new Set(ids).size !== ids.length) {
+          throw new Error('collab_room_invalid_targets');
+        }
+        const members = roomMembers(project, state.bindings[project.id], agents, identityForRoute);
+        if (ids.some(id => !members.some(member => member.id === id))) throw new Error('collab_unknown_target');
+        project.roomResponderIds = [...ids];
+      }
     } else if (action === 'collab.configureReview') {
       const id = payload.reviewDeviceId === null ? undefined : textField(payload.reviewDeviceId, 128);
       if (id && (id.startsWith('api:') || !project.members.some(member => member.deviceId === id && member.enabled) ||
@@ -861,6 +872,9 @@ export class CollaborationBoard {
       const existing = project.members.findIndex(member => member.deviceId === deviceId);
       if (existing >= 0) project.members.splice(existing, 1);
       const identity = remove ? undefined : identityForRoute(deviceId);
+      if (project.roomResponderIds?.includes(deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
+        project.roomResponderIds = project.roomResponderIds.filter(id => id !== deviceId);
+      }
       if (deviceId === project.coordinatorId && (!payload.enabled || state.bindings[project.id]['route:' + deviceId] !== identity)) {
         delete project.coordinatorId;
       }

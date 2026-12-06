@@ -75,6 +75,10 @@ test('owner-managed API workers run selected jobs and dependent plan steps throu
   const bind = { projectId, deviceId:a.id, enabled:true };
   assert.equal((await rpc(member, 'collab.configureMember', bind)).error, 'account_forbidden');
   for (const deviceId of [a.id, b.id]) assert.equal((await rpc(owner, 'collab.configureMember', {...bind, deviceId})).ok, true);
+  const roomSettings = { projectId, roomResponderIds: [b.id, a.id] };
+  assert.equal((await rpc(member, 'collab.configureRoomResponders', roomSettings)).error, 'account_forbidden');
+  assert.equal((await rpc(owner, 'collab.configureRoomResponders', roomSettings)).ok, true);
+  assert.deepEqual((await rpc(member, 'collab.list')).data.projects[0].roomResponderIds, roomSettings.roomResponderIds);
   assert.equal((await rpc(owner, 'agent.remove', {id:a.id})).error,'agent_channel_in_use');
 
   const add = async (title: string, targetDeviceId?: string) => {

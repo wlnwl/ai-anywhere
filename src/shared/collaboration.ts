@@ -123,6 +123,7 @@ export type CollabProject = {
   name: string;
   context: string;
   members: CollabMember[];
+  roomResponderIds?: string[];
   roomMessages?: CollabRoomMessage[];
   publications?: CollabPublication[];
   reviewDeviceId?: string;

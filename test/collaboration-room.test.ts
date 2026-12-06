@@ -292,3 +292,54 @@ test('muse and dot assistants reply directly without @ while other members still
   void projectId;
   void resolve;
 });
+
+test('a project can choose, disable and reset automatic room replies without changing explicit invitations', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'anywhere-room-responders-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const members = [...agents, { id: 'dot', name: 'Dot', aliases: [], runtime: 'botark-dot', webSearch: false }];
+  const { board, projectId, directory, resolve, send } = createRoom(members, path);
+  const configure = (roomResponderIds: unknown) =>
+    board.edit('collab.configureRoomResponders', { projectId, roomResponderIds }, resolve, members);
+  const talk = (text: string, options = {}) => send(text, options).roomMessages!.at(-1)!.targetDeviceIds;
+  assert.deepEqual(talk('Before configuration'), ['dot']);
+  configure(['agy', 'codex']);
+  assert.deepEqual(new CollaborationBoard(path, () => [], directory).list().projects[0].roomResponderIds, ['agy', 'codex']);
+  const messageId = randomUUID();
+  assert.deepEqual(talk('After configuration', { messageId }), ['agy', 'codex']);
+  assert.deepEqual(talk('Explicit invitation to @Dot'), ['dot']);
+  assert.deepEqual(talk('Use search', { targetDeviceIds: ['codex'], webSearch: true }), ['codex']);
+  assert.throws(() => talk('Search', { webSearch: true }), /web_search_unavailable/);
+  const attachment = { projectId, id: randomUUID(), name: 'note.txt', size: 5, sha256: 'a'.repeat(64), createdAt: Date.now() };
+  const attached = board.sendRoomMessage({ projectId, messageId: randomUUID(), text: '' }, { id: 'alice', name: 'Alice' }, members, resolve, [attachment]);
+  assert.deepEqual(attached.project.roomMessages!.at(-1)!.targetDeviceIds, []);
+
+  configure([]);
+  assert.deepEqual(talk('Auto replies off'), []);
+  assert.deepEqual(talk('Manual only', { targetDeviceIds: ['codex'] }), ['codex']);
+  const replay = send('After configuration', { messageId });
+  assert.deepEqual(replay.roomMessages!.find(message => message.id === messageId)?.targetDeviceIds, ['agy', 'codex']);
+  assert.equal(replay.tasks.filter(task => task.roomMessageId === messageId).length, 2);
+  configure(null);
+  assert.equal(board.list().projects[0].roomResponderIds, undefined);
+  assert.deepEqual(talk('Back to default'), ['dot']);
+});
+
+test('room settings reject invalid or unbound members and never substitute another automatic responder', () => {
+  const members = [...agents, { id: 'dot', name: 'Dot', aliases: [], runtime: 'botark-dot', webSearch: false }];
+  const { board, projectId, identities, resolve, send } = createRoom(members);
+  const configure = (roomResponderIds: unknown) => board.edit('collab.configureRoomResponders', { projectId, roomResponderIds }, resolve, members);
+  for (const invalid of [undefined, 'agy', ['agy', 'agy'], ['a', 'b', 'c', 'd', 'e']]) {
+    assert.throws(() => configure(invalid), /collab_room_invalid_targets/);
+  }
+  assert.throws(() => configure(['unknown']), /collab_unknown_target/);
+  configure(['agy']);
+  identities.set('agy', 'other-key');
+  assert.throws(() => configure(['agy']), /collab_unknown_target/);
+  assert.deepEqual(send('Key changed').roomMessages!.at(-1)!.targetDeviceIds, []);
+  board.edit('collab.configureMember', { projectId, deviceId: 'agy', enabled: true, workspace: '/repo' }, resolve);
+  assert.deepEqual(board.list().projects[0].roomResponderIds, []);
+  assert.deepEqual(send('Replacement device').roomMessages!.at(-1)!.targetDeviceIds, []);
+  const other = board.edit('collab.createProject', { name: 'Second' }, resolve).project.id;
+  assert.throws(() => board.edit('collab.configureRoomResponders', { projectId: other, roomResponderIds: ['codex'] }, resolve, members), /collab_unknown_target/);
+});

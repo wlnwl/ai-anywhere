@@ -4,8 +4,11 @@ export function isAutoRoomResponder(agent: Pick<AgentMentionTarget, 'runtime'>) 
   return agent.runtime === 'botark-muse' || agent.runtime === 'botark-dot';
 }
 
-export function defaultRoomResponders<T extends Pick<AgentMentionTarget, 'runtime'>>(agents: readonly T[], limit: number) {
-  return agents.filter(isAutoRoomResponder).slice(0, limit);
+export function defaultRoomResponders<T extends Pick<AgentMentionTarget, 'id' | 'runtime'>>(
+  agents: readonly T[], limit: number, roomResponderIds?: readonly string[]
+) {
+  if (!roomResponderIds) return agents.filter(isAutoRoomResponder).slice(0, limit);
+  return roomResponderIds.flatMap(id => agents.find(agent => agent.id === id) ?? []).slice(0, limit);
 }
 
 function normalizeLabel(value: string) {
