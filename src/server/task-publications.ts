@@ -60,7 +60,7 @@ export function planPublication(project: CollabProject, pub: CollabPublication, 
     'An API planner has no local checkout. Use only supplied material. If essential context or known file paths are missing, return {"blocker":"what is needed"} instead of inventing them.',
     'Meet the published goal and acceptance criteria as written. If a code change is required and no qualified writer can perform it, return a concrete blocker explaining what is missing. A report or documentation alone cannot fulfill an implementation request.',
     'Write titles, deliverables and blocker explanations in the publisher’s requested language, defaulting to the language of the goal. Keep JSON keys, IDs and permission values exactly as specified.',
-    'Return one JSON object with steps and reviewerId.',
+    'Return one JSON object with steps, reviewerId and optionally brief. The brief may suggest constraints and observable acceptance criteria where the publisher left them blank. Keep the publisher’s stated requirements intact.',
     'Each of 1–8 steps has key, title, assigneeId, permission ("read" or "write"), paths (repo-relative files/directories, no globs), dependsOn (step keys), deliverable.',
     ...(pub.mode === 'compare' ? ['Propose 2–8 independent alternative implementations of the same goal. Each candidate needs a distinct write-capable assignee, the exact same allowed paths and baseline, and an empty dependsOn array. Choose a separate reviewer for whichever candidate the author selects.'] : []),
     'Select the minimum necessary permissions. Assign one independent reviewer outside all work steps, preferring eligible AGY. Write steps require actual matching Git baselines. Do not invent members or paths.',
@@ -110,7 +110,11 @@ export function proposePublication(pub: CollabPublication, result: string, membe
     return;
   }
   try {
-    pub.plan = parsePublicationPlan(result, members, pub.mode);
+    const plan = parsePublicationPlan(result, members, pub.mode);
+    if (plan.brief) {
+      plan.brief = { constraints: pub.constraints || plan.brief.constraints, acceptance: pub.acceptance || plan.brief.acceptance };
+    }
+    pub.plan = plan;
     pub.status = 'proposed';
     delete pub.blocker;
   } catch (e) {
@@ -125,8 +129,8 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
   pub.round = previousReview ? (pub.round ?? 1) + 1 : 1;
   const brief = JSON.stringify({
     goal: pub.goal,
-    constraints: pub.constraints,
-    acceptance: pub.acceptance,
+    constraints: plan.brief?.constraints ?? pub.constraints,
+    acceptance: plan.brief?.acceptance ?? pub.acceptance,
     ...(previousReview && { previousReview: previousReview.result.slice(0, 4000) })
   });
   for (const step of plan.steps) {
@@ -136,6 +140,7 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
     task.publicationRound = pub.round;
     task.expectedOutput = step.deliverable;
     if (step.attachmentIds?.length) task.publicationAttachmentIds = step.attachmentIds;
+    if (step.fileIds?.length) task.fileIds = step.fileIds;
     task.scope = step.paths.join('\n');
     task.prerequisiteIds = step.dependsOn.map((k) => ids.get(k)!);
     if (step.permission === 'write') {
@@ -155,7 +160,8 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
 }
 
 export function queuePublicationReview(project: CollabProject, pub: CollabPublication, taskIds: string[]) {
-  const brief = JSON.stringify({ goal: pub.goal, constraints: pub.constraints, acceptance: pub.acceptance });
+  const brief = JSON.stringify({ goal: pub.goal, constraints: pub.plan?.brief?.constraints ?? pub.constraints,
+    acceptance: pub.plan?.brief?.acceptance ?? pub.acceptance });
   const review = taskFor(pub, 'review', pub.plan!.reviewerId, checkReview + '\n' + brief);
   review.title = 'Review · ' + pub.goal.slice(0, 145);
   review.prerequisiteIds = taskIds;

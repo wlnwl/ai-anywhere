@@ -1,5 +1,6 @@
 .room-attachment-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
 .room-attachment-picker input[hidden] { display: none; }
+@media (pointer: coarse) { .room-attachment-picker .room-drop-label { display: none; } }
 .room-attachment-picker .room-attachments { flex-basis: 100%; max-height: min(9rem, 24dvh); overflow-y: auto; }
 .room-attachments { list-style: none; display: grid; gap: 6px; padding: 0; margin: 6px 0; }
 .room-attachments li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; padding: 6px 8px;

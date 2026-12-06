@@ -133,6 +133,10 @@ export class RoomAttachments {
     try { name = typeof encoded === 'string' ? decodeURIComponent(encoded).normalize('NFC') : ''; }
     catch { throw new HttpError(400, 'room_attachment_name_invalid'); }
     if (!name || safeUploadName(name) !== name) throw new HttpError(400, 'room_attachment_name_invalid');
+    const requestedId = req.headers['x-attachment-id'];
+    if (requestedId !== undefined && (typeof requestedId !== 'string' || !idPattern.test(requestedId))) {
+      throw new HttpError(400, 'room_attachment_selection_invalid');
+    }
     if (Number(req.headers['content-length']) > ROOM_ATTACHMENT_MAX_BYTES) throw new HttpError(413, 'room_attachment_too_large');
     const chunks: Buffer[] = [];
     let size = 0;
@@ -143,10 +147,10 @@ export class RoomAttachments {
     }
     const bytes = Buffer.concat(chunks, size);
     const files = this.files(projectId);
-    const metadata: RoomAttachment = { id: randomUUID(), projectId, name, size,
+    const metadata: RoomAttachment = { id: requestedId ?? randomUUID(), projectId, name, size,
       sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: Date.now() };
     const dir = this.projectDir(projectId);
-    const pending = dir && join(dir, '.pending-' + metadata.id);
+    const pending = dir && join(dir, '.pending-' + randomUUID());
     try {
       if (pending) {
         mkdirSync(pending, { recursive: true, mode: 0o700 });
@@ -154,6 +158,11 @@ export class RoomAttachments {
       }
       // Another upload or a membership change may have completed while reading/writing the body.
       this.authorize(projectId, req.headers.authorization);
+      const existing = files.get(metadata.id)?.metadata;
+      if (existing) {
+        if (existing.sha256 !== metadata.sha256 || existing.name !== metadata.name) throw new HttpError(409, 'room_attachment_id_conflict');
+        return existing;
+      }
       if (files.size >= ROOM_ATTACHMENT_MAX_FILES ||
           [...files.values()].reduce((sum, file) => sum + file.metadata.size, size) > ROOM_ATTACHMENT_MAX_PROJECT_BYTES) {
         throw new HttpError(409, 'room_attachment_project_full');

@@ -58,12 +58,14 @@ export function RoomAttachmentPicker({ access, files, add, remove, busy, uploadi
 }) {
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
+  const [failed, setFailed] = useState<File[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const transfer = useRef<AbortController | null>(null);
+  const uploadIds = useRef(new WeakMap<File, string>());
   useEffect(() => () => transfer.current?.abort(), []);
 
   async function upload(selected: File[]) {
-    if (!selected.length || transfer.current) return;
+    if (!selected.length || busy || transfer.current) return;
     const controller = new AbortController();
     transfer.current = controller;
     setError('');
@@ -73,17 +75,25 @@ export function RoomAttachmentPicker({ access, files, add, remove, busy, uploadi
         setError(t('每条消息最多添加 8 个附件。', 'Attach up to 8 files per message.'));
         return;
       }
+      setFailed(previous => previous.filter(file => !selected.includes(file)));
       for (const [index, file] of selected.entries()) {
         setProgress(t('正在上传', 'Uploading') + ' ' + (index + 1) + '/' + selected.length + ' · ' + file.name);
         try {
           if (file.size > ROOM_ATTACHMENT_MAX_BYTES) throw new Error('room_attachment_too_large');
+          const id = uploadIds.current.get(file) ?? crypto.randomUUID();
+          uploadIds.current.set(file, id);
           const response = await access('', { method: 'POST', signal: controller.signal, body: file,
-            headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(file.name) } });
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(file.name), 'X-Attachment-Id': id } });
           const { attachment }: { attachment: RoomAttachment } = await response.json();
-          if (!controller.signal.aborted) add(attachment);
+          controller.signal.throwIfAborted();
+          add(attachment);
         } catch (reason) {
-          if (controller.signal.aborted) break;
+          if (controller.signal.aborted) {
+            setFailed(previous => [...previous, ...selected.slice(index)]);
+            break;
+          }
           setError(file.name + ' · ' + attachmentError(reason));
+          if (file.size <= ROOM_ATTACHMENT_MAX_BYTES) setFailed(previous => [...previous, file]);
         }
       }
     } finally {
@@ -93,10 +103,20 @@ export function RoomAttachmentPicker({ access, files, add, remove, busy, uploadi
     }
   }
 
-  return <div className="room-attachment-picker">
+  return <div className="room-attachment-picker" onDragOver={event => {
+    if (event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = busy || uploading ? 'none' : 'copy';
+    }
+  }} onDrop={event => {
+    if (!event.dataTransfer.files.length) return;
+    event.preventDefault();
+    void upload(Array.from(event.dataTransfer.files));
+  }}>
     <button type="button" disabled={busy || uploading || files.length >= ROOM_ATTACHMENT_MAX_PER_MESSAGE} onClick={() => picker.current?.click()}>
       {t('添加附件', 'Attach files')}
     </button>
+    <span className="collab-meta room-drop-label">{t('或将文件拖到这里', 'or drop files here')}</span>
     <input ref={picker} type="file" multiple hidden onChange={event => {
       const input = event.currentTarget;
       void upload(Array.from(input.files ?? []));
@@ -104,6 +124,13 @@ export function RoomAttachmentPicker({ access, files, add, remove, busy, uploadi
     }} />
     {progress && <span role="status">{progress} <button type="button" onClick={() => transfer.current?.abort()}>{t('取消上传', 'Cancel upload')}</button></span>}
     {error && <span role="alert" className="collab-error">{error}</span>}
+    {!uploading && failed.length > 0 && <ul className="room-attachments" aria-label={t('待重试附件', 'Attachments to retry')}>
+      {failed.map((file, index) => <li key={`${file.name}:${file.lastModified}:${index}`}>
+        <span>{file.name}</span><small>{sizeLabel(file.size)}</small>
+        <button type="button" disabled={busy || files.length >= ROOM_ATTACHMENT_MAX_PER_MESSAGE} onClick={() => void upload([file])}>{t('重试上传', 'Retry upload')}</button>
+        <button type="button" disabled={busy} onClick={() => setFailed(previous => previous.filter((_, i) => i !== index))}>{t('移除', 'Remove')}</button>
+      </li>)}
+    </ul>}
     {!!files.length && <ul aria-label={t('待发送附件', 'Draft attachments')} className="room-attachments">
       {files.map(file => <li key={file.id}><span title={file.name}>{file.name}</span><small>{sizeLabel(file.size)}</small>
         <button type="button" disabled={busy} aria-label={t('移除附件 ', 'Remove attachment ') + file.name} onClick={() => remove(file.id)}>
@@ -165,17 +192,18 @@ function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; ac
   </li>;
 }
 
-export function RoomAttachmentList({ files, access }: { files: RoomAttachment[]; access?: AttachmentAccess }) {
+export function RoomAttachmentList({ files, access, useInTask }: { files: RoomAttachment[]; access?: AttachmentAccess; useInTask?(file: RoomAttachment): void }) {
   return <ul className="room-attachments" aria-label={t('消息附件', 'Message attachments')}>
-    {files.map(file => <RoomAttachmentItem key={file.id} file={file} access={access} />)}
+    {files.map(file => <RoomAttachmentItem key={file.id} file={file} access={access} source={useInTask &&
+      <button type="button" onClick={() => useInTask(file)}>{t('用于任务', 'Use in a task')}</button>} />)}
   </ul>;
 }
 
 const historyPageSize = 20;
 const sharedAt = new Intl.DateTimeFormat(dateLocale, { dateStyle: 'medium', timeStyle: 'short' });
 
-export function RoomAttachmentHistory({ id, messages, access, jump, close }: {
-  id: string; messages: CollabRoomMessage[]; access?: AttachmentAccess; jump(messageId: string): void; close(): void;
+export function RoomAttachmentHistory({ id, messages, access, jump, close, useInTask }: {
+  id: string; messages: CollabRoomMessage[]; access?: AttachmentAccess; jump(messageId: string): void; close(): void; useInTask?(file: RoomAttachment): void;
 }) {
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(historyPageSize);
@@ -202,6 +230,7 @@ export function RoomAttachmentHistory({ id, messages, access, jump, close }: {
         <div className="room-file-source"><span>{message.authorName}</span>
           <time dateTime={new Date(message.createdAt).toISOString()}>{sharedAt.format(message.createdAt)}</time>
           <button type="button" onClick={() => jump(message.id)}>{t('查看原消息', 'Go to message')}</button>
+          {useInTask && <button type="button" onClick={() => useInTask(file)}>{t('用于任务', 'Use in a task')}</button>}
         </div>} />)}</ul>}
     {limit < matches.length && <button type="button" onClick={() => setLimit(limit + historyPageSize)}>
       {t('显示更多附件', 'Show more attachments')}</button>}

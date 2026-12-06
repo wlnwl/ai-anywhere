@@ -76,6 +76,33 @@ function setup(path: string | null = null) {
   return { board, projectId, members, directory, view, publish, claim, finish, propose, confirm };
 }
 
+test('an offline default coordinator can be replaced for this run and the publisher can restore a prior validated draft', () => {
+  const { board, projectId, members, view, finish, confirm } = setup();
+  board.edit('collab.configureCoordinator', { projectId, coordinatorId: 'cx' }, key);
+  members[0].online = false;
+  const publicationId = randomUUID();
+  board.publication('collab.publishTask', { projectId, messageId: publicationId, goal: 'Fix sync', constraints: 'Keep the relay compatible' }, owner);
+  const run = () => view().publications![0];
+  const request = (revision: number) => ({ projectId, publicationId, revision });
+  assert.equal(run().status, 'blocked');
+  assert.throws(() => board.publication('collab.replanPublication', { ...request(1), coordinatorId: 'cx' }, owner), /coordinator_unavailable/);
+  board.publication('collab.replanPublication', { ...request(1), coordinatorId: 'second' }, owner);
+  finish('second', JSON.stringify({ steps: [step('repair', 'second')], reviewerId: 'agy',
+    brief: { constraints: 'Change the protocol', acceptance: 'Reconnect after switching networks' } }));
+  assert.equal(view().coordinatorId, 'cx');
+  assert.equal(run().coordinatorId, 'second');
+  const proposed = run().plan!;
+  assert.deepEqual(proposed.brief, { constraints: 'Keep the relay compatible', acceptance: 'Reconnect after switching networks' });
+  board.publication('collab.updatePublicationPlan', { ...request(2), plan: { ...proposed,
+    brief: { ...proposed.brief, acceptance: 'A temporary alternate criterion' } } }, owner);
+  assert.throws(() => board.publication('collab.updatePublicationPlan', { ...request(2), restorePrevious: true }, owner), /stale/);
+  board.publication('collab.updatePublicationPlan', { ...request(3), restorePrevious: true }, owner);
+  assert.deepEqual(run().plan?.brief, proposed.brief);
+  confirm(publicationId, 4);
+  assert.match(view().tasks.find(task => task.publicationRole === 'work')!.instructions, /Reconnect after switching networks/);
+  assert.match(view().tasks.find(task => task.publicationRole === 'review')!.instructions, /Reconnect after switching networks/);
+});
+
 test('publication binds the original author, checked file scopes, disclosed baseline, independent review and a single confirmed task graph', () => {
   const f = setup(),
     id = f.publish(),

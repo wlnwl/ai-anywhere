@@ -36,8 +36,10 @@ export type CollabStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type PublicationStep = {
   key: string; title: string; assigneeId: string; permission: 'read' | 'write'; paths: string[]; dependsOn: string[]; deliverable: string;
   attachmentIds?: string[];
+  fileIds?: string[];
 };
-export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; baseline?: string; layout?: Record<string, { x: number; y: number }> };
+export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; baseline?: string; layout?: Record<string, { x: number; y: number }>;
+  brief?: { constraints: string; acceptance: string } };
 export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean; publicationDelivery?: boolean;
   publicationBaseline?: string; publicationBlocker?: string };
 export type CollabPublication = {
@@ -45,6 +47,7 @@ export type CollabPublication = {
   status: 'planning' | 'blocked' | 'proposed' | 'executing' | 'completed'; createdAt: number; confirmedAt?: number;
   coordinatorId?: string; manual?: boolean; mode?: 'compare'; selectedCandidateId?: string;
   plannerTaskId?: string; plan?: PublicationPlan; blocker?: string; canReplan?: boolean;
+  previousPlan?: { revision: number; plan: PublicationPlan };
   round?: number;
   deliveryTaskId?: string;
   archivedAt?: number;

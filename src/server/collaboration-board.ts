@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
-import { COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
+import { COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
 import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
@@ -304,8 +304,23 @@ export class CollaborationBoard {
 
   fileInUse(projectId: unknown, fileId: unknown) {
     const project = getProject(this.state, projectId);
-    return project.tasks.some(task => (task.status === 'running' || task.status === 'queued') &&
+    return project.publications?.some(run => !run.archivedAt && run.plan?.steps.some(step => step.fileIds?.includes(String(fileId)))) ||
+      project.tasks.some(task => (task.status === 'running' || task.status === 'queued') &&
       (task.reviewOfTaskId ? getTask(project, task.reviewOfTaskId) : task).fileIds.some(id => id === fileId));
+  }
+
+  private publicationInputs(projectId: string, fileIds: string[] = [], attachmentIds: string[] = []) {
+    const shared = fileIds.length ? this.resolveFiles(projectId, fileIds) : [];
+    let attached: CollabFile[] = [];
+    if (attachmentIds.length) {
+      if (!this.roomDirectory?.taskAttachments) throw new Error('room_attachment_not_found');
+      attached = this.roomDirectory.taskAttachments(projectId, attachmentIds);
+    }
+    const files = [...shared, ...attached];
+    if (files.reduce((total, file) => total + Buffer.byteLength(file.text), 0) > COLLAB_TASK_MAX_FILE_BYTES) {
+      throw new Error('collab_task_files_too_large');
+    }
+    return files;
   }
 
   publicationWorkspaces(deviceId: string, identity: string) {
@@ -361,7 +376,7 @@ export class CollaborationBoard {
   }
 
   private publicationIssue(project: CollabProject, task: CollabTask, members: PubMember[]) {
-    return publicationRouteIssue(
+    const issue = publicationRouteIssue(
       project,
       members,
       this.state.publicationSources?.[project.id + '/' + task.publicationId],
@@ -370,6 +385,9 @@ export class CollaborationBoard {
       task.workspaceEdits === true,
       task.gitBaseline
     );
+    // The connector can verify an existing PR against the frozen patch without using the new HEAD.
+    if (issue === 'collab_publication_baseline_mismatch' && task.publicationRole === 'delivery' && task.deliveryTarget) return;
+    return issue;
   }
 
   private publicationView(project: CollabProject, pub: CollabPublication, members: PubMember[]): CollabPublication {
@@ -565,12 +583,15 @@ export class CollaborationBoard {
         if (pub.confirmedAt || (pub.status !== 'proposed' && pub.status !== 'blocked')) {
           throw new Error('collab_publication_not_ready');
         }
-        const plan = validatePublicationPlan(payload.plan, members, pub.mode, true);
+        const restoring = payload.restorePrevious === true;
+        const plan = validatePublicationPlan(restoring ? pub.previousPlan?.plan : payload.plan, members, pub.mode, true);
         const visible = new Set(project.roomMessages?.flatMap(message => message.attachments?.map(item => item.id) ?? []));
-        for (const step of plan.steps) if (step.attachmentIds?.length) {
-          if (!this.roomDirectory?.taskAttachments || step.attachmentIds.some(id => !visible.has(id))) throw new Error('room_attachment_not_found');
-          this.roomDirectory.taskAttachments(project.id, step.attachmentIds);
+        for (const step of plan.steps) {
+          if (!restoring && step.attachmentIds?.some(id => !visible.has(id))) throw new Error('room_attachment_not_found');
+          this.publicationInputs(project.id, step.fileIds, step.attachmentIds);
         }
+        if (pub.plan) pub.previousPlan = { revision: pub.revision, plan: pub.plan };
+        else if (restoring) delete pub.previousPlan;
         pub.plan = plan;
         pub.revision++;
         pub.status = 'proposed';
@@ -616,18 +637,34 @@ export class CollaborationBoard {
         }
         const issue = this.proposalIssue(project, pub, members);
         if (issue) throw new Error(issue);
-        for (const step of pub.plan!.steps) if (step.attachmentIds?.length) {
-          if (!this.roomDirectory?.taskAttachments) throw new Error('room_attachment_not_found');
-          this.roomDirectory.taskAttachments(project.id, step.attachmentIds);
-        }
+        for (const step of pub.plan!.steps) this.publicationInputs(project.id, step.fileIds, step.attachmentIds);
         executePublication(project, pub, previousReview);
         this.commit(state);
         return { project };
       }
       if (action !== 'collab.replanPublication' || !this.publicationView(project, pub, members).canReplan)
         throw new Error('collab_publication_not_replannable');
+      if (payload.manual !== undefined && payload.manual !== true) throw new Error('collab_publication_invalid_plan');
+      if (payload.coordinatorId !== undefined) {
+        const coordinatorId = textField(payload.coordinatorId, 128);
+        if (!members.some(member => member.id === coordinatorId && !publicationMemberIssue(member, false))) {
+          throw new Error('collab_publication_coordinator_unavailable');
+        }
+        pub.coordinatorId = coordinatorId;
+      }
       const prior = project.tasks.find((t) => t.id === pub!.plannerTaskId);
       if (prior?.status === 'queued') failTask(prior, 'Superseded by a new planning attempt.');
+      if (payload.manual === true) {
+        pub.manual = true;
+        pub.status = 'proposed';
+        pub.revision++;
+        delete pub.blocker;
+        delete pub.plannerTaskId;
+        this.commit(state);
+        return { project };
+      }
+      delete pub.manual;
+      if (pub.plan) pub.previousPlan = { revision: pub.revision, plan: pub.plan };
       pub.revision++;
       delete pub.plan;
       delete pub.plannerTaskId;
@@ -933,6 +970,9 @@ export class CollaborationBoard {
       for (const task of project.tasks) {
         if (task.status !== 'queued' || (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
+        if (task.publicationRole === 'delivery' && task.workspaceEdits && task.deliveryTarget && this.state.projects.some(entry =>
+          entry.tasks.some(other => other.status === 'running' && other.publicationRole === 'delivery' && other.workspaceEdits &&
+            other.deliveryTarget?.repo === task.deliveryTarget!.repo && other.deliveryTarget?.base === task.deliveryTarget!.base))) continue;
         if (task.roomReturnForTaskId && this.state.claims[task.roomReturnForTaskId]?.deviceIdentity !== deviceIdentity) continue;
         if (task.webSearch && !capabilities.webSearch) continue;
         if (task.publicationId) {
@@ -963,14 +1003,13 @@ export class CollaborationBoard {
         if (!(error instanceof Error) || error.message !== 'collab_file_missing') throw error;
         files = [];
       }
-    } else files = this.resolveFiles(selected.project.id, selected.task.fileIds);
+    } else files = selected.task.publicationRole === 'work' ? [] : this.resolveFiles(selected.project.id, selected.task.fileIds);
     const state = structuredClone(this.state);
     const project = getProject(state, selected.project.id);
     const task = getTask(project, selected.task.id);
-    if (task.publicationAttachmentIds?.length) {
+    if (task.publicationRole === 'work') {
       try {
-        if (!this.roomDirectory?.taskAttachments) throw new Error('room_attachment_not_found');
-        files = [...files, ...this.roomDirectory.taskAttachments(project.id, task.publicationAttachmentIds)];
+        files = this.publicationInputs(project.id, task.fileIds, task.publicationAttachmentIds);
       } catch {
         failTask(task, 'room_attachment_task_unavailable');
         this.commit(state);
@@ -1227,7 +1266,8 @@ export class CollaborationBoard {
     if (existing.publicationRole === 'delivery' && status === 'completed') {
       const receipt = payload.deliveryReceipt as Partial<PublicationDeliveryReceipt> | undefined;
       const branch = 'aianywhere/delivery-' + existing.id;
-      if (!existing.worktree || !receipt || typeof receipt.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(receipt.commit) ||
+      const recovered = payload.recoveredDelivery === true && existing.deliveryTarget && receipt?.prStatus;
+      if ((!existing.worktree && !recovered) || !receipt || typeof receipt.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(receipt.commit) ||
           receipt.branch !== branch || (existing.deliveryTarget
             ? typeof receipt.pr !== 'string' || !/^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/pull\/\d+$/i.test(receipt.pr) ||
               !receipt.pr.toLowerCase().startsWith('https://github.com/' + existing.deliveryTarget.repo + '/pull/')

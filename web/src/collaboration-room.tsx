@@ -9,7 +9,7 @@ import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 
-export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean };
+export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean; publicationRead?: boolean };
 
 type RoomProps = {
   project: CollabProject;
@@ -23,6 +23,7 @@ type RoomProps = {
   configure(): void;
   connectPersonal?: () => void;
   openRun?(id: string, section?: 'execution'): void;
+  useAttachment?(file: RoomAttachment): void;
   request?: RoomAttachmentRequest;
 };
 
@@ -33,7 +34,7 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, request }: RoomProps) {
+export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request }: RoomProps) {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -186,7 +187,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
             {t('参与 Agent', 'Agents')} · {agents.length}</button></div>
       </header>
       {browsingFiles && <RoomAttachmentHistory id={historyId} messages={messages} access={attachmentAccess}
-        jump={closeHistory} close={() => closeHistory()} />}
+        jump={closeHistory} close={() => closeHistory()} useInTask={useAttachment} />}
       <div ref={timeline} className="room-history" role="log" aria-label={t('讨论记录', 'Conversation history')} aria-live="polite"
         onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 54; }}>
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
@@ -205,7 +206,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
               {message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
               {message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
-              {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} />}
+              {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}
             </div>
           </div>
           {replies.filter(reply => reply.roomMessageId === message.id).map(reply => {
@@ -234,11 +235,11 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
         })}
       </div>
       {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
-        runOptions={coordinatorId ? { coordinatorId, coordinatorName: memberName?.(coordinatorId) ||
-          agents.find(agent => agent.id === coordinatorId)?.name || coordinatorId } : undefined}
+        runOptions={coordinatorId || agents.some(agent => agent.publicationRead) ? { coordinatorId, agents,
+          ...(coordinatorId && { coordinatorName: memberName?.(coordinatorId) || agents.find(agent => agent.id === coordinatorId)?.name || coordinatorId }) } : undefined}
         close={(published, id) => {
         setPublishing(false);
-        if (published && id && coordinatorId && openRun) { openRun(id); return; }
+        if (published && id && openRun && (coordinatorId || agents.some(agent => agent.publicationRead))) { openRun(id); return; }
         if (published) pinned.current = true;
         requestAnimationFrame(() => {
           if (published && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;

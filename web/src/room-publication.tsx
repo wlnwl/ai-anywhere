@@ -6,16 +6,18 @@ import { MessageMarkdown } from './message-markdown';
 import { dateLocale, t } from './i18n';
 
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
+type CoordinatorOption = { id: string; name: string; online?: boolean; publicationRead?: boolean; runtime?: string };
 
 export function PublicationForm({ projectId, busy, commit, close, runOptions }: {
   projectId: string; busy: boolean; commit: Commit; close(published: boolean, id?: string): void;
-  runOptions?: { coordinatorId?: string; coordinatorName?: string };
+  runOptions?: { coordinatorId?: string; coordinatorName?: string; agents?: CoordinatorOption[] };
 }) {
   const [goal, setGoal] = useState('');
   const [constraints, setConstraints] = useState('');
   const [acceptance, setAcceptance] = useState('');
   const [manual, setManual] = useState(false);
   const [compare, setCompare] = useState(false);
+  const [coordinatorId, setCoordinatorId] = useState('');
   const [sending, setSending] = useState(false);
   const submission = useRef({ signature: '', id: '' });
   const canPublish = !busy && !sending && !!goal.trim() && (Boolean(runOptions) || !!acceptance.trim());
@@ -25,7 +27,7 @@ export function PublicationForm({ projectId, busy, commit, close, runOptions }: 
     const task = { projectId, goal: goal.trim(),
       ...((!runOptions || constraints.trim()) && { constraints: constraints.trim() }),
       ...((!runOptions || acceptance.trim()) && { acceptance: acceptance.trim() }),
-      ...(runOptions?.coordinatorId && { coordinatorId: runOptions.coordinatorId }),
+      ...(runOptions && !manual && coordinatorId && { coordinatorId }),
       ...(runOptions && manual && { manual: true }),
       ...(runOptions && compare && { mode: 'compare' }),
     };
@@ -37,7 +39,15 @@ export function PublicationForm({ projectId, busy, commit, close, runOptions }: 
     } finally { setSending(false); }
   }
   return <form className="publication-form collab-fields" aria-label={t('发布团队任务', 'Publish a team task')} onSubmit={publish}>
-    {runOptions?.coordinatorName && <p className="collab-meta">{t('项目总指挥', 'Project coordinator')} · {runOptions.coordinatorName}</p>}
+    {runOptions && !manual && <label>{t('本次总指挥', 'Coordinator for this run')}
+      <select name="coordinatorId" value={coordinatorId} disabled={busy || sending} onChange={event => setCoordinatorId(event.target.value)}>
+        <option value="">{runOptions.coordinatorName ? `${t('项目默认', 'Project default')} · ${runOptions.coordinatorName}` : t('由工作台自动选择', 'Select automatically')}</option>
+        {runOptions.agents?.filter(agent => agent.publicationRead || agent.id === coordinatorId).map(agent =>
+          <option key={agent.id} value={agent.id} disabled={agent.online === false || !agent.publicationRead}>
+            {agent.name}{agent.runtime && ` · ${agent.runtime}`}{agent.online === false && t(' · 离线', ' · Offline')}
+          </option>)}
+      </select>
+    </label>}
     <label>{t('目标', 'Goal')}<textarea name="goal" autoFocus required maxLength={4000} rows={2} value={goal}
       disabled={sending} onChange={event => setGoal(event.target.value)} /></label>
     <label>{t('限制（可选）', 'Constraints (optional)')}<textarea name="constraints" maxLength={2000} rows={2} value={constraints}
@@ -89,7 +99,7 @@ export function publicationIssue(code: string) {
     collab_publication_not_replannable: t('任务当前无法重新规划。', 'This task cannot be replanned in its current state.'),
     collab_publication_coordinator_unavailable: t('总指挥必须是在线并支持规划的项目成员。', 'The coordinator must be an online project member that can plan.'),
     collab_publication_invalid_layout: t('画布位置无效，请重新排列步骤。', 'The canvas layout is invalid. Rearrange the steps.'),
-    collab_publication_invalid_candidates: t('候选需使用不同的写入节点、相同的文件范围和附件，且彼此独立。', 'Candidates need separate write workers, the same file scope and attachments, and independent execution.'),
+    collab_publication_invalid_candidates: t('候选需使用不同的写入节点和相同的文件范围，且彼此独立。', 'Candidates need separate write workers, the same file scope, and independent execution.'),
     collab_publication_invalid_candidate: t('候选补丁已更新或未通过校验，请刷新后重试。', 'The candidate patch has changed or failed validation. Refresh and try again.'),
     collab_publication_candidate_already_selected: t('本轮已经选定候选。', 'A candidate is already selected in this round.'),
     collab_publication_candidate_superseded: t('本轮已选定候选，该分工已结束。', 'A candidate has been selected and this assignment is closed.'),
@@ -123,7 +133,9 @@ type CardProps = {
 
 export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, hidePlanActions }: CardProps) {
   const heading = useId();
-  const { goal, constraints, acceptance, plan, status, revision } = publication;
+  const { goal, plan, status, revision } = publication;
+  const constraints = plan?.brief?.constraints ?? publication.constraints;
+  const acceptance = plan?.brief?.acceptance ?? publication.acceptance;
   const author = !!viewerId && viewerId === publication.authorId;
   const round = publication.round ?? 1;
   const work = tasks.filter(task => task.publicationRole !== 'planner' && (task.publicationRound ?? 1) === round);

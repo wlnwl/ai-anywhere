@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { CollabMember, CollabProject, PublicationAgent } from '../../src/shared/collaboration';
+import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { CollaborationRoom } from './collaboration-room';
 import { publicationIssue } from './room-publication';
 import { PublicationWorkbench } from './publication-workbench';
@@ -209,6 +210,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
 }) {
   const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
   const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
+  const [attachmentForRun, setAttachmentForRun] = useState<RoomAttachment>();
   const [tab, setTab] = useState<'room' | 'runs' | 'tasks' | 'settings'>(() => runId ? 'runs' : 'room');
   const [taskDraft, setTaskDraft] = useState<{ text: string; target?: string }>();
   const titleField = useRef<HTMLInputElement>(null);
@@ -320,11 +322,13 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     </nav>
     <div hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
       configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
+      useAttachment={file => { setAttachmentForRun(file); selectTab('runs'); }}
       agents={catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
-        ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: onlineIds.includes(agent.id),
+        ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
       }))} /></div>
     {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={runAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
-      selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch} />}
+      selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch}
+      request={request} attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
     <section hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
       loadPatch={loadPatch}

@@ -46,6 +46,25 @@ function uploadHeaders(token: string, name: string) {
   };
 }
 
+test('retrying an acknowledged or interrupted upload reuses its attachment after reconnect and restart', async t => {
+  const host = await serve(t);
+  const projectId = 'retry-room';
+  const id = randomUUID();
+  const upload = (body: string) => {
+    const grant = host.store.grant(projectId, () => true);
+    return fetch(host.origin + grant.url, { method: 'POST', headers: { ...uploadHeaders(grant.token, 'reconnect.log'), 'X-Attachment-Id': id }, body });
+  };
+  const responses = await Promise.all([upload('original'), upload('original')]);
+  for (const response of responses) assert.equal(response.status, 201);
+  const [first, second] = await Promise.all(responses.map(response => response.json()));
+  assert.deepEqual(first, second);
+  assert.equal(first.attachment.id, id);
+  host.restart();
+  assert.deepEqual(await (await upload('original')).json(), first);
+  assert.equal((await upload('changed')).status, 409);
+  assert.deepEqual(host.store.list(projectId), [first.attachment]);
+});
+
 test('a confirmed Run sends only a step’s selected UTF-8 room attachments to its assigned worker', async t => {
   const host = await serve(t);
   const agents = ['worker', 'reviewer'].map(id => ({ id, name: id, aliases: [], online: true, publicationRead: true }));

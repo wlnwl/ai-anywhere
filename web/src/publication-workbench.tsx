@@ -1,10 +1,11 @@
-import { useId, useRef, useState, type DragEvent } from 'react';
-import type { CollabProject, CollabPublication, CollabTask, PublicationAgent, PublicationPlan, PublicationStep } from '../../src/shared/collaboration';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { COLLAB_TASK_MAX_FILE_BYTES, type CollabFile, type CollabProject, type CollabPublication, type CollabTask, type PublicationAgent, type PublicationPlan, type PublicationStep } from '../../src/shared/collaboration';
 import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
 import { PublishedPatch, statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { PublicationCard, PublicationForm, publicationIssue, publicationStages } from './room-publication';
+import type { RoomAttachmentRequest } from './room-attachments';
 import './publication-workbench.css';
 
 type Position = { x: number; y: number };
@@ -29,6 +30,9 @@ type RunProps = {
   selectedId: string;
   busy: boolean;
   initialExecution?: boolean;
+  request?: RoomAttachmentRequest;
+  attachmentForRun?: RoomAttachment;
+  clearAttachment?(): void;
   select(id: string): void;
   name(id: string): string;
   commit: Commit;
@@ -242,15 +246,18 @@ function StepGraph({ plan, selected, linkSource, selectedLink, editable, taskByS
   </div>;
 }
 
-function StepInspector({ plan, step, agents, attachments, editable, compare, name, change, remove, move }: {
+function StepInspector({ plan, step, agents, attachments, sharedFiles, editable, compare, name, change, remove, move }: {
   plan: WorkbenchPlan; step: PublicationStep; agents: RunAgent[]; editable: boolean; compare: boolean;
-  attachments: RoomAttachment[];
+  attachments: RoomAttachment[]; sharedFiles: CollabFile[];
   name(id: string): string; change(values: Partial<PublicationStep>): void; remove(): void; move(point: Position): void;
 }) {
   const options = agents.filter(agent => step.permission === 'read' || agent.publicationWrite === true);
   const location = plan.layout?.[step.key] ?? { x: 0, y: 0 };
   const selectedAttachments = step.attachmentIds ?? [];
-  const selectedBytes = attachments.reduce((sum, file) => sum + (selectedAttachments.includes(file.id) ? file.size : 0), 0);
+  const selectedFiles = step.fileIds ?? [];
+  const encoder = new TextEncoder();
+  const sharedBytes = sharedFiles.reduce((sum, file) => sum + (selectedFiles.includes(file.id) ? encoder.encode(file.text).length : 0), 0);
+  const selectedBytes = attachments.reduce((sum, file) => sum + (selectedAttachments.includes(file.id) ? file.size : 0), sharedBytes);
   return <fieldset className="run-step-inspector" disabled={!editable}>
     <legend>{t('步骤属性', 'Step properties')}</legend>
     <label>{t('标题', 'Title')}<input value={step.title} maxLength={160} onChange={event => change({ title: event.target.value })} /></label>
@@ -280,6 +287,16 @@ function StepInspector({ plan, step, agents, attachments, editable, compare, nam
           <span>{file.name}{!supported && t(' · 此节点仅接收文本', ' · Text inputs only')}</span></label>;
       })}</div>
     </details>}
+    {(editable && sharedFiles.length > 0 || selectedFiles.length > 0) && <details className="run-step-attachments" open={selectedFiles.length > 0 || undefined}>
+      <summary>{t('项目共享文件', 'Project files')}{selectedFiles.length > 0 && ` · ${selectedFiles.length}`}</summary>
+      <div className="run-step-dependencies">{sharedFiles.filter(file => editable || selectedFiles.includes(file.id)).map(file => {
+        const checked = selectedFiles.includes(file.id);
+        return <label key={file.id} className="collab-check"><input type="checkbox" checked={checked}
+          disabled={!checked && selectedBytes + encoder.encode(file.text).length > COLLAB_TASK_MAX_FILE_BYTES}
+          onChange={event => change({ fileIds: event.target.checked ? [...selectedFiles, file.id] : selectedFiles.filter(id => id !== file.id) })} />
+          <span>{file.name}</span></label>;
+      })}</div>
+    </details>}
     {!compare && plan.steps.length > 1 && <fieldset className="run-step-dependencies">
       <legend>{t('前置步骤', 'Prerequisites')}</legend>
       {plan.steps.filter(candidate => candidate.key !== step.key).map(candidate => <label key={candidate.key} className="collab-check">
@@ -300,9 +317,9 @@ function StepInspector({ plan, step, agents, attachments, editable, compare, nam
   </fieldset>;
 }
 
-function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit, projectId }: {
+function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId }: {
   run: Run; tasks: CollabTask[]; agents: RunAgent[]; viewerId?: string; name(id: string): string;
-  attachments: RoomAttachment[];
+  attachments: RoomAttachment[]; sharedFiles: CollabFile[]; attachmentForRun?: RoomAttachment; clearAttachment?(): void;
   busy: boolean; commit: Commit; projectId: string;
 }) {
   const brief = run.plan?.brief ?? { constraints: run.constraints ?? '', acceptance: run.acceptance ?? '' };
@@ -313,6 +330,7 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
   const [selectedLink, setSelectedLink] = useState<PlanLink>();
   const [notice, setNotice] = useState('');
   const [check, setCheck] = useState(false);
+  const [replanCoordinator, setReplanCoordinator] = useState('');
   const dirty = !!draft && JSON.stringify(draft.plan) !== JSON.stringify(draft.base);
   const conflict = dirty && draft.revision !== run.revision;
   const plan = dirty ? draft.plan : initial;
@@ -325,7 +343,8 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
   const reviewerOptions = eligible.filter(agent => !assignees.has(agent.id));
   const steps = plan.steps.map(step => ({ ...step, title: step.title.trim(), deliverable: step.deliverable.trim(),
     paths: step.paths.map(path => path.trim()).filter(Boolean) }));
-  const proposal = { steps, reviewerId: plan.reviewerId, layout: plan.layout };
+  const proposal = { steps, reviewerId: plan.reviewerId, layout: plan.layout, brief: plan.brief && {
+    constraints: plan.brief.constraints.trim(), acceptance: plan.brief.acceptance.trim() } };
   let issue = '';
   if (editable) {
     try {
@@ -429,9 +448,18 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
     if (selectedLink?.source === key || selectedLink?.target === key) setSelectedLink(undefined);
   }
 
-  if (!run.plan && !editable) return author && run.canReplan ? <div className="run-plan-toolbar">
-    <button type="button" disabled={busy} onClick={() => void commit('collab.replanPublication', address)}>{t('重新规划', 'Replan')}</button>
-  </div> : null;
+  const replanControls = author && run.canReplan && <div className="run-plan-toolbar">
+    <label>{t('换总指挥', 'Change coordinator')}<select value={replanCoordinator} disabled={busy || dirty}
+      onChange={event => setReplanCoordinator(event.target.value)}>
+      <option value="">{t('沿用本次总指挥', 'Keep this run’s coordinator')}</option>
+      {eligible.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+    </select></label>
+    <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.replanPublication',
+      { ...address, ...(replanCoordinator && { coordinatorId: replanCoordinator }) })}>{t('重新规划', 'Replan')}</button>
+    {!run.manual && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.replanPublication',
+      { ...address, manual: true })}>{t('转为手工编排', 'Switch to a manual plan')}</button>}
+  </div>;
+  if (!run.plan && !editable) return replanControls || null;
 
   return <section className="run-plan" aria-label={t('方案工作区', 'Plan workspace')}>
     <div className="run-section-heading">
@@ -448,6 +476,14 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
     </div>}
     {linkSource && <p className="collab-meta" role="status">{t('点击后续步骤，或用 Tab 移到步骤并按 Enter。', 'Choose the following step by clicking it or pressing Enter when it has focus.')}</p>}
     {notice && <p className="collab-error" role="status">{notice}</p>}
+    {editable && attachmentForRun && isRoomTaskText(attachmentForRun) && <button type="button"
+      disabled={busy || !selected || (selected.attachmentIds?.length ?? 0) >= ROOM_ATTACHMENT_MAX_TASK_FILES || selected.attachmentIds?.includes(attachmentForRun.id)}
+      onClick={() => {
+        if (!selected) return;
+        setPlan({ ...plan, steps: plan.steps.map(step => step.key === selected.key ?
+          { ...step, attachmentIds: [...(step.attachmentIds ?? []), attachmentForRun.id] } : step) });
+        clearAttachment?.();
+      }}>{t('把附件加入当前步骤', 'Attach the file to the selected step')}</button>}
     {check && <p className={issue ? 'collab-error' : 'collab-meta'} role="status">{issue || t('方案通过检查。保存后即可确认。', 'Plan checks passed. Save it before confirmation.')}</p>}
     {conflict && <div className="run-draft-conflict" role="status">
       <p>{t('此方案有新版本。你可以查看新版，或把当前编辑重新应用到新版草稿，再检查并保存。', 'A newer plan is available. Load it, or reapply your changes to the latest draft before checking and saving.')}</p>
@@ -475,7 +511,7 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
       <StepGraph plan={plan} selected={selected?.key} editable={editable && !busy} linkSource={linkSource} selectedLink={selectedLink}
         taskByStep={taskByStep} name={name} select={pickStep} move={move} pickLink={link => { setSelectedLink(link); setLinkSource(undefined); }}
         dropAgent={(id, point, key) => assignAgent(id, point, key)} />
-      {selected && <StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} name={name} editable={editable && !busy}
+      {selected && <StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
         compare={compare} remove={() => remove(selected.key)} move={point => move(selected.key, point)}
         change={values => { setSelectedLink(undefined); setPlan(previous => ({ ...previous, steps: previous.steps.map(step =>
           step.key === selected.key ? { ...step, ...values } : step) })); }} />}
@@ -494,12 +530,12 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
         {reviewerOptions.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
       </select></label>
       <div className="run-plan-toolbar">
-        {run.canReplan && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.replanPublication', address)}>{t('重新规划', 'Replan')}</button>}
+        {replanControls}
         {run.previousPlan && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.updatePublicationPlan',
           { ...address, restorePrevious: true })}>{t(`恢复方案 v${run.previousPlan.revision}`, `Restore plan v${run.previousPlan.revision}`)}</button>}
         <button type="button" disabled={!canSave}
           onClick={async () => {
-            const updated = await commit('collab.updatePublicationPlan', { ...address, plan: { ...proposal, brief: plan.brief } });
+            const updated = await commit('collab.updatePublicationPlan', { ...address, plan: proposal });
             if (updated) { setDraft(undefined); setCheck(false); }
           }}>
           {t('保存方案', 'Save plan')}</button>
@@ -656,9 +692,19 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
   </section>;
 }
 
-export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, select, name, commit, loadPatch }: RunProps) {
+export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
+  select, name, commit, loadPatch }: RunProps) {
   const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
   const [creating, setCreating] = useState(false);
+  const [sharedFiles, setSharedFiles] = useState<CollabFile[]>([]);
+  useEffect(() => {
+    if (!request) return;
+    let current = true;
+    request<{ files: CollabFile[] }>('collab.files.list', { projectId: project.id }).then(({ files }) => {
+      if (current) setSharedFiles(files);
+    }).catch(() => { if (current) setSharedFiles([]); });
+    return () => { current = false; };
+  }, [project.id, request]);
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const run = selectedId ? runs.find(item => item.id === selectedId) : runs[0];
   const [view, setView] = useState<'canvas' | 'execution' | 'review' | 'delivery'>(() => initialExecution ? 'execution' : run?.archivedAt ? 'delivery' : 'canvas');
@@ -683,6 +729,12 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
       </nav>}
     </aside>
     <div className="run-detail">
+      {attachmentForRun && <div className="run-link-details" role="status">
+        <p><strong>{attachmentForRun.name}</strong> · {isRoomTaskText(attachmentForRun)
+          ? t('打开待确认的 Run，在画布选择要接收它的步骤。', 'Open a draft run and choose the step that should receive it.')
+          : t('此类文件可在聊天室下载，当前任务资料支持 UTF-8 文本。', 'Download this file in chat. Tasks currently accept UTF-8 text inputs.')}</p>
+        <button type="button" onClick={clearAttachment}>{t('取消选用附件', 'Clear file selection')}</button>
+      </div>}
       {creating ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
         runOptions={runOptions}
         close={(saved, id) => { setCreating(false); if (saved && id) { setView('canvas'); select(id); } }} />
@@ -712,7 +764,8 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
               <button type="button" key={key} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</button>)}
           </nav>
           <div hidden={view !== 'canvas'}>
-            <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} viewerId={viewerId} name={name}
+            <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles}
+              attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
               busy={busy} commit={commit} projectId={project.id} />
           </div>
           {view === 'execution' && <>
