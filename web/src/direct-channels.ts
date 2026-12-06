@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DirectChannel } from '../../src/shared/direct-chat';
+import { isBotArkProvider } from '../../src/shared/agent-providers';
 import { loadEnvironmentValue, storeEnvironmentValue } from './execution-environments';
 import { t } from './i18n';
 
@@ -7,7 +8,10 @@ export type DirectRequest = <T>(action: string, payload: Record<string, unknown>
 const selectionKey = 'bridge.directChannel.v1';
 
 export function directChannelSource(channel: DirectChannel) {
-  return channel.nodeName || (channel.botArkNode === 'cloud' ? t('云端 BotArk', 'Cloud BotArk') : t('本机 BotArk', 'PC BotArk'));
+  if (channel.nodeName) return channel.nodeName;
+  if (channel.provider === 'dot') return t('Dot 事件桥', 'Dot event bridge');
+  if (!isBotArkProvider(channel.provider)) return t('模型 API', 'Model API');
+  return channel.botArkNode === 'cloud' ? t('云端 BotArk', 'Cloud BotArk') : t('本机 BotArk', 'PC BotArk');
 }
 
 export function useDirectChannels(accountId: string, online: boolean, revision: number, request: DirectRequest) {

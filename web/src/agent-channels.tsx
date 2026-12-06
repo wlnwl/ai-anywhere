@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { agentProviders, isBotArkProvider, type AgentProvider } from '../../src/shared/agent-providers';
+import { agentProviders, isBotArkProvider, supportsDirectApiChat, type AgentProvider } from '../../src/shared/agent-providers';
 import type { CollabProject } from '../../src/shared/collaboration';
 import { t } from './i18n';
 
 export type Channel = {
   id: string; name: string; provider: AgentProvider; model: string; models?: string[]; baseUrl: string; enabled: boolean;
-  botArkMode?: BotArkMode; botArkNode?: BotArkNode;
+  botArkMode?: BotArkMode; botArkNode?: BotArkNode; directChat?: boolean;
 };
 export type BotArkMode = 'cloud' | 'desktop';
 export type BotArkNode = 'windows' | 'cloud';
@@ -72,6 +72,7 @@ export function AgentChannelsPanel({ channels, project, request, online, refresh
     const addToProject = submitter?.getAttribute('value') === 'join';
     const payload: Record<string, unknown> = { name: data.get('name'), provider, model: data.get('model'),
       enabled, baseUrl: String(data.get('baseUrl') || '').trim() };
+    if (supportsDirectApiChat(provider)) payload.directChat = data.has('directChat');
     if (editing !== 'new') payload.id = editing;
     if (data.get('apiKey')) payload.apiKey = data.get('apiKey');
     void perform(async () => {
@@ -91,9 +92,10 @@ export function AgentChannelsPanel({ channels, project, request, online, refresh
       const route = routeLabels.indexOf(shortId) === routeLabels.lastIndexOf(shortId) ? shortId : c.id;
       const modelCount = c.models?.length ?? 1;
       const historical = historicalChannel(c, botArkMode);
-      return <li key={c.id}>
+      return <li key={c.id} data-channel-id={c.id}>
         <div><strong>{channelDisplayName(c, botArkNodes)}</strong><span className="collab-meta" title={c.id}>{t('通道 ID', 'Channel ID')} {route}</span>
           <span className="collab-meta">{agentProviders[c.provider].label} · {c.model} · {t(`${modelCount} 个模型`, `${modelCount} ${modelCount === 1 ? 'model' : 'models'}`)} · {historical ? t('历史通道 · 仅供查看', 'Historical channel · view only') : c.enabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')}</span>
+          {c.directChat && <span className="collab-meta">{t('已开启直聊', 'Direct chat enabled')}</span>}
           {project && joined && <span className="collab-meta">{t(`已加入“${project.name}”`, `Joined ${project.name}`)}</span>}</div>
         <div className="collab-channel-actions">
           {project && !joined && !historical && <button type="button" disabled={disabled || !c.enabled} onClick={() => void perform(() => join(c, project))}>
@@ -125,6 +127,10 @@ export function AgentChannelsPanel({ channels, project, request, online, refresh
       <label>{current?.provider === provider ? t('更换 API Key（留空保留）', 'Replace API key (leave blank to keep)') : 'API Key'}
         <input key={provider} disabled={disabled} type="password" required={current?.provider !== provider} name="apiKey" autoComplete="new-password" /></label>
       <label className="collab-check"><input type="checkbox" disabled={disabled} name="enabled" checked={enabled} onChange={e => setEnabled(e.target.checked)} />{t('启用通道', 'Enable channel')}</label>
+      {supportsDirectApiChat(provider) && <label className="collab-check">
+        <input key={provider} type="checkbox" name="directChat" disabled={disabled} defaultChecked={current?.provider === provider && current.directChat === true} />
+        {t('在直聊中显示', 'Show in direct chat')}
+      </label>}
       <div className="collab-channel-actions"><button disabled={disabled}>{t('保存通道', 'Save channel')}</button>
         {project && !project.members.some(member => member.deviceId === editing && member.enabled) &&
           <button className="collab-primary" value="join" disabled={disabled || !enabled}>{t(`保存并加入“${project.name}”`, `Save and add to ${project.name}`)}</button>}

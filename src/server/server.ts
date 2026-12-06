@@ -28,7 +28,7 @@ import { DeviceRegistry } from './device-registry.js';
 import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
 import { AgentChannels } from './agent-channels.js';
-import { agentProviders, isBotArkProvider } from '../shared/agent-providers.js';
+import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
 import { DirectChats } from './direct-chats.js';
 import { ApiTaskRunner } from './api-task-runner.js';
@@ -182,9 +182,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   }
   function directChannels(): DirectChannel[] {
     const names = botArkNodes();
-    return (channels?.list() ?? []).flatMap(channel => {
-      if (!channel.enabled || !isBotArkProvider(channel.provider) || channel.botArkMode !== botArkMode() ||
-          !board.publicationWorkspaces(channel.id, channel.id).length) return [];
+    return (channels?.list() ?? []).flatMap<DirectChannel>(channel => {
+      if (!channel.enabled || !board.publicationWorkspaces(channel.id, channel.id).length) return [];
+      if (supportsDirectApiChat(channel.provider) && channel.directChat) {
+        return [{ id: channel.id, name: channel.name, provider: channel.provider }];
+      }
+      if (!isBotArkProvider(channel.provider) || channel.botArkMode !== botArkMode()) return [];
       const node = channel.botArkNode ?? (channel.botArkMode === 'cloud' ? 'cloud' : undefined);
       if (node && !names[node]) return [];
       return [{ id: channel.id, name: channel.name, provider: channel.provider, botArkMode: channel.botArkMode,

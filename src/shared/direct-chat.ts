@@ -3,7 +3,7 @@ import type { botArkProviders } from './agent-providers.js';
 export type DirectChannel = {
   id: string;
   name: string;
-  provider: (typeof botArkProviders)[keyof typeof botArkProviders];
+  provider: (typeof botArkProviders)[keyof typeof botArkProviders] | 'dot' | 'openai-compatible';
   botArkMode?: 'desktop' | 'cloud';
   botArkNode?: 'windows' | 'cloud';
   nodeName?: string;

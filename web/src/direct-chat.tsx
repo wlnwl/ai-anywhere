@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { DIRECT_TEXT_LIMIT, type DirectChannel, type DirectHistory, type DirectTurn } from '../../src/shared/direct-chat';
+import { DOT_MAX_TEXT_LENGTH } from '../../src/shared/agent-providers';
 import { directChannelSource, type DirectRequest } from './direct-channels';
 import { botArkReplyError } from './botark-reply-error';
 import { formatDate, makeId } from './app-utils';
@@ -9,7 +10,12 @@ import { t } from './i18n';
 
 const errors: Record<string, string> = {
   direct_channel_unavailable: t('这个助手已停用或已移出项目。', 'This assistant was disabled or removed from the project.'),
-  direct_delivery_unknown: t('未能确认助手是否收到消息。请先核对 BotArk 中的会话。', 'Delivery is uncertain. Check the conversation in BotArk.'),
+  direct_delivery_unknown: t('未能确认助手是否收到消息。请先核对助手的会话，再决定是否重发。', 'Delivery is uncertain. Check the assistant’s conversation before sending again.'),
+  dot_no_subscription: t('等待这个 Dot 完成消息订阅。', 'This Dot needs a message subscription.'),
+  dot_invalid_text: t('Dot 的消息长度上限为 8,000 字符。', 'Dot messages can contain up to 8,000 characters.'),
+  dot_delivery_failed: t('桥接服务未能把消息交给这个 Dot。', 'The bridge could not deliver the message to this Dot.'),
+  dot_reply_expired: t('等待 Dot 回复已超时。', 'Timed out waiting for the Dot’s reply.'),
+  dot_reply_timeout_or_cancelled: t('等待 Dot 回复已中止，请先核对 Dot 的会话。', 'Stopped waiting for the Dot’s reply. Check its conversation before sending again.'),
   botark_native_busy: t('助手正在处理另一条消息，请稍后再试。', 'This assistant is busy with another message. Try again later.'),
   botark_native_login_required: t('请在助手所在设备上登录 BotArk 账号。', 'Sign in to the BotArk account on the assistant’s device.'),
   botark_cloud_unreachable: t('中继无法连接到助手所在设备。', 'The relay could not reach the assistant’s device.'),
@@ -119,6 +125,11 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
   }
 
   const name = channel?.name || t('助手直聊', 'Assistant chat');
+  const destination = channel?.provider === 'dot'
+    ? t('消息会发到这个 Dot 的专用事件频道。', 'Messages go to this Dot’s event channel.')
+    : channel?.provider === 'openai-compatible'
+      ? t('消息会通过此助手的 API 通道发送。', 'Messages are sent through this assistant’s API channel.')
+      : t('消息会发送到此助手的 BotArk 会话。', 'Messages are sent to this assistant’s BotArk conversation.');
   return <section className="conversation direct-chat">
     <header className="topbar">
       <button type="button" className="icon-button mobile-only" onClick={openSidebar} aria-label={t('展开会话列表', 'Expand session list')}><SidebarIcon name="panel-open" /></button>
@@ -136,7 +147,10 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         {history?.hasMore && <button type="button" className="load-older" disabled={!online || olderBusy} onClick={() => void earlier()}>{t('查看更早的消息', 'Show earlier messages')}</button>}
         {readError && <p className="direct-note" role="alert">{readError} <button disabled={!online} onClick={() => setRefresh(v => v + 1)}>{t('重新读取', 'Reload history')}</button></p>}
         {!history && !readError && <p className="direct-note" role="status">{t('正在读取聊天记录…', 'Loading this conversation…')}</p>}
-        {history?.turns.length === 0 && <p className="direct-note">{t('还没有消息。', 'No messages yet.')}</p>}
+        {history?.turns.length === 0 && <div className="empty-conversation direct-empty">
+          <h2>{t(`与 ${name} 开始直聊`, `Start a chat with ${name}`)}</h2>
+          <p>{destination}</p>
+        </div>}
         <div role="log" aria-label={t('直聊记录', 'Direct chat history')} aria-live="polite" className="direct-turns">
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
             <div className="direct-user"><span className="direct-meta">{t('你', 'You')} · {formatDate(turn.createdAt)}</span><div className="message user">{turn.text}</div></div>
@@ -151,12 +165,12 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       </>}
     </div>
     {channel && <footer className="composer-wrap">
-      <p className="direct-account-note">{t('消息会发送到此助手的 BotArk 会话。', 'Messages are sent to this assistant’s BotArk conversation.')}</p>
       {sendError && <p role="alert" className="direct-note">{sendError}</p>}
       {!online && <p role="status" className="direct-note">{t('中继已断开，正在重连…', 'Relay disconnected. Reconnecting…')}</p>}
       <form className="composer" onSubmit={send}>
         <textarea aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
-          rows={1} value={draft} maxLength={DIRECT_TEXT_LIMIT} disabled={sending} onChange={e => setDraft(e.currentTarget.value)}
+          rows={1} value={draft} maxLength={channel.provider === 'dot' ? DOT_MAX_TEXT_LENGTH : DIRECT_TEXT_LIMIT}
+          disabled={sending} onChange={e => setDraft(e.currentTarget.value)}
           onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault(); event.currentTarget.form?.requestSubmit();
           } }} />

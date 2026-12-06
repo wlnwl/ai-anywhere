@@ -1,9 +1,11 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DOT_MAX_TEXT_LENGTH } from '../shared/agent-providers.js';
+
+export { DOT_MAX_TEXT_LENGTH } from '../shared/agent-providers.js';
 
 const TIMEOUT_MS = 7_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-export const DOT_MAX_TEXT_LENGTH = 8_000;
 const MAX_REPLY_LENGTH = 32_000;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CLIENT_REQUEST_ID = /^[A-Za-z0-9_-]{16,128}$/;

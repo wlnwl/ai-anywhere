@@ -55,6 +55,39 @@ test('operator controls allowed HTTPS origins and changing the credential target
   await assert.rejects(store.run(changed.id, assignment), /channel_disabled/);
 });
 
+test('opted-in compatible channels send only the private message and retain their credentials and allowlist checks', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'direct-api-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'channels.json'), origin = 'https://gateway.example.test';
+  const text = 'A direct message.\nSecond line.';
+  let calls = 0;
+  const options = { allowedOrigins: [origin], fetch: async (url: string | URL | Request, init?: RequestInit) => {
+    calls++;
+    assert.equal(String(url), origin + '/v1/chat/completions');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + secret);
+    const body = JSON.parse(String(init?.body));
+    assert.deepEqual(body, { model: input.model, messages: [{ role: 'user', content: text }], max_tokens: 4096 });
+    return Response.json({ choices: [{ message: { role: 'assistant', content: 'Private answer' } }] });
+  } };
+  const store = new AgentChannels(file, options);
+  assert.throws(() => store.save({ ...input, directChat: true }), /invalid_agent_direct_chat/);
+  const { id } = store.save({ ...input, provider: 'openai-compatible', baseUrl: origin + '/v1' });
+  const send = (store: AgentChannels) => store.runDirect(id, text, 'this-attempt', new AbortController().signal);
+  await assert.rejects(send(store), /direct_channel_unavailable/);
+  assert.throws(() => store.save({ id, directChat: 'false' }), /invalid_agent_direct_chat/);
+  assert.equal(store.save({ id, directChat: true }).directChat, true);
+  assert.equal(store.save({ id, name: 'Updated label' }).directChat, true);
+  const reloaded = new AgentChannels(file, options);
+  assert.deepEqual(reloaded.list(), store.list());
+  assert.equal(await send(reloaded), 'Private answer');
+  await assert.rejects(send(new AgentChannels(file)), /agent_api_origin_not_allowed/);
+  reloaded.save({ id, enabled: false });
+  await assert.rejects(send(reloaded), /agent_channel_disabled/);
+  reloaded.save({ id, enabled: true, directChat: false });
+  await assert.rejects(send(reloaded), /direct_channel_unavailable/);
+  assert.equal(calls, 1);
+});
+
 test('each provider uses its official authenticated endpoint and sends only selected project data', async () => {
   const endpoint = {
     anthropic: 'https://api.anthropic.com/v1/messages', deepseek: 'https://api.deepseek.com/chat/completions',
@@ -190,6 +223,9 @@ test('Dot waits for the bridge reply and uses the selected event channel for bot
   assert.equal(await store.run(row.id, room), 'Finished');
   assert.ok(submissions.at(-1)!.length <= 8000);
   assert.match(submissions.at(-1)!, /recent reply.*latest message/s);
+  store.save({ id: row.id, directChat: true });
+  assert.equal(await store.runDirect(row.id, 'Private Dot question', 'unique-direct-attempt', new AbortController().signal), 'Finished');
+  assert.equal(submissions.at(-1), 'Private Dot question');
   pending = new AbortController();
   await assert.rejects(store.test(row.id, pending.signal), /dot_reply_timeout_or_cancelled/);
   pending = undefined;

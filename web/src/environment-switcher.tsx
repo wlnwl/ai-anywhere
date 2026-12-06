@@ -3,6 +3,7 @@ import { CustomSelect, SidebarIcon } from './ui-components';
 import { environmentDisplayName, environmentShortName, type EnvironmentLabels } from './execution-environments';
 import { t } from './i18n';
 import type { DirectChannel } from '../../src/shared/direct-chat';
+import { isBotArkProvider } from '../../src/shared/agent-providers';
 import { directChannelSource } from './direct-channels';
 
 export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentIds, onChange, labels = {}, onRename,
@@ -44,7 +45,11 @@ export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentId
       <strong>{shortName(id)}</strong>
     </button>;
   };
-  const assistantButtons = directChannels.map(channel => {
+  const assistantGroups = [
+    { id: 'api', title: t('API 与事件桥', 'API and event bridges'), channels: directChannels.filter(channel => !isBotArkProvider(channel.provider)) },
+    { id: 'botark', title: 'BotArk', channels: directChannels.filter(channel => isBotArkProvider(channel.provider)) },
+  ].filter(group => group.channels.length);
+  const renderAssistant = (channel: DirectChannel) => {
     const source = directChannelSource(channel);
     const duplicate = directChannels.some(other => other.id !== channel.id && other.name === channel.name);
     const sameSource = duplicate && directChannels.some(other => other.id !== channel.id && other.name === channel.name && directChannelSource(other) === source);
@@ -54,8 +59,8 @@ export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentId
       title={label} aria-label={label} aria-pressed={directChannelId === channel.id} onClick={() => onDirectChange?.(channel.id)}>
       <strong>{channel.name}</strong>{duplicate && <small>{detail}</small>}
     </button>;
-  });
-  return <div className={`environment-picker${direct ? ' environment-picker-direct' : ''}`}>
+  };
+  return <><div className={`environment-picker${direct ? ' environment-picker-direct' : ''}`}>
     <div className="environment-picker-heading">
       <span className="environment-picker-label">{t('执行环境', 'Execution environment')}</span>
       {onRename && !directChannelId && environmentIds.includes(value) && <button type="button" className="environment-rename-trigger" disabled={saving}
@@ -63,9 +68,9 @@ export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentId
         onClick={() => { setName(displayName(value)); setError(''); setEditing(true); }}><SidebarIcon name="edit" /></button>}
     </div>
     {direct ? <>
-      {(shortcuts.length > 0 || assistantButtons.length > 0) ? <div className={'environment-shortcuts' + (assistantButtons.length ? ' with-assistants' : '')}
-        role="group" aria-label={assistantButtons.length ? t('切换设备或直聊助手', 'Switch device or chat assistant') : t('切换执行环境', 'Switch execution environment')}>
-        {shortcuts.map(renderShortcut)}{assistantButtons}
+      {shortcuts.length > 0 ? <div className="environment-shortcuts"
+        role="group" aria-label={t('切换执行环境', 'Switch execution environment')}>
+        {shortcuts.map(renderShortcut)}
       </div> : <p className="environment-empty">{t('暂无在线设备', 'No devices online')}</p>}
       {offlineIds.length > 0 && <details className="environment-offline" open={offlineExpanded}
         onToggle={event => setOfflineExpanded(event.currentTarget.open)}>
@@ -84,7 +89,7 @@ export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentId
         <span className={`environment-status-dot ${online ? 'online' : 'offline'}`} aria-hidden="true" />
         <strong>{directChannelId ? t('选择执行设备', 'Choose a device') : displayName(value)}</strong>
         {!directChannelId && <small>{online ? t('在线', 'Online') : t('离线', 'Offline')}</small>}
-      </>} />{assistantButtons.length > 0 && <div className="environment-shortcuts with-assistants" role="group" aria-label={t('直聊助手', 'Chat assistants')}>{assistantButtons}</div>}</>}
+      </>} /></>}
     {editing && <form className="environment-rename" onSubmit={async event => {
       event.preventDefault(); if (!onRename || saving || !name.trim()) return;
       setSaving(true); setError('');
@@ -101,5 +106,12 @@ export function EnvironmentSwitcher({ value, environmentIds, onlineEnvironmentId
       </div>
       {error && <p role="alert">{error}</p>}
     </form>}
-  </div>;
+  </div>
+  {assistantGroups.length > 0 && <section className="assistant-directory" aria-label={t('直聊助手', 'Chat assistants')}>
+    <h3>{t('直聊助手', 'Chat assistants')}</h3>
+    {assistantGroups.map(group => <div key={group.id} className="assistant-directory-group" role="group" aria-label={group.title}>
+      <span className="assistant-directory-label">{group.title}</span>
+      <div className="assistant-directory-list">{group.channels.map(renderAssistant)}</div>
+    </div>)}
+  </section>}</>;
 }

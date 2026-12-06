@@ -287,12 +287,22 @@ a.sidebar-collab, a.sidebar-connect-agent { text-decoration: none; }
   &[aria-pressed=true] { border-color: appearance.pair(rgba(255, 255, 255, .08), rgba(0, 0, 0, .04)); color: appearance.text(#f5f5f7); background: appearance.pair(#3a3a3c, #ffffff); box-shadow: 0 1px 4px rgba(0, 0, 0, .14), 0 0 .5px rgba(0, 0, 0, .08); strong { font-weight: 600; } }
 }
 .environment-shortcut-status { display: flex; align-items: center; flex: 0 0 auto; }
-.environment-shortcuts.with-assistants {
-  grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr));
-  grid-auto-rows: minmax(32px, auto);
-  .environment-shortcut { height: auto; }
-  .assistant-shortcut { display: grid; align-content: center; gap: 0; }
-  .assistant-shortcut small { font-size: 10px; line-height: 1.25; color: appearance.text(#9eacc1); overflow-wrap: anywhere; }
+.assistant-directory {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  margin: 0 4px 8px;
+  h3 { margin: 0; padding-inline: 4px; font-size: 11px; font-weight: 650; color: appearance.text(#c1ccdd); }
+}
+.assistant-directory-group { display: grid; gap: 3px; }
+.assistant-directory-label { padding-inline: 4px; font-size: 10px; color: appearance.text(#8e9cb1); }
+.assistant-directory-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(104px, 100%), 1fr));
+  gap: 2px;
+  .assistant-shortcut { display: grid; align-content: center; gap: 0; padding-inline: 6px; background: appearance.surface(#151d29); }
+  .assistant-shortcut[aria-pressed=true] { background: appearance.surface(#293a54); border-color: appearance.line(#42618f); }
+  .assistant-shortcut small { @include truncate; font-size: 10px; line-height: 1.25; color: appearance.text(#9eacc1); }
 }
 .environment-shortcut-status .environment-status-dot { width: 5px; height: 5px; flex: 0 0 5px; box-shadow: none; }
 .environment-empty { margin: 0; padding: 8px 4px; color: appearance.text(#8e9cb1); font-size: 12px; }
@@ -786,11 +796,11 @@ a.sidebar-collab, a.sidebar-connect-agent { text-decoration: none; }
   .direct-user { justify-items: end; }
   .direct-user .message { white-space: pre-wrap; }
   .direct-reply { margin-bottom: 12px; }
-  .direct-meta, .direct-source, .direct-account-note, .direct-note, .direct-pending { color: appearance.text(#96a5ba); font-size: 12px; }
+  .direct-meta, .direct-source, .direct-note, .direct-pending { color: appearance.text(#96a5ba); font-size: 12px; }
   .direct-meta { font-size: 11px; }
   .direct-source { text-align: center; overflow-wrap: anywhere; }
   .direct-note { overflow-wrap: anywhere; }
-  .direct-account-note { margin: 0 auto 6px; max-width: $content-width; }
+  .direct-empty h2 { margin-top: 0; overflow-wrap: anywhere; }
   .direct-note button { margin-inline-start: .5em; }
 }
 .load-older {

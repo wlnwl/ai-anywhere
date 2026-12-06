@@ -22,7 +22,11 @@ test('private assistant picker, delivery recovery and history are scoped by chan
     { id:'d2', name:'Dot 1', provider:'botark-dot', nodeName:'VPS' },
     { id:'m', name:'Muse', provider:'botark-muse', nodeName:'PC' },
     { id:'c', name:'Cue', provider:'botark-cue', nodeName:'PC' },
+    { id:'tokyo-dog', name:'Dot · 东京 dog', provider:'dot' },
+    { id:'tokyo-dot', name:'Dot · 东京 dot', provider:'dot' },
+    { id:'tokyo-cue', name:'Cue · 东京', provider:'openai-compatible' },
   ];
+  const readChannels: unknown[] = [];
   const sendCalls: Record<string, unknown>[] = [];
   let account = 'Alice', revision = 0, instance = 0, late: (() => void) | undefined;
   const first: DirectTurn = { clientMessageId:'a', text:'Alice question', reply:'account-specific reply', status:'completed', createdAt:1, updatedAt:2 };
@@ -31,6 +35,7 @@ test('private assistant picker, delivery recovery and history are scoped by chan
   const request = async <T,>(action: string, data: Record<string, unknown>) => {
     if (action === 'direct.channels') return { accountId:account, channels } as T;
     if (action === 'direct.history') {
+      readChannels.push(data.channelId);
       if (data.channelId === 'm') await new Promise<void>(resolve => { late = resolve; });
       return { turns:account !== 'Alice' || data.channelId !== 'd1' ? [] : data.before ? [older] : latest,
         hasMore:account === 'Alice' && data.channelId === 'd1' && !data.before } as T;
@@ -56,9 +61,10 @@ test('private assistant picker, delivery recovery and history are scoped by chan
   const submit = () => act(async () => { document.querySelector('form.composer')!.dispatchEvent(new window.Event('submit', {bubbles:true, cancelable:true})); });
   try {
     await render();
+    assert.equal(document.querySelectorAll('.assistant-directory-group').length, 2);
     await pick('Dot 1 · PC');
     assert.match(document.querySelector('[role=log]')!.textContent!, /account-specific reply/);
-    assert.equal(document.querySelector('.environment-shortcuts button[aria-pressed=true]')!.getAttribute('aria-label'), 'Dot 1 · PC');
+    assert.equal(document.querySelector('.assistant-directory button[aria-pressed=true]')!.getAttribute('aria-label'), 'Dot 1 · PC');
     await act(async () => { document.querySelector<HTMLButtonElement>('.load-older')!.click(); });
     assert.match(document.querySelector('[role=log]')!.textContent!, /Earlier question.*Alice question/);
     const draft = document.querySelector('textarea')!;
@@ -76,6 +82,14 @@ test('private assistant picker, delivery recovery and history are scoped by chan
     await pick('Muse · PC'); await pick('Dot 1 · VPS');
     await act(async () => { late!(); });
     assert.equal(document.querySelector('[role=log]')!.textContent, '');
+    await pick('Dot · 东京 dog · Dot 事件桥');
+    assert.equal(readChannels.at(-1), 'tokyo-dog');
+    assert.match(document.querySelector('.direct-empty')!.textContent!, /Dot 的专用事件频道/);
+    await pick('Dot · 东京 dot · Dot 事件桥');
+    assert.equal(readChannels.at(-1), 'tokyo-dot');
+    await pick('Cue · 东京 · 模型 API');
+    assert.equal(readChannels.at(-1), 'tokyo-cue');
+    assert.match(document.querySelector('.direct-empty')!.textContent!, /API 通道/);
     await pick('Dot 1 · PC'); instance++; await render();
     assert.match(document.querySelector('[role=log]')!.textContent!, /Alice question/);
     account = 'Bob'; await render();

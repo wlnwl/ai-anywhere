@@ -237,6 +237,17 @@ test(
     const projectId = (await rpc(owner, 'collab.createProject', { name: 'Team' })).data.project.id;
     for (const id of [dot.id, provider.id])
       assert.equal((await rpc(owner, 'collab.configureMember', { projectId, deviceId: id, enabled: true })).ok, true);
+    const api = (await rpc(owner, 'agent.save', { name: 'Direct assistant', model: 'test', apiKey: 'fixture-key', provider: 'openai-compatible' })).data.channel;
+    const listIds = async () => (await rpc(member, 'direct.channels')).data.channels.map((c: { id: string }) => c.id);
+    assert.equal((await rpc(member, 'agent.save', { id: api.id, directChat: true })).error, 'account_forbidden');
+    await rpc(owner, 'agent.save', { id: api.id, directChat: true });
+    assert.deepEqual(await listIds(), [dot.id]); // Not bound to any project yet.
+    await rpc(owner, 'collab.configureMember', { projectId, deviceId: api.id, enabled: true });
+    assert.deepEqual(await listIds(), [dot.id, api.id]);
+    await rpc(owner, 'agent.save', { id: api.id, enabled: false });
+    assert.equal((await rpc(member, 'direct.history', { channelId: api.id })).error, 'direct_channel_unavailable');
+    await rpc(owner, 'agent.save', { id: api.id, enabled: true, directChat: false });
+    assert.equal((await rpc(member, 'direct.send', { channelId: api.id, text: 'private', clientMessageId: 'off' })).error, 'direct_channel_unavailable');
     const directory = (await rpc(member, 'direct.channels')).data;
     assert.deepEqual(
       directory.channels.map((c: { id: string }) => c.id),

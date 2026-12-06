@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { COLLAB_TASK_MAX_FILE_BYTES, type CollabFile, type CollabProject, type CollabPublication, type CollabTask, type PublicationAgent, type PublicationPlan, type PublicationStep } from '../../src/shared/collaboration';
 import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
@@ -34,6 +34,9 @@ type RunProps = {
   request?: RoomAttachmentRequest;
   attachmentForRun?: RoomAttachment;
   clearAttachment?(): void;
+  openSection?(section: 'room' | 'tasks' | 'settings'): void;
+  navWidth?: number;
+  resizeNav?(pixels: number): void;
   select(id: string): void;
   name(id: string): string;
   commit: Commit;
@@ -114,6 +117,24 @@ function runState(run: Run, waiting: boolean) {
   return 'running';
 }
 
+function PaneDivider({ width, resize, right = false }: { width: number; resize(pixels: number): void; right?: boolean }) {
+  const min = right ? 200 : 176, max = right ? 400 : 360;
+  const clamp = (pixels: number) => resize(Math.max(min, Math.min(max, Math.round(pixels))));
+  return <div className={right ? 'run-context-divider' : 'run-nav-divider'} role="separator" tabIndex={0}
+    aria-label={right ? t('调整详情面板宽度', 'Resize detail pane') : t('调整作业导航宽度', 'Resize run navigation')}
+    aria-orientation="vertical" aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
+    onPointerDown={event => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId); }}
+    onPointerMove={event => {
+      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+      const rect = event.currentTarget.parentElement!.getBoundingClientRect();
+      clamp(right ? rect.right - event.clientX : event.clientX - rect.left);
+    }}
+    onKeyDown={event => {
+      const delta = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
+      if (delta) { event.preventDefault(); clamp(width + (right ? -delta : delta)); }
+    }} />;
+}
+
 function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select, name }: {
   project: RunProject; runs: Run[]; currentId?: string; creating: boolean; busy: boolean;
   onCreate(): void; select(id: string): void; name(id: string): string;
@@ -130,21 +151,26 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
   ] as const;
   const visible = runs.filter(run => !filter || [run.goal, run.authorName, run.coordinatorId ? name(run.coordinatorId) : '']
     .some(value => value.toLocaleLowerCase().includes(filter)));
+  const trees = new Map(project.tasks.filter(task => task.worktree && (!currentId || task.publicationId === currentId)).map(task => [
+    JSON.stringify([task.deviceId || task.targetDeviceId, task.worktree!.path]), task,
+  ]));
   return <aside className="run-sidebar" data-open={expanded} aria-label={t('作业导航', 'Run navigation')} onKeyDown={event => {
     if (event.key === 'Escape' && expanded) { event.preventDefault(); setExpanded(false); mobileToggle.current?.focus(); }
   }}>
     <header className="run-sidebar-header">
-      <div><span>{t('项目', 'Project')}</span><h3 title={project.name}>{project.name}</h3></div>
+      <h3>{t('作业导航', 'Run navigator')}</h3>
       <button ref={mobileToggle} type="button" className="run-mobile-toggle" aria-expanded={expanded}
         onClick={() => setExpanded(previous => !previous)}>{t('作业列表', 'Run list')}</button>
-      <button type="button" className="run-create" disabled={busy || creating} aria-expanded={creating}
-        onClick={onCreate}><span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button>
+      {(currentId || creating) && <button type="button" className="run-create" disabled={busy || creating} aria-expanded={creating}
+        onClick={onCreate}><span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button>}
     </header>
     <div className="run-sidebar-content">
-      <label className="run-filter" htmlFor={filterId}>{t('搜索作业', 'Find a run')}
+      <button type="button" className="run-home-link" aria-current={!currentId && !creating ? 'page' : undefined}
+        onClick={() => { setExpanded(false); select(''); }}>{t('项目概览', 'Project overview')}</button>
+      {runs.length > 0 && <label className="run-filter" htmlFor={filterId}>{t('搜索作业', 'Find a run')}
         <input id={filterId} type="search" value={query} placeholder={t('按名称或成员搜索', 'Search by name or member')}
           onChange={event => setQuery(event.target.value)} />
-      </label>
+      </label>}
       <nav className="run-nav" aria-label={t('切换作业', 'Switch runs')}>
         {groups.map(([group, label]) => {
           const items = visible.filter(run => runState(run, waiting.has(run.id)) === group);
@@ -161,7 +187,12 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
           </section>;
         })}
       </nav>
-      {!visible.length && <p className="run-nav-empty collab-meta">{filter ? t('没有匹配的作业', 'No matching runs') : t('还没有作业', 'No runs yet')}</p>}
+      {!visible.length && filter && <p className="run-nav-empty collab-meta">{t('没有匹配的作业', 'No matching runs')}</p>}
+      {trees.size > 0 && <details className="run-tree-nav" open><summary>{t('工作树', 'Worktrees')} · {trees.size}</summary>
+        <ul>{[...trees].map(([key, task]) => <li key={key}>
+          <strong>{task.worktree!.branch}</strong><span>{task.deviceId || task.targetDeviceId ? name((task.deviceId || task.targetDeviceId)!) : task.title}</span>
+          <code title={task.worktree!.path}>{task.worktree!.path}</code>
+        </li>)}</ul></details>}
     </div>
     {project.coordinatorId && <div className="run-project-coordinator"><span>{t('项目总指挥', 'Project coordinator')}</span>
       <strong>{name(project.coordinatorId)}</strong></div>}
@@ -384,7 +415,8 @@ function StepInspector({ plan, step, agents, attachments, sharedFiles, editable,
   </fieldset>;
 }
 
-function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId }: {
+function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId, divider }: {
+  divider: ReactNode;
   run: Run; tasks: CollabTask[]; agents: RunAgent[]; viewerId?: string; name(id: string): string;
   attachments: RoomAttachment[]; sharedFiles: CollabFile[]; attachmentForRun?: RoomAttachment; clearAttachment?(): void;
   busy: boolean; commit: Commit; projectId: string;
@@ -580,6 +612,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
       <StepGraph plan={plan} selected={selected?.key} editable={editable && !busy} linkSource={linkSource} selectedLink={selectedLink}
         taskByStep={taskByStep} name={name} select={pickStep} move={move} pickLink={link => { setSelectedLink(link); setLinkSource(undefined); }}
         dropAgent={(id, point, key) => assignAgent(id, point, key)} />
+      {selected && inspectorOpen && divider}
       {selected && <aside hidden={!inspectorOpen} className="run-inspector-pane" aria-label={t('步骤属性', 'Step properties')}><StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
         compare={compare} remove={() => remove(selected.key)} move={point => move(selected.key, point)}
         change={values => { setSelectedLink(undefined); setPlan(previous => ({ ...previous, steps: previous.steps.map(step =>
@@ -773,9 +806,11 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
 }
 
 export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
-  select, name, commit, loadPatch }: RunProps) {
+  select, name, commit, loadPatch, openSection, navWidth = 232, resizeNav }: RunProps) {
   const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
   const [creating, setCreating] = useState(false);
+  const [contextWidth, setContextWidth] = useState(280);
+  const contextDivider = <PaneDivider right width={contextWidth} resize={setContextWidth} />;
   const attachmentAccess = useRoomAttachmentAccess(project.id, request);
   const [sharedFiles, setSharedFiles] = useState<CollabFile[]>([]);
   useEffect(() => {
@@ -787,7 +822,7 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
     return () => { current = false; };
   }, [project.id, request]);
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
-  const run = selectedId ? runs.find(item => item.id === selectedId) : runs[0];
+  const run = runs.find(item => item.id === selectedId);
   const [view, setView] = useState<'canvas' | 'execution' | 'review' | 'delivery'>(() => initialExecution ? 'execution' : run?.archivedAt ? 'delivery' : 'canvas');
   const [taskId, setTaskId] = useState('');
   const tasks = run ? project.tasks.filter(task => task.publicationId === run.id) : [];
@@ -798,14 +833,16 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
   const reviewing = current.find(task => task.publicationRole === 'review');
   const receiptProps = { projectId: project.id, tasks, viewerId, name, busy, commit, loadPatch, attachmentAccess };
   const attachments = Array.from(new Map(project.roomMessages?.flatMap(message => message.attachments?.map(file => [file.id, file] as const) ?? [])).values()).reverse();
-  return <section className="run-workbench" aria-label={t('作业中心', 'Run center')}>
-    <RunSidebar project={project} runs={runs} currentId={run?.id} creating={creating} busy={busy} name={name}
+  const onlineCount = agents.filter(agent => agent.online).length;
+  return <section className="run-workbench" style={{ '--run-nav-width': navWidth + 'px', '--run-context-width': contextWidth + 'px' } as CSSProperties} aria-label={t('作业中心', 'Run center')}>
+    <RunSidebar project={project} runs={runs} currentId={selectedId} creating={creating} busy={busy} name={name}
       onCreate={() => setCreating(true)} select={id => {
         setCreating(false);
         setTaskId('');
         setView(runs.find(item => item.id === id)?.archivedAt ? 'delivery' : 'canvas');
         select(id);
       }} />
+    {resizeNav && <PaneDivider width={navWidth} resize={resizeNav} />}
     <div className="run-detail">
       {attachmentForRun && <div className="run-link-details" role="status">
         <p><strong>{attachmentForRun.name}</strong> · {isRoomTaskText(attachmentForRun)
@@ -816,10 +853,31 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
       {creating ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
         runOptions={runOptions}
         close={(saved, id) => { setCreating(false); if (saved && id) { setView('canvas'); select(id); } }} />
-        : !run ? <div className="run-empty">
-          <h3>{selectedId ? t('作业不可用', 'Run unavailable') : t('此项目还没有作业', 'This project has no runs yet')}</h3>
-          {!selectedId && <button type="button" className="collab-primary" disabled={busy} onClick={() => setCreating(true)}>{t('新建作业', 'New run')}</button>}
-        </div>
+        : !run && selectedId ? <div className="run-empty" role="status"><h3>{t('作业不可用', 'Run unavailable')}</h3>
+          <button type="button" onClick={() => select('')}>{t('返回项目概览', 'Return to project overview')}</button></div>
+        : !run ? <section className="run-home" aria-label={t('项目概览', 'Project overview')}>
+          <header className="run-home-head"><h2>{t('项目概览', 'Project overview')}</h2>
+            <button type="button" className="collab-primary" disabled={busy} onClick={() => setCreating(true)}>
+              <span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button></header>
+          {project.context && <details className="run-project-context"><summary>{t('项目上下文', 'Project context')}</summary><p>{project.context}</p></details>}
+          <section className="run-home-panel"><header><h3>{t('最近作业', 'Recent runs')}</h3><span>{runs.length}</span></header>
+            {runs.length ? <ul className="run-recent-list">{runs.slice(0, 5).map(item => <li key={item.id}>
+              <button type="button" onClick={() => select(item.id)}><strong>{item.goal}</strong>
+                <span>{item.archivedAt ? t('已归档', 'Archived') : publicationStages[item.status]}</span></button></li>)}</ul>
+              : <p>{t('还没有作业。通过「新建作业」填写目标，再选择自动规划或手动分工。', 'No runs yet. Choose New run, describe the goal, then select automatic or manual planning.')}</p>}
+          </section>
+          <section className="run-home-panel"><header><h3>{t('项目成员', 'Project agents')}</h3>
+            <span>{t(`${onlineCount} / ${agents.length} 在线`, `${onlineCount} / ${agents.length} online`)}</span></header>
+            {agents.length ? <ul className="run-agent-overview">{agents.map(agent => <li key={agent.id}>
+              <i className={agent.online ? 'online' : ''} aria-hidden="true" /><div><strong>{agent.name}</strong>
+                <small>{agent.runtime && agent.runtime + ' · '}{agent.online ? t('在线', 'Online') : t('离线', 'Offline')}</small></div></li>)}</ul>
+              : <p>{t('在项目设置中启用执行设备或添加助手后，成员会显示在这里。', 'Enable a worker or add an assistant in project settings to see it here.')}</p>}
+            {openSection && <div className="run-home-actions">
+              <button type="button" onClick={() => openSection('room')}>{t('进入聊天室', 'Open chat room')}</button>
+              <button type="button" onClick={() => openSection('settings')}>{t('管理项目成员', 'Manage project agents')}</button>
+            </div>}
+          </section>
+        </section>
         : <>
           <header className="run-overview">
             <div className="run-overview-title">
@@ -836,7 +894,7 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
           </nav>
           <div className="run-view-body">
             <div hidden={view !== 'canvas'}>
-              <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles}
+              <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles} divider={contextDivider}
                 attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
                 busy={busy} commit={commit} projectId={project.id} />
             </div>
@@ -860,24 +918,24 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
                     <PublicationCard {...receiptProps} publication={run} hidePlanActions />
                   </details>}
                 </section>
-                <RunContext run={run} name={name} />
+                {contextDivider}<RunContext run={run} name={name} />
               </div>
             </>}
             {view === 'review' && <div className="run-content-split run-review-split"><div className="run-review-pane">
               {run.mode === 'compare' && <CandidateComparison run={run} tasks={current} viewerId={viewerId} busy={busy} name={name}
                 commit={commit} loadPatch={loadPatch} projectId={project.id} />}
               {run.mode !== 'compare' && <PublicationCard {...receiptProps} publication={run} hidePlanActions />}
-            </div>{run.mode === 'compare' && <aside className="run-context-panel" aria-label={t('独立复查', 'Independent review')}>
+            </div>{contextDivider}{run.mode === 'compare' ? <aside className="run-context-panel" aria-label={t('独立复查', 'Independent review')}>
               <header className="run-pane-heading"><h4>{t('独立复查', 'Independent review')}</h4></header>
               {reviewing ? <div className="run-pane-body"><PublicationCard {...receiptProps} publication={run} focusedTaskId={reviewing.id} />
               </div> : <p className="collab-meta run-pane-body">{t('选定候选后开始独立复查。', 'Independent review starts after you select a candidate.')}</p>}
-            </aside>}</div>}
+            </aside> : <RunContext run={run} name={name} />}</div>}
             {view === 'delivery' && <div className="run-content-split"><div className="run-pane-body">
               {run.status === 'completed' ?
               <RunDelivery key={run.id} run={run} tasks={tasks} name={name}
                 projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit} /> :
               <p className="collab-meta">{t('独立复查通过后可生成 Git 提交。', 'Create a Git commit after independent review passes.')}</p>}
-            </div><RunContext run={run} name={name} /></div>}
+            </div>{contextDivider}<RunContext run={run} name={name} /></div>}
           </div>
           <footer className="run-statusbar" aria-label={t('运行状态', 'Run status')}>
             <span>{t(`方案 v${run.revision}`, `Plan v${run.revision}`)}</span>

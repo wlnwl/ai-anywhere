@@ -63,6 +63,16 @@ test('history pagination preserves all receipts in chronological order and rejec
   assert.throws(() => store.send('u', 'dot', 'ok', 'a'.repeat(64_001), false), /direct_message_invalid/);
 });
 
+test('direct receipts keep the Dot bridge error private to the sending account', async () => {
+  let settled!: () => void;
+  const finished = new Promise<void>(resolve => { settled = resolve; });
+  const chats = new DirectChats(null, async () => { throw new Error('dot_no_subscription'); }, () => {}, settled);
+  chats.send('sender', 'bridge', 'original', 'Question', false);
+  await finished;
+  assert.equal(chats.history('sender', 'bridge', undefined).turns[0].error, 'dot_no_subscription');
+  assert.deepEqual(chats.history('another-account', 'bridge', undefined).turns, []);
+});
+
 test('a failed receipt write can be retried from history without resending to the provider', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'anywhere-receipt-'));
   t.after(() => rm(root, { recursive: true, force: true }));

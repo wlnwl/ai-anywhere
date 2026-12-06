@@ -45,6 +45,10 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const [selected, setSelected] = useState<string[]>([]);
   const [webSearch, setWebSearch] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
+  const peopleId = useId();
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const shortcutButton = useRef<HTMLButtonElement>(null);
+  const shortcutsId = useId();
   const [publishing, setPublishing] = useState(false);
   const publishButton = useRef<HTMLButtonElement>(null);
   const [sending, setSending] = useState(false);
@@ -80,6 +84,22 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const defaults = defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
   const autoTargets = invited.length || filesOnly || problem ? [] : defaults;
   const autoNames = autoTargets.map(agent => agent.name).join(t('、', ', '));
+  const usesApi = (invited.length ? targets : autoTargets).some(agent => agent.id.startsWith('api:'));
+  const devices = agents.filter(agent => !agent.id.startsWith('api:'));
+  const channels = agents.filter(agent => agent.id.startsWith('api:'));
+  const rosterGroups = [
+    { id: 'devices', label: t('设备', 'Devices'), agents: devices },
+    { id: 'channels', label: t('API 与 BotArk', 'API and BotArk'), agents: channels },
+  ];
+  const shortcutWorker = devices.find(agent => agent.online);
+  const shortcuts: PromptChip[] = [
+    { id: 'compare', label: t('对比方案', 'Compare options'), prompt: t('请各位从不同视角分析利弊并给出推荐方案：', 'Compare pros and cons from different angles and suggest a recommendation: ') },
+    { id: 'plan', label: t('分工计划', 'Action plan'), prompt: t('请整理当前进展、关键风险与下一步行动计划：', 'Summarize progress, key risks, and next concrete action items: ') },
+  ];
+  if (shortcutWorker) shortcuts.push({
+    id: 'worker', label: t(`@${shortcutWorker.name} 检查`, `Ask @${shortcutWorker.name}`),
+    prompt: `@[${shortcutWorker.id}] ` + t('请检查仓库实现并验证：', 'Please inspect the codebase and verify: '),
+  });
   if (invited.length > COLLAB_ROOM_MAX_TARGETS) problem = t(`一条消息最多邀请 ${COLLAB_ROOM_MAX_TARGETS} 个成员。`, `Invite up to ${COLLAB_ROOM_MAX_TARGETS} members per message.`);
   const searchAvailable = !problem && targets.length === invited.length && targets.length > 0 && targets.every(agent => agent.webSearch);
   const canSend = !busy && !sending && !uploading && (!!text.trim() || filesOnly) && !problem && targets.length === invited.length;
@@ -99,7 +119,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
     const result = await commit('collab.room.send', { ...payload, messageId: sent.current.id });
     setSending(false);
     if (result) {
-      setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); sent.current.signature = ''; pinned.current = true;
+      setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); setShowShortcuts(false); sent.current.signature = ''; pinned.current = true;
       if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
       input.current?.focus();
     }
@@ -141,6 +161,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
     const start = field.selectionStart ?? text.length;
     const end = field.selectionEnd ?? start;
     const partial = mentionAtCaret(field);
+    setShowShortcuts(false);
     field.focus();
     setDraft({ start: partial?.start ?? start, end, query: '' });
     setActiveChoice(0);
@@ -173,7 +194,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
     const start = field.selectionStart, end = field.selectionEnd;
     const next = text.slice(0, start) + sample + text.slice(end);
     if (next.length > COLLAB_ROOM_MAX_TEXT) return;
-    setText(next); field.focus();
+    setText(next); setShowShortcuts(false); field.focus();
     requestAnimationFrame(() => field.setSelectionRange(start + sample.length, start + sample.length));
   }
 
@@ -185,7 +206,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>
           <button type="button" ref={historyButton} aria-expanded={browsingFiles} aria-controls={browsingFiles ? historyId : undefined}
             onClick={() => browsingFiles ? closeHistory() : setBrowsingFiles(true)}>{t('附件历史', 'Attachment history')}</button>
-          <button type="button" className="room-show-people" aria-expanded={showPeople} onClick={() => setShowPeople(!showPeople)}>
+          <button type="button" className="room-show-people" aria-expanded={showPeople} aria-controls={peopleId} onClick={() => setShowPeople(!showPeople)}>
             {t('参与 Agent', 'Agents')} · {agents.length}</button></div>
       </header>
       {browsingFiles && <RoomAttachmentHistory id={historyId} messages={messages} access={attachmentAccess}
@@ -194,7 +215,16 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
         onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 54; }}>
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
           <h4>{t('开始项目讨论', 'Start the discussion')}</h4>
-          <p>{t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p></div>}
+          <p>{t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p>
+          {!!agents.length && <div className="room-empty-overview">
+            {!!devices.length && <span>{t('在线设备', 'Devices online')} {devices.filter(agent => agent.online).length}/{devices.length}</span>}
+            {!!channels.length && <span>{t('连接通道', 'Connected channels')} {channels.length}</span>}
+          </div>}
+          {!publishing && <button type="button" className="room-empty-shortcuts" disabled={sending} onClick={() => {
+            setShowShortcuts(true);
+            requestAnimationFrame(() => shortcutButton.current?.focus());
+          }}>{t('打开快捷指令', 'Open shortcuts')}</button>}
+        </div>}
         {messages.map(message => {
           const publication = message.publicationId && project.publications?.find(item => item.id === message.publicationId);
           if (publication) return <article key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
@@ -248,40 +278,23 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           publishButton.current?.focus({ preventScroll: true });
         });
       }} /> : <form className="room-composer" onSubmit={send}>
-        {!!invited.length && <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
-          const name = agents.find(agent => agent.id === id)?.name || id;
-          return selected.includes(id) ? <button type="button" key={id} disabled={sending} onClick={() => toggleAgent(id)}
-            aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name}>@{name} ×</button>
-            : <span key={id} title={t('正文中提及的成员', 'Mentioned in the message')}>@{name}</span>;
-        })}</div>}
-        {!invited.length && !!autoTargets.length && <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
-          <span className="room-targets-label">{t('无需 @ 直接回答：', 'Direct reply without @:')}</span>
-          {autoTargets.map(agent => <span key={agent.id} title={t('未 @ 其他成员时自动回复', 'Replies automatically unless you @ someone else')}>{agent.name}</span>)}
+        {!!(invited.length || autoTargets.length) && <div className="room-composer-recipients">
+          {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
+            const name = agents.find(agent => agent.id === id)?.name || id;
+            return selected.includes(id) ? <button type="button" key={id} disabled={sending} onClick={() => toggleAgent(id)}
+              aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name} title={name}>@{name} ×</button>
+              : <span key={id} title={name}>@{name}</span>;
+          })}</div> : <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
+            <span className="room-targets-label">{t('无需 @', 'Auto-reply')}</span>
+            <span className="room-auto-names" title={autoNames}>{autoNames}</span>
+          </div>}
+          {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>
+            {t('附带近期讨论发送到模型 API', 'Send recent discussion to model API')}
+          </span>}
         </div>}
-        {(invited.length ? targets : autoTargets).some(agent => agent.id.startsWith('api:')) && <p className="collab-help">{t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}</p>}
-        <PromptChips
-          disabled={sending}
-          chips={[
-            { id: 'compare', label: t('✦ 对比方案', '✦ Compare options'), prompt: t('请各位从不同视角分析利弊并给出推荐方案：', 'Compare pros and cons from different angles and suggest a recommendation: ') },
-            { id: 'plan', label: t('✦ 分工计划', '✦ Action plan'), prompt: t('请整理当前进展、关键风险与下一步行动计划：', 'Summarize progress, key risks, and next concrete action items: ') },
-            ...(() => {
-              const worker = agents.find(agent => !agent.id.startsWith('api:') && agent.online);
-              return worker ? [{
-                id: 'worker',
-                label: t(`✦ @${worker.name} 检查`, `✦ Ask @${worker.name}`),
-                prompt: `@[${worker.id}] ` + t('请检查仓库实现并验证：', 'Please inspect the codebase and verify: '),
-              }] : [];
-            })(),
-          ] satisfies PromptChip[]}
-          onPick={snippet => {
-            const next = text.trim() ? `${text.trimEnd()}\n${snippet}` : snippet;
-            setText(next);
-            requestAnimationFrame(() => input.current?.focus());
-          }}
-        />
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
-          placeholder={autoTargets.length ? t(`发消息给 ${autoNames}，或输入 @成员名 邀请其他成员…`, `Message ${autoNames}, or use @name to invite someone else…`) : t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={3}
+          placeholder={t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={1}
           value={text} maxLength={COLLAB_ROOM_MAX_TEXT} readOnly={sending} onChange={event => {
             setText(event.currentTarget.value);
             if (!composing.current) updateDraft(event.currentTarget);
@@ -315,27 +328,55 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           </div>}
         </div>
         {problem && <p className="collab-error" id={hintId} role="status">{problem}</p>}
-        {attachmentAccess && <RoomAttachmentPicker access={attachmentAccess} files={attachments} busy={busy || sending}
-          uploading={uploading} setUploading={setUploading} add={file => setAttachments(current => [...current, file])}
-          remove={id => setAttachments(current => current.filter(file => file.id !== id))} />}
         <div className="room-actions">
+          {attachmentAccess && <RoomAttachmentPicker access={attachmentAccess} files={attachments} busy={busy || sending}
+            uploading={uploading} setUploading={setUploading} add={file => setAttachments(current => [...current, file])}
+            remove={id => setAttachments(current => current.filter(file => file.id !== id))} />}
           <button className="room-mention" type="button" aria-haspopup="listbox" aria-expanded={!!draft} aria-controls={draft ? listId : undefined}
-            disabled={sending || !agents.length} onMouseDown={event => event.preventDefault()} onClick={openPicker}>{t('@ 提及成员', '@ Mention member')}</button>
-          <button type="button" disabled={sending} onClick={insertDiagram} title={t('插入可编辑的 Mermaid 流程图', 'Insert an editable Mermaid diagram')}>{t('插入图表', 'Insert diagram')}</button>
+            aria-label={t('提及成员', 'Mention member')} title={t('提及成员', 'Mention member')}
+            disabled={sending || !agents.length} onMouseDown={event => event.preventDefault()} onClick={openPicker}>@</button>
+          <div className="room-shortcuts" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setShowShortcuts(false);
+          }} onKeyDown={event => {
+            if (event.key === 'Escape' && showShortcuts) {
+              event.preventDefault(); setShowShortcuts(false); shortcutButton.current?.focus();
+            }
+          }}>
+            <button type="button" ref={shortcutButton} disabled={sending} aria-expanded={showShortcuts}
+              aria-controls={showShortcuts ? shortcutsId : undefined} onClick={() => {
+                setDraft(null); setShowShortcuts(value => !value);
+              }}>{t('快捷指令', 'Shortcuts')}</button>
+            {showShortcuts && <div id={shortcutsId} className="room-shortcuts-panel">
+              <PromptChips chips={shortcuts} disabled={sending} onPick={snippet => {
+                const next = text.trim() ? `${text.trimEnd()}\n${snippet}` : snippet;
+                if (next.length > COLLAB_ROOM_MAX_TEXT) return;
+                setText(next); setShowShortcuts(false);
+                requestAnimationFrame(() => input.current?.focus());
+              }} />
+              <button type="button" disabled={sending} onClick={insertDiagram} title={t('插入可编辑的 Mermaid 流程图', 'Insert an editable Mermaid diagram')}>{t('插入图表', 'Insert diagram')}</button>
+            </div>}
+          </div>
           <label className="room-search" title={!searchAvailable ? t('选择支持联网搜索的 Agent 后可启用', 'Select search-capable agents to enable') : undefined}>
             <input type="checkbox" checked={searchAvailable && webSearch} disabled={!searchAvailable || sending} onChange={e => setWebSearch(e.target.checked)} />{t('联网搜索', 'Web search')}</label>
           <button className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} <span aria-hidden="true">↑</span></button>
         </div>
       </form>}
     </div>
-    <aside className={'room-people' + (showPeople ? ' open' : '')} aria-label={t('参与 Agent', 'Room agents')}>
+    <aside id={peopleId} className={'room-people' + (showPeople ? ' open' : '')} aria-label={t('参与 Agent', 'Room agents')}>
       <div className="room-people-title"><h3>{t('邀请 Agent', 'Invite agents')}</h3><span>{agents.length}</span></div>
       <p>{defaults.length ? t('标记「无需 @」的成员会自动回复。在此点选或输入 @ 可单独邀请成员。', 'Members marked “Direct” reply automatically. Select or @ a member to invite them instead.') : t('选中的 Agent 会收到近期讨论，并在这里回复。', 'Selected agents receive the recent discussion and reply here.')}</p>
-      <div className="room-roster">{agents.map(agent => <button type="button" key={agent.id} aria-pressed={selected.includes(agent.id)} title={agent.name}
-        disabled={sending || (!invited.includes(agent.id) && invited.length >= COLLAB_ROOM_MAX_TARGETS)} onClick={() => toggleAgent(agent.id)}>
-        <span className="room-avatar agent" aria-hidden="true">{[...agent.name][0]}</span>
-        <span className="room-person"><strong>{agent.name}</strong><small><i className={agent.online ? 'online' : ''} />{agent.availability}{defaults.some(item => item.id === agent.id) && t(' · 无需 @', ' · Direct')}{agent.webSearch && t(' · 可搜索', ' · Search')}</small></span>
-        <span className="room-select-marker" aria-hidden="true">{selected.includes(agent.id) ? '✓' : '+'}</span></button>)}</div>
+      <div className="room-roster">{rosterGroups.filter(group => group.agents.length).map(group => <details key={group.id} open className="room-roster-group">
+        <summary>{group.label}<span className="room-roster-count">{group.agents.length}</span></summary>
+        {group.agents.map(agent => <button type="button" key={agent.id} aria-pressed={selected.includes(agent.id)} title={agent.name}
+          disabled={sending || (!invited.includes(agent.id) && invited.length >= COLLAB_ROOM_MAX_TARGETS)} onClick={() => toggleAgent(agent.id)}>
+          <span className="room-avatar agent" aria-hidden="true">{[...agent.name][0]}</span>
+          <span className="room-person"><strong>{agent.name}</strong><small><i className={agent.online ? 'online' : ''} aria-hidden="true" />
+            <span className="room-person-availability">{agent.availability}</span>
+            {defaults.some(item => item.id === agent.id) && <span>{t('无需 @', 'Direct')}</span>}
+            {agent.webSearch && <span>{t('可搜索', 'Search')}</span>}</small></span>
+          <span className="room-select-marker" aria-hidden="true">{selected.includes(agent.id) ? '✓' : '+'}</span>
+        </button>)}
+      </details>)}</div>
       {!agents.length && <button type="button" onClick={configure}>{t('配置项目 Agent', 'Configure project agents')}</button>}
       {connectPersonal && <button type="button" onClick={connectPersonal}>{t('连接 BotArk 助手', 'Connect a BotArk assistant')}</button>}
     </aside>

@@ -121,7 +121,7 @@ export class DirectChats {
         if (Buffer.byteLength(JSON.stringify(result)) + 1 > pageBytes) throw new Error('direct_reply_too_large');
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
-        let code = /^(?:botark|agent|direct)_[a-z0-9_]{1,96}$/.test(message) ? message : 'direct_send_failed';
+        let code = /^(?:botark|agent|direct|dot)_[a-z0-9_]{1,96}$/.test(message) ? message : 'direct_send_failed';
         if (signal.aborted && code !== 'botark_dot_reply_timeout' && code !== 'botark_reply_timeout' && code !== 'botark_native_turn_aborted') {
           code = 'direct_delivery_unknown';
         }

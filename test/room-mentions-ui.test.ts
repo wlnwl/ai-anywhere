@@ -66,8 +66,12 @@ test('the room combines typed and roster invitations, resolves ambiguous picks b
     assert.equal(input.value, '请 @[local] ');
     assert.equal(send.hasAttribute('disabled'), false);
     assert.equal(search.hasAttribute('disabled'), false);
-    const manual = document.querySelectorAll('.room-roster button');
-    await act(async () => { manual[0].click(); manual[1].click(); });
+    const groups = Array.from(document.querySelectorAll('.room-roster details'));
+    assert.deepEqual(groups.map(group => Array.from(group.querySelectorAll('button')).map(button => button.title)),
+      [['Codex', 'Codex'], ['Dot 1', 'Dot 2']]);
+    const codex = groups[0].querySelector<HTMLButtonElement>('button[title="Codex"]')!;
+    const dot = groups[1].querySelector<HTMLButtonElement>('button[title="Dot 1"]')!;
+    await act(async () => { codex.click(); dot.click(); });
     assert.equal(search.hasAttribute('disabled'), true);
     assert.match(document.querySelector('.room-composer')!.textContent!, /模型 API/);
     await act(async () => { document.querySelector('form')!.dispatchEvent(new window.Event('submit', {bubbles:true, cancelable:true})); });
@@ -87,6 +91,16 @@ test('the room combines typed and roster invitations, resolves ambiguous picks b
       await type(source);
       assert.equal(options().length, 0);
     }
+    await type('');
+    const shortcut = document.querySelector<HTMLButtonElement>('.room-shortcuts > button')!;
+    assert.equal(shortcut.getAttribute('aria-expanded'), 'false');
+    assert.equal(document.querySelector('.room-shortcuts-panel'), null);
+    await act(async () => shortcut.click());
+    const prompt = document.querySelector<HTMLButtonElement>('.room-shortcuts-panel .prompt-chips button')!;
+    assert.equal(shortcut.getAttribute('aria-expanded'), 'true');
+    await act(async () => prompt.click());
+    assert.match(input.value, /请各位从不同视角分析/);
+    assert.equal(shortcut.getAttribute('aria-expanded'), 'false');
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of previous) {

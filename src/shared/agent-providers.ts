@@ -13,6 +13,7 @@ export const agentProviders = {
 } as const;
 
 export type AgentProvider = keyof typeof agentProviders;
+export const DOT_MAX_TEXT_LENGTH = 8_000;
 
 export const botArkProviders = { 'meta-muse': 'botark-muse', dot: 'botark-dot', cue: 'botark-cue' } as const;
 export type BotArkPlatform = keyof typeof botArkProviders;
@@ -32,6 +33,10 @@ export function botArkPlatform(provider: BotArkProvider): BotArkPlatform {
 
 export function isBotArkProvider(value: unknown): value is BotArkProvider {
   return value === 'botark-muse' || value === 'botark-dot' || value === 'botark-cue';
+}
+
+export function supportsDirectApiChat(provider: unknown): provider is 'dot' | 'openai-compatible' {
+  return provider === 'dot' || provider === 'openai-compatible';
 }
 
 export function isAgentProvider(value: unknown): value is AgentProvider {
