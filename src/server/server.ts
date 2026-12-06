@@ -518,7 +518,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               } else throw new Error('unsupported_relay_action');
             } else if (action === 'collab.taskPatch') {
               data = board.taskPatch(payload.projectId, payload.taskId);
-            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication'].includes(action)) {
+            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate'].includes(action)) {
               const author = meta.account ? { id: meta.account.accountId, name: meta.account.username } :
                 { id: meta.device.id, name: deviceRegistry.listApproved().find(device => device.role === 'client' && device.id === meta.device.id)?.label || 'Web browser' };
               data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(), approvedIdentityForRoute)
@@ -535,8 +535,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (action === 'collab.files.remove' && board.fileInUse(payload.projectId, payload.fileId)) throw new Error('collab_file_in_use');
               data = sharedFiles.handle(action, payload);
               changed = action !== 'collab.files.list';
-            } else if (['collab.createProject', 'collab.configureMember', 'collab.configureReview', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
-              if (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:') && meta.account?.role !== 'owner') {
+            } else if (['collab.createProject', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
+              if (meta.account?.role !== 'owner' && (action === 'collab.configureCoordinator' ||
+                  (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
               data = board.edit(action, payload, approvedIdentityForRoute,

@@ -36,7 +36,7 @@ function taskFor(
 
 export function planPublication(project: CollabProject, pub: CollabPublication, members: PubMember[]) {
   const ready = members.filter((m) => !publicationMemberIssue(m, false));
-  const planner =
+  const planner = pub.coordinatorId ? ready.find(member => member.id === pub.coordinatorId) :
     ready.find((m) => !m.id.startsWith('api:') && m.runtime === 'codex') ??
     ready.find((m) => !m.id.startsWith('api:')) ??
     ready[0];
@@ -61,6 +61,7 @@ export function planPublication(project: CollabProject, pub: CollabPublication, 
     'Write titles, deliverables and blocker explanations in the publisher’s requested language, defaulting to the language of the goal. Keep JSON keys, IDs and permission values exactly as specified.',
     'Return one JSON object with steps and reviewerId.',
     'Each of 1–8 steps has key, title, assigneeId, permission ("read" or "write"), paths (repo-relative files/directories, no globs), dependsOn (step keys), deliverable.',
+    ...(pub.mode === 'compare' ? ['Propose 2–8 independent alternative implementations of the same goal. Each candidate needs a distinct write-capable assignee, the exact same allowed paths and baseline, and an empty dependsOn array. Choose a separate reviewer for whichever candidate the author selects.'] : []),
     'Select the minimum necessary permissions. Assign one independent reviewer outside all work steps, preferring eligible AGY. Write steps require actual matching Git baselines. Do not invent members or paths.',
     JSON.stringify({ goal: pub.goal, constraints: pub.constraints, acceptance: pub.acceptance, members: roster })
   ].join('\n');
@@ -108,7 +109,7 @@ export function proposePublication(pub: CollabPublication, result: string, membe
     return;
   }
   try {
-    pub.plan = parsePublicationPlan(result, members);
+    pub.plan = parsePublicationPlan(result, members, pub.mode);
     pub.status = 'proposed';
     delete pub.blocker;
   } catch (e) {
@@ -144,12 +145,18 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
     ids.set(step.key, task.id);
     project.tasks.push(task);
   }
-  const review = taskFor(pub, 'review', plan.reviewerId, checkReview + '\n' + brief);
-  review.title = 'Review · ' + pub.goal.slice(0, 145);
-  review.prerequisiteIds = [...ids.values()];
-  review.publicationRound = pub.round;
-  project.tasks.push(review);
+  delete pub.selectedCandidateId;
+  if (pub.mode !== 'compare') queuePublicationReview(project, pub, [...ids.values()]);
   pub.status = 'executing';
   pub.confirmedAt ??= Date.now();
   delete pub.blocker;
+}
+
+export function queuePublicationReview(project: CollabProject, pub: CollabPublication, taskIds: string[]) {
+  const brief = JSON.stringify({ goal: pub.goal, constraints: pub.constraints, acceptance: pub.acceptance });
+  const review = taskFor(pub, 'review', pub.plan!.reviewerId, checkReview + '\n' + brief);
+  review.title = 'Review · ' + pub.goal.slice(0, 145);
+  review.prerequisiteIds = taskIds;
+  review.publicationRound = pub.round;
+  project.tasks.push(review);
 }

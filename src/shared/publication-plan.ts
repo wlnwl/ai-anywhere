@@ -79,8 +79,12 @@ export function publicationPlannerBlocker(text: string): string | undefined {
   return typeof blocker === 'string' && blocker.trim() ? blocker.trim() : undefined;
 }
 
-export function parsePublicationPlan(text: string, members: readonly Member[]): PublicationPlan {
-  const plan = record(publicationResponse(text), ['steps', 'reviewerId', 'baseline']);
+export function parsePublicationPlan(text: string, members: readonly Member[], mode?: 'compare'): PublicationPlan {
+  return validatePublicationPlan(publicationResponse(text), members, mode);
+}
+
+export function validatePublicationPlan(input: unknown, members: readonly Member[], mode?: 'compare'): PublicationPlan {
+  const plan = record(input, ['steps', 'reviewerId', 'baseline', 'layout']);
   const reviewerId = line(plan.reviewerId, 128);
   const reviewerIssue = publicationMemberIssue(
     members.find((a) => a.id === reviewerId),
@@ -118,6 +122,26 @@ export function parsePublicationPlan(text: string, members: readonly Member[]): 
   if (!steps.length || new Set(steps.map((s) => s.key)).size !== steps.length)
     throw new Error('collab_publication_invalid_plan');
   if (plan.baseline !== undefined && plan.baseline !== baseline) throw new Error('collab_publication_baseline_mismatch');
+  let layout: PublicationPlan['layout'];
+  if (plan.layout !== undefined) {
+    const positions = record(plan.layout, steps.map(step => step.key));
+    layout = Object.fromEntries(Object.entries(positions).map(([key, position]) => {
+      const { x, y } = record(position, ['x', 'y']);
+      if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
+        throw new Error('collab_publication_invalid_layout');
+      }
+      return [key, { x, y }];
+    }));
+  }
+  if (mode === 'compare') {
+    const scope = [...steps[0].paths].sort();
+    if (steps.length < 2 || new Set(steps.map(step => step.assigneeId)).size !== steps.length ||
+        steps.some(step => step.permission !== 'write' || step.dependsOn.length ||
+          step.paths.length !== scope.length || [...step.paths].sort().some((path, i) => path !== scope[i]))) {
+      throw new Error('collab_publication_invalid_candidates');
+    }
+    return { steps, reviewerId, baseline, ...(layout && { layout }) };
+  }
   const ordered: PublicationStep[] = [];
   while (ordered.length < steps.length) {
     const next = steps.find(
@@ -134,7 +158,7 @@ export function parsePublicationPlan(text: string, members: readonly Member[]): 
     }
     ordered.push(next);
   }
-  return { steps: ordered, reviewerId, ...(baseline && { baseline }) };
+  return { steps: ordered, reviewerId, ...(baseline && { baseline }), ...(layout && { layout }) };
 }
 
 export function parsePublicationReview(raw: string): { decision: 'pass' | 'changes_requested'; evidence: string } | undefined {
