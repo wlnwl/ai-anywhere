@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { register } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parseHTML } from 'linkedom';
+import { act, createElement, Fragment } from 'react';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
+import type { CollabProject, CollabPublication, CollabTask } from '../src/shared/collaboration.js';
 import { comparePublicationFile, parsePublicationPatch } from '../src/shared/publication-review.js';
 
 const header = 'diff --git a/feature.txt b/feature.txt\n--- a/feature.txt\n+++ b/feature.txt\n';
@@ -76,4 +80,61 @@ test('line notes are publisher-only, version-bound, idempotent, and carried to t
   assert.ok(replacement.previousResults.every(item => !item.includes(line.message)));
   const restored = new CollaborationBoard(db, () => [], directoryService).list().projects[0];
   assert.deepEqual(restored.publications![0].candidateAnnotations, project().publications![0].candidateAnnotations);
+});
+
+test('candidate review opens both annotated baseline and two-candidate code with the exact note anchor', async () => {
+  register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
+    return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
+  }`), import.meta.url);
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.defineProperty(document, 'oninput', { value: null });
+  const globals = { window, document, React: { createElement, Fragment }, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
+  const { createRoot } = await import('react-dom/client');
+  const { PublicationCandidateReview } = await import('../web/src/publication-candidate-review.js');
+  const root = createRoot(document.getElementById('root')!);
+  const aHash = createHash('sha256').update(leftPatch).digest('hex');
+  const bHash = createHash('sha256').update(rightPatch).digest('hex');
+  const base = 'a'.repeat(40);
+  const run: CollabPublication = { id: 'run', authorId: 'owner', authorName: 'Owner', goal: 'Compare', constraints: '', acceptance: '',
+    revision: 3, round: 1, createdAt: 1, status: 'executing', mode: 'compare', plan: { reviewerId: 'reviewer', baseline: base, steps: [] } };
+  const candidates: CollabTask[] = [['a', aHash, 'Choice A'], ['b', bHash, 'Choice B']].map(([id, worktreePatchHash, title]) => ({
+    id, title, worktreePatchHash, worktree: { base, path: '/work', branch: 'work-' + id }, instructions: '', result: '', targetDeviceId: id,
+    deviceId: id, fileIds: [], status: 'completed', createdAt: 1, updatedAt: 1,
+  }));
+  const project: CollabProject = { id: 'project', name: 'Project', context: '', members: [], tasks: candidates, createdAt: 1 };
+  const messages: Array<{ action: string; payload: Record<string, unknown> }> = [];
+  const click = async (selector: string) => {
+    const target = document.querySelector<HTMLButtonElement>(selector)!;
+    assert.ok(target, selector);
+    await act(async () => target.click());
+  };
+  try {
+    await act(async () => root.render(createElement(PublicationCandidateReview, { projectId: project.id, candidates, run,
+      viewerId: 'owner', busy: false, loadPatch: async id => id === 'a' ? leftPatch : rightPatch,
+      commit: async (action, payload) => { messages.push({ action, payload }); return project; },
+    })));
+    await click('.candidate-diff-modes button:first-child');
+    assert.match(document.querySelector('.candidate-diff-code')?.textContent ?? '', /Option A/);
+    await click('button[aria-label="批注修改后第2行"]');
+    const field = document.querySelector<HTMLTextAreaElement>('.candidate-note-form textarea')!;
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Cover the original flow');
+    await act(async () => { field.dispatchEvent(new window.Event('input', { bubbles: true })); });
+    await act(async () => { document.querySelector('.candidate-note-form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+    const { annotationId, ...payload } = messages[0].payload;
+    assert.equal(typeof annotationId, 'string');
+    assert.deepEqual(messages[0].action, 'collab.annotatePublicationCandidate');
+    assert.deepEqual(payload, { projectId: 'project', publicationId: 'run', revision: 3, taskId: 'a', patchHash: aHash,
+      path: 'feature.txt', side: 'after', line: 2, message: 'Cover the original flow' });
+    await click('.candidate-diff-modes button:nth-child(2)');
+    assert.deepEqual([...document.querySelectorAll('.candidate-pair-block .candidate-diff-code')].map(el => el.textContent?.includes('Option A')), [true, false]);
+    assert.match(document.querySelector('.candidate-pair-block')?.textContent ?? '', /Option B/);
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
