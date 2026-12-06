@@ -237,6 +237,80 @@
   grid-column: 1 / -1;
 }
 
+.run-agent-palette,
+.run-graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.run-agent-palette button {
+  display: grid;
+  gap: 1px;
+  max-width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.run-agent-palette button[draggable=true] {
+  cursor: grab;
+}
+
+.run-agent-palette small {
+  color: var(--workspace-muted);
+  font-size: 10px;
+}
+
+.run-graph-panel {
+  min-width: 0;
+}
+
+.run-graph-toolbar {
+  justify-content: flex-end;
+  padding-bottom: 5px;
+}
+
+.run-graph-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.run-graph-actions {
+  justify-content: flex-start;
+}
+
+.run-graph-viewport {
+  min-width: 0;
+  max-height: min(58vh, 580px);
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.run-plan-brief,
+.run-draft-conflict,
+.run-link-details {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--run-border);
+  border-radius: 7px;
+}
+
+.run-plan-brief summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.run-link-details p,
+.run-draft-conflict p {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .run-graph,
 .run-empty-graph {
   position: relative;
@@ -263,11 +337,27 @@
   color: var(--workspace-muted);
 }
 
-.run-graph > svg > path {
+.run-graph-link path {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.25;
   vector-effect: non-scaling-stroke;
+}
+
+.run-graph-link[data-active=true],
+.run-graph-link:focus-within {
+  color: var(--run-accent);
+}
+
+.run-graph-link .run-graph-link-hit {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.run-graph-link .run-graph-link-hit:focus-visible {
+  stroke: color-mix(in srgb, var(--run-accent) 24%, transparent);
 }
 
 .collab-board .run-graph .run-node {
@@ -297,6 +387,10 @@
 
 .run-node[data-draggable=true]:active {
   cursor: grabbing;
+}
+
+.collab-board .run-graph .run-node[data-link-source=true] {
+  outline: 2px solid var(--run-accent);
 }
 
 .run-node :is(strong, span, small) {
@@ -329,6 +423,12 @@
 
 .run-empty h3 {
   color: var(--appearance-text);
+}
+
+.run-graph .run-empty-graph {
+  margin: 0;
+  border: 0;
+  background: transparent;
 }
 
 .run-step-inspector,

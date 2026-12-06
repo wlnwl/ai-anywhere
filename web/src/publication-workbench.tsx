@@ -1,5 +1,6 @@
-import { useId, useRef, useState, type PointerEvent } from 'react';
+import { useId, useRef, useState, type DragEvent } from 'react';
 import type { CollabProject, CollabPublication, CollabTask, PublicationAgent, PublicationPlan, PublicationStep } from '../../src/shared/collaboration';
+import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
 import { PublishedPatch, statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
@@ -7,13 +8,15 @@ import { PublicationCard, PublicationForm, publicationIssue, publicationStages }
 import './publication-workbench.css';
 
 type Position = { x: number; y: number };
-type WorkbenchPlan = PublicationPlan & { layout?: Record<string, Position> };
+type PlanLink = { source: string; target: string };
+type WorkbenchPlan = PublicationPlan & { layout?: Record<string, Position>; brief?: { constraints: string; acceptance: string } };
 type Run = CollabPublication & {
   coordinatorId?: string;
   manual?: boolean;
   mode?: 'compare';
   selectedCandidateId?: string;
   plan?: WorkbenchPlan;
+  previousPlan?: { revision: number; plan: WorkbenchPlan };
 };
 export type RunProject = CollabProject & { coordinatorId?: string; publications?: Run[] };
 export type RunAgent = PublicationAgent & { id: string; name: string };
@@ -36,6 +39,7 @@ const columns = 3;
 const maxSteps = 8;
 const rowHeight = 78;
 const graphWidth = 600;
+const agentDragType = 'application/x-aianywhere-agent';
 const moves = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
@@ -93,92 +97,148 @@ function taskState(task?: CollabTask) {
   return task.status === 'running' && task.approval?.decision === null ? t('等待批准', 'Awaiting approval') : statusLabels[task.status];
 }
 
-function StepGraph({ plan, selected, editable, taskByStep, name, select, move }: {
+function StepGraph({ plan, selected, linkSource, selectedLink, editable, taskByStep, name, select, move, pickLink, dropAgent }: {
   plan: WorkbenchPlan; selected?: string; editable: boolean; taskByStep: Map<string, CollabTask>;
+  linkSource?: string; selectedLink?: PlanLink;
   name(id: string): string; select(key: string): void; move(key: string, point: Position): void;
+  pickLink(link: PlanLink): void; dropAgent(agentId: string, point: Position, stepKey?: string): void;
 }) {
   const arrowId = useId();
   const canvas = useRef<HTMLDivElement>(null);
   const drag = useRef<{ key: string; pointerId: number; x: number; y: number } | undefined>(undefined);
+  const pan = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | undefined>(undefined);
   const [dragAt, setDragAt] = useState<{ key: string; point: Position }>();
+  const [zoom, setZoom] = useState(100);
   const layout = plan.layout ?? {};
   const rows = Math.min(maxSteps, Math.max(2, ...Object.values(layout).map(point => point.y + 2)));
   const height = rows * rowHeight;
   const locations = { ...layout, ...(dragAt && { [dragAt.key]: dragAt.point }) };
 
-  function pointAt(event: PointerEvent<HTMLButtonElement>) {
+  function pointAt(event: { clientX: number; clientY: number }) {
     const rect = canvas.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0) return;
+    if (!rect || !rect.width || !rect.height) return;
     return position(Math.floor((event.clientX - rect.left) * columns / rect.width),
-      Math.min(rows - 1, Math.floor((event.clientY - rect.top) / rowHeight)));
+      Math.min(rows - 1, Math.floor((event.clientY - rect.top) * rows / rect.height)));
   }
 
-  return <div className="run-graph" ref={canvas} style={{ height }} role="group" aria-label={t('可编辑任务画布', 'Task canvas')}>
-    <svg viewBox={`0 0 ${graphWidth} ${height}`} preserveAspectRatio="none" aria-hidden="true">
-      <defs><marker id={arrowId} refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto">
-        <path d="M0 0 L6 3 L0 6" fill="currentColor" />
-      </marker></defs>
-      {plan.steps.flatMap(step => step.dependsOn.map(key => {
-        const a = locations[key];
-        const b = locations[step.key];
-        if (!a || !b) return null;
-        const column = graphWidth / columns;
-        const fromY = a.y * rowHeight + 35;
-        const toY = b.y * rowHeight + 35;
-        if (a.x === b.x) {
-          const x = a.x * column + 5;
-          return <path key={step.key + ':' + key} d={`M${x} ${fromY} C${x - 16} ${fromY} ${x - 16} ${toY} ${x} ${toY}`} markerEnd={`url(#${arrowId})`} />;
-        }
-        const direction = a.x < b.x ? 1 : -1;
-        const start = (a.x + (direction === 1 ? 1 : 0)) * column - direction * 8;
-        const end = (b.x + (direction === 1 ? 0 : 1)) * column + direction * 5;
-        const mid = (start + end) / 2;
-        return <path key={step.key + ':' + key}
-          d={`M${start} ${fromY} C${mid} ${fromY} ${mid} ${toY} ${end} ${toY}`} markerEnd={`url(#${arrowId})`} />;
-      }))}
-    </svg>
-    {plan.steps.map(step => {
-      const current = locations[step.key] ?? { x: 0, y: 0 };
-      const active = taskByStep.get(step.key);
-      return <button key={step.key} type="button" className="run-node" aria-pressed={selected === step.key}
-        data-state={active?.status} data-draggable={editable || undefined}
-        style={{ left: `${current.x * 100 / columns}%`, top: current.y * rowHeight }}
-        title={editable ? t('拖动或用方向键移动', 'Drag or use arrow keys to move') : step.title}
-        onClick={() => select(step.key)}
-        onKeyDown={event => {
-          const delta = moves[event.key as keyof typeof moves];
-          if (!editable || !delta) return;
-          event.preventDefault();
-          select(step.key);
-          move(step.key, position(current.x + delta.x, current.y + delta.y));
-        }}
-        onPointerDown={event => {
-          if (!editable || event.button !== 0) return;
-          drag.current = { key: step.key, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
-          event.currentTarget.setPointerCapture?.(event.pointerId);
-          select(step.key);
-        }}
-        onPointerMove={event => {
-          const saved = drag.current;
-          if (saved?.pointerId !== event.pointerId || Math.hypot(event.clientX - saved.x, event.clientY - saved.y) < 5) return;
-          const next = pointAt(event);
-          if (next) setDragAt({ key: step.key, point: next });
-        }}
-        onPointerUp={event => {
-          const saved = drag.current;
-          if (saved?.pointerId === event.pointerId && Math.hypot(event.clientX - saved.x, event.clientY - saved.y) >= 5) {
-            const next = pointAt(event);
-            if (next) move(step.key, next);
-          }
-          drag.current = undefined;
-          setDragAt(undefined);
-        }}
-        onPointerCancel={() => { drag.current = undefined; setDragAt(undefined); }}>
-        <strong>{step.title || t('未命名步骤', 'Untitled step')}</strong>
-        <span>{step.assigneeId ? name(step.assigneeId) : t('未指派成员', 'No assignee')}</span>
-        <small>{taskState(active)}</small>
-      </button>;
-    })}
+  function allowAgentDrop(event: DragEvent) {
+    if (editable && event.dataTransfer.types.includes(agentDragType)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  }
+
+  function receiveAgent(event: DragEvent, stepKey?: string) {
+    if (!editable || !event.dataTransfer.types.includes(agentDragType)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const point = pointAt(event);
+    if (point) dropAgent(event.dataTransfer.getData(agentDragType), point, stepKey);
+  }
+
+  return <div className="run-graph-panel">
+    <div className="run-graph-toolbar">
+      <label>{t('画布缩放', 'Canvas zoom')} <select value={zoom} onChange={event => setZoom(Number(event.target.value))}>
+        {[100, 125, 150, 200].map(level => <option key={level} value={level}>{level}%</option>)}
+      </select></label>
+      {zoom !== 100 && <button type="button" onClick={() => setZoom(100)}>{t('适应宽度', 'Fit width')}</button>}
+    </div>
+    <div className="run-graph-viewport" tabIndex={0} aria-label={t('平移画布', 'Pan canvas')}
+      onPointerDown={event => {
+        const view = event.currentTarget;
+        if (event.pointerType !== 'mouse' || event.button !== 0 || event.target !== canvas.current ||
+          (view.clientWidth >= view.scrollWidth && view.clientHeight >= view.scrollHeight)) return;
+        pan.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop };
+        view.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        const start = pan.current;
+        if (start?.pointerId !== event.pointerId) return;
+        event.currentTarget.scrollTo(start.left + start.x - event.clientX, start.top + start.y - event.clientY);
+      }}
+      onLostPointerCapture={event => { if (pan.current?.pointerId === event.pointerId) pan.current = undefined; }}>
+      <div className="run-graph" ref={canvas} style={{ height: height * zoom / 100, width: zoom + '%' }} role="group"
+        aria-label={t('可编辑任务画布', 'Task canvas')} onDragOver={allowAgentDrop} onDrop={receiveAgent}>
+        <svg viewBox={`0 0 ${graphWidth} ${height}`} preserveAspectRatio="none" aria-label={t('任务依赖关系', 'Task dependencies')}>
+          <defs><marker id={arrowId} refX="5" refY="3" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 0 L6 3 L0 6" fill="currentColor" />
+          </marker></defs>
+          {plan.steps.flatMap(step => step.dependsOn.map(key => {
+            const a = locations[key];
+            const b = locations[step.key];
+            if (!a || !b) return null;
+            const column = graphWidth / columns;
+            const fromY = a.y * rowHeight + 35;
+            const toY = b.y * rowHeight + 35;
+            let path: string;
+            if (a.x === b.x) {
+              const x = a.x * column + 5;
+              path = `M${x} ${fromY} C${x - 16} ${fromY} ${x - 16} ${toY} ${x} ${toY}`;
+            } else {
+              const direction = a.x < b.x ? 1 : -1;
+              const start = (a.x + (direction === 1 ? 1 : 0)) * column - direction * 8;
+              const end = (b.x + (direction === 1 ? 0 : 1)) * column + direction * 5;
+              const mid = (start + end) / 2;
+              path = `M${start} ${fromY} C${mid} ${fromY} ${mid} ${toY} ${end} ${toY}`;
+            }
+            const active = selectedLink?.source === key && selectedLink.target === step.key;
+            const label = `${plan.steps.find(parent => parent.key === key)?.title || key} → ${step.title || step.key}`;
+            function inspect() { pickLink({ source: key, target: step.key }); }
+            return <g className="run-graph-link" key={step.key + ':' + key} data-active={active || undefined}>
+              <path d={path} markerEnd={`url(#${arrowId})`} aria-hidden="true" />
+              <path className="run-graph-link-hit" d={path} role="button" tabIndex={0} aria-pressed={active}
+                aria-label={label} onClick={inspect} onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inspect(); }
+                }} />
+            </g>;
+          }))}
+        </svg>
+        {plan.steps.length === 0 && <p className="run-empty-graph">{t('把 Agent 拖到这里，或点击 Agent 添加步骤。', 'Drop an agent here or select one to add a step.')}</p>}
+        {plan.steps.map(step => {
+          const current = locations[step.key] ?? { x: 0, y: 0 };
+          const active = taskByStep.get(step.key);
+          return <button key={step.key} type="button" className="run-node" aria-pressed={selected === step.key}
+            data-state={active?.status} data-draggable={editable && !linkSource || undefined} data-link-source={linkSource === step.key || undefined}
+            style={{ left: `${current.x * 100 / columns}%`, top: current.y * rowHeight * zoom / 100, height: 64 * zoom / 100 }}
+            title={editable ? t('拖动或用方向键移动', 'Drag or use arrow keys to move') : step.title}
+            onClick={() => select(step.key)}
+            onDragOver={allowAgentDrop} onDrop={event => receiveAgent(event, step.key)}
+            onKeyDown={event => {
+              const delta = moves[event.key as keyof typeof moves];
+              if (!editable || linkSource || !delta) return;
+              event.preventDefault();
+              select(step.key);
+              move(step.key, position(current.x + delta.x, current.y + delta.y));
+            }}
+            onPointerDown={event => {
+              if (!editable || linkSource || event.button !== 0) return;
+              drag.current = { key: step.key, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+              select(step.key);
+            }}
+            onPointerMove={event => {
+              const saved = drag.current;
+              if (saved?.pointerId !== event.pointerId || Math.hypot(event.clientX - saved.x, event.clientY - saved.y) < 5) return;
+              const next = pointAt(event);
+              if (next) setDragAt({ key: step.key, point: next });
+            }}
+            onPointerUp={event => {
+              const saved = drag.current;
+              if (saved?.pointerId === event.pointerId && Math.hypot(event.clientX - saved.x, event.clientY - saved.y) >= 5) {
+                const next = pointAt(event);
+                if (next) move(step.key, next);
+              }
+              drag.current = undefined;
+              setDragAt(undefined);
+            }}
+            onPointerCancel={() => { drag.current = undefined; setDragAt(undefined); }}>
+            <strong>{step.title || t('未命名步骤', 'Untitled step')}</strong>
+            <span>{step.assigneeId ? name(step.assigneeId) : t('未指派成员', 'No assignee')}</span>
+            <small>{taskState(active)}</small>
+          </button>;
+        })}
+      </div>
+    </div>
   </div>;
 }
 
@@ -245,9 +305,17 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
   attachments: RoomAttachment[];
   busy: boolean; commit: Commit; projectId: string;
 }) {
-  const initial = startingPlan(run.plan);
-  const [plan, setPlan] = useState(initial);
+  const brief = run.plan?.brief ?? { constraints: run.constraints ?? '', acceptance: run.acceptance ?? '' };
+  const initial = { ...startingPlan(run.plan), brief };
+  const [draft, setDraft] = useState<{ base: WorkbenchPlan; revision: number; plan: WorkbenchPlan }>();
   const [picked, setPicked] = useState<string>();
+  const [linkSource, setLinkSource] = useState<string>();
+  const [selectedLink, setSelectedLink] = useState<PlanLink>();
+  const [notice, setNotice] = useState('');
+  const [check, setCheck] = useState(false);
+  const dirty = !!draft && JSON.stringify(draft.plan) !== JSON.stringify(draft.base);
+  const conflict = dirty && draft.revision !== run.revision;
+  const plan = dirty ? draft.plan : initial;
   const selected = plan.steps.find(step => step.key === picked) ?? plan.steps[0];
   const author = viewerId === run.authorId;
   const editable = author && (run.status === 'proposed' || run.status === 'blocked') && !run.confirmedAt;
@@ -255,27 +323,88 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
   const eligible = agents.filter(agent => agent.online !== false && agent.publicationRead === true);
   const assignees = new Set(plan.steps.map(step => step.assigneeId));
   const reviewerOptions = eligible.filter(agent => !assignees.has(agent.id));
-  const dirty = JSON.stringify(plan) !== JSON.stringify(initial);
   const steps = plan.steps.map(step => ({ ...step, title: step.title.trim(), deliverable: step.deliverable.trim(),
     paths: step.paths.map(path => path.trim()).filter(Boolean) }));
-  const canSave = editable && !busy && (dirty || !run.plan) && steps.length >= (compare ? 2 : 1)
-    && reviewerOptions.some(agent => agent.id === plan.reviewerId)
-    && steps.every(step => step.title && step.deliverable
-      && eligible.some(agent => agent.id === step.assigneeId && (step.permission === 'read' || (step.paths.length && agent.publicationWrite === true))))
-    && (!compare || (assignees.size === steps.length && steps.every(step => step.permission === 'write' && !step.dependsOn.length)));
+  const proposal = { steps, reviewerId: plan.reviewerId, layout: plan.layout };
+  let issue = '';
+  if (editable) {
+    try {
+      validatePublicationPlan(proposal, agents.map(agent => ({ ...agent, aliases: [] })), run.mode, true);
+    } catch (error) {
+      issue = publicationIssue(error instanceof Error ? error.message : 'collab_publication_invalid_plan');
+    }
+  }
+  const canSave = editable && !busy && !conflict && (dirty || !run.plan) && !issue;
   const address = { projectId, publicationId: run.id, revision: run.revision };
   const taskByStep = new Map(tasks.flatMap(task => task.publicationStepKey ? [[task.publicationStepKey, task] as const] : []));
 
-  function addStep() {
+  function setPlan(update: WorkbenchPlan | ((previous: WorkbenchPlan) => WorkbenchPlan)) {
+    setDraft({ base: dirty ? draft.base : initial, revision: dirty ? draft.revision : run.revision,
+      plan: typeof update === 'function' ? update(plan) : update });
+    setNotice('');
+  }
+
+  function addStep(agentId?: string, target?: Position) {
+    if (plan.steps.length >= maxSteps) {
+      setNotice(t('每个方案最多八个步骤。', 'A plan can have up to eight steps.'));
+      return;
+    }
     let suffix = 1;
     while (plan.steps.some(step => step.key === `step-${suffix}`)) suffix++;
     const key = `step-${suffix}`;
     const layout = plan.layout ?? {};
-    const assignee = compare ? eligible.find(agent => agent.publicationWrite && !assignees.has(agent.id) && agent.id !== plan.reviewerId) : undefined;
-    setPlan({ ...plan, steps: [...plan.steps, { key, title: '', assigneeId: assignee?.id ?? '', permission: compare ? 'write' : 'read',
-      paths: [], dependsOn: [], deliverable: '', ...(compare && plan.steps[0]?.attachmentIds && { attachmentIds: plan.steps[0].attachmentIds }) }],
-      layout: { ...layout, [key]: firstFree(layout) } });
+    const assignee = agentId ?? (compare ? eligible.find(agent => agent.publicationWrite && !assignees.has(agent.id) && agent.id !== plan.reviewerId)?.id : undefined);
+    const spot = target && !Object.values(layout).some(other => at(target, other)) ? target : firstFree(layout);
+    setPlan({ ...plan, steps: [...plan.steps, { key, title: '', assigneeId: assignee ?? '', permission: compare ? 'write' : 'read',
+      paths: [], dependsOn: [], deliverable: '' }],
+      layout: { ...layout, [key]: spot } });
     setPicked(key);
+  }
+
+  function assignAgent(agentId: string, point?: Position, stepKey?: string) {
+    const agent = eligible.find(item => item.id === agentId);
+    const step = plan.steps.find(item => item.key === stepKey);
+    if (!agent || agentId === plan.reviewerId ||
+      ((compare || step?.permission === 'write') && agent.publicationWrite !== true) ||
+      (compare && plan.steps.some(item => item.key !== stepKey && item.assigneeId === agentId))) {
+      setNotice(t('这个 Agent 无法接手该步骤。请核对项目权限和独立复查员。', 'This agent cannot take this step. Check its capabilities and the independent reviewer.'));
+      return;
+    }
+    if (!step) return addStep(agentId, point);
+    setPlan({ ...plan, steps: plan.steps.map(item => item.key === step.key ? { ...item, assigneeId: agentId } : item) });
+    setPicked(step.key);
+  }
+
+  function pickStep(key: string) {
+    setPicked(key);
+    setSelectedLink(undefined);
+    if (!linkSource) return;
+    if (dependsOn(plan.steps, linkSource, key)) {
+      setNotice(t('这条依赖会形成循环。请选择其他步骤。', 'That connection would create a cycle. Choose a different step.'));
+      return;
+    }
+    const target = plan.steps.find(step => step.key === key);
+    if (!target) return;
+    if (!target.dependsOn.includes(linkSource)) setPlan({ ...plan, steps: plan.steps.map(step => step.key === key
+      ? { ...step, dependsOn: [...step.dependsOn, linkSource] } : step) });
+    setSelectedLink({ source: linkSource, target: key });
+    setLinkSource(undefined);
+  }
+
+  function removeLink({ source, target }: PlanLink) {
+    setPlan({ ...plan, steps: plan.steps.map(step => step.key === target
+      ? { ...step, dependsOn: step.dependsOn.filter(parent => parent !== source) } : step) });
+    setSelectedLink(undefined);
+  }
+
+  function arrange() {
+    const ordered: PublicationStep[] = [];
+    while (ordered.length < plan.steps.length) {
+      const next = plan.steps.find(step => !ordered.includes(step) && step.dependsOn.every(parent => ordered.some(previous => previous.key === parent)));
+      if (!next) return;
+      ordered.push(next);
+    }
+    setPlan({ ...plan, layout: startingPlan({ ...plan, steps: ordered, layout: undefined }).layout });
   }
 
   function move(key: string, point: Position) {
@@ -296,6 +425,8 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
     setPlan({ ...plan, layout, steps: plan.steps.filter(step => step.key !== key).map(step => ({
       ...step, dependsOn: step.dependsOn.filter(parent => parent !== key),
     })) });
+    if (linkSource === key) setLinkSource(undefined);
+    if (selectedLink?.source === key || selectedLink?.target === key) setSelectedLink(undefined);
   }
 
   if (!run.plan && !editable) return author && run.canReplan ? <div className="run-plan-toolbar">
@@ -305,19 +436,55 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
   return <section className="run-plan" aria-label={t('方案工作区', 'Plan workspace')}>
     <div className="run-section-heading">
       <h4>{t('分工画布', 'Assignment canvas')}</h4>
-      {editable && <button type="button" disabled={busy || plan.steps.length >= maxSteps} onClick={addStep}>{t('添加步骤', 'Add step')}</button>}
+      <span className="collab-meta">{t(`方案版本 ${run.revision}`, `Plan version ${run.revision}`)}{run.plan?.baseline && <> · <code title={run.plan.baseline}>{run.plan.baseline.slice(0, 12)}</code></>}</span>
     </div>
+    {editable && <div className="run-plan-toolbar run-graph-actions">
+      <button type="button" disabled={busy || plan.steps.length >= maxSteps} onClick={() => addStep()}>{t('添加步骤', 'Add step')}</button>
+      <button type="button" disabled={busy || plan.steps.length < 2} onClick={arrange}>{t('自动排列', 'Auto-arrange')}</button>
+      {!compare && <button type="button" disabled={busy || !selected || plan.steps.length < 2} aria-pressed={Boolean(linkSource)}
+        onClick={() => { setLinkSource(linkSource ? undefined : selected?.key); setNotice(''); }}>{linkSource
+          ? t('取消连接', 'Cancel connection') : t('连接选中步骤', 'Connect selected step')}</button>}
+      <button type="button" disabled={busy} onClick={() => setCheck(true)}>{t('检查方案', 'Check plan')}</button>
+    </div>}
+    {linkSource && <p className="collab-meta" role="status">{t('点击后续步骤，或用 Tab 移到步骤并按 Enter。', 'Choose the following step by clicking it or pressing Enter when it has focus.')}</p>}
+    {notice && <p className="collab-error" role="status">{notice}</p>}
+    {check && <p className={issue ? 'collab-error' : 'collab-meta'} role="status">{issue || t('方案通过检查。保存后即可确认。', 'Plan checks passed. Save it before confirmation.')}</p>}
+    {conflict && <div className="run-draft-conflict" role="status">
+      <p>{t('此方案有新版本。你可以查看新版，或把当前编辑重新应用到新版草稿，再检查并保存。', 'A newer plan is available. Load it, or reapply your changes to the latest draft before checking and saving.')}</p>
+      <div className="run-plan-toolbar">
+        <button type="button" disabled={busy} onClick={() => { setDraft(undefined); setLinkSource(undefined); setSelectedLink(undefined); }}>{t('查看最新方案', 'Load latest plan')}</button>
+        <button type="button" disabled={busy} onClick={() => setDraft({ base: initial, revision: run.revision, plan })}>{t('重新应用我的编辑', 'Reapply my changes')}</button>
+      </div>
+    </div>}
+    {editable && <div className="run-agent-palette" role="group" aria-label={t('参与 Agent', 'Available agents')}>
+      {(compare ? eligible.filter(agent => agent.publicationWrite) : eligible).map(agent => <button key={agent.id} type="button"
+        disabled={busy || agent.id === plan.reviewerId} draggable={!busy && agent.id !== plan.reviewerId}
+        title={t('点击添加，拖到卡片可改派', 'Click to add, or drop on a step to reassign')}
+        onDragStart={event => { event.dataTransfer.setData(agentDragType, agent.id); event.dataTransfer.effectAllowed = 'copy'; }}
+        onClick={() => assignAgent(agent.id)}><strong>{agent.name}</strong>
+        <small>{agent.publicationWrite ? t('可编辑仓库', 'Repository write') : t('只读', 'Read only')}</small></button>)}
+    </div>}
+    {editable && <details className="run-plan-brief" open={!plan.brief?.acceptance || undefined}>
+      <summary>{t('限制与验收标准', 'Constraints and acceptance')}</summary>
+      <label>{t('限制', 'Constraints')}<textarea maxLength={2000} rows={2} value={plan.brief?.constraints ?? ''} disabled={busy}
+        onChange={event => setPlan({ ...plan, brief: { constraints: event.target.value, acceptance: plan.brief?.acceptance ?? '' } })} /></label>
+      <label>{t('验收标准', 'Acceptance criteria')}<textarea maxLength={2000} rows={3} value={plan.brief?.acceptance ?? ''} disabled={busy}
+        onChange={event => setPlan({ ...plan, brief: { constraints: plan.brief?.constraints ?? '', acceptance: event.target.value } })} /></label>
+    </details>}
     <div className="run-plan-grid">
-      {plan.steps.length > 0 ? <StepGraph plan={plan} selected={selected?.key} editable={editable && !busy}
-        taskByStep={taskByStep} name={name} select={setPicked} move={move} /> : <p className="run-empty-graph">
-        {t('添加步骤，指定负责成员、范围和交付物。', 'Add a step and assign its agent, scope, and deliverable.')}</p>}
+      <StepGraph plan={plan} selected={selected?.key} editable={editable && !busy} linkSource={linkSource} selectedLink={selectedLink}
+        taskByStep={taskByStep} name={name} select={pickStep} move={move} pickLink={link => { setSelectedLink(link); setLinkSource(undefined); }}
+        dropAgent={(id, point, key) => assignAgent(id, point, key)} />
       {selected && <StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} name={name} editable={editable && !busy}
         compare={compare} remove={() => remove(selected.key)} move={point => move(selected.key, point)}
-        change={values => setPlan(previous => ({ ...previous, steps: previous.steps.map(step => {
-          if (step.key === selected.key) return { ...step, ...values };
-          return compare && values.attachmentIds ? { ...step, attachmentIds: values.attachmentIds } : step;
-        }) }))} />}
+        change={values => { setSelectedLink(undefined); setPlan(previous => ({ ...previous, steps: previous.steps.map(step =>
+          step.key === selected.key ? { ...step, ...values } : step) })); }} />}
     </div>
+    {selectedLink && <div className="run-link-details">
+      <p>{t('前置步骤完成后启动后续步骤。', 'The following step starts after its prerequisite completes.')}{' '}
+        {plan.steps.find(step => step.key === selectedLink.source)?.title || selectedLink.source} → {plan.steps.find(step => step.key === selectedLink.target)?.title || selectedLink.target}</p>
+      {editable && <button type="button" disabled={busy} onClick={() => removeLink(selectedLink)}>{t('移除这条依赖', 'Remove this dependency')}</button>}
+    </div>}
     {editable && <div className="run-plan-footer">
       <label>{t('独立复查员', 'Independent reviewer')}<select value={plan.reviewerId} disabled={busy}
         onChange={event => setPlan({ ...plan, reviewerId: event.target.value })}>
@@ -327,9 +494,14 @@ function RunPlan({ run, tasks, agents, attachments, viewerId, name, busy, commit
         {reviewerOptions.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
       </select></label>
       <div className="run-plan-toolbar">
-        {run.canReplan && <button type="button" disabled={busy} onClick={() => void commit('collab.replanPublication', address)}>{t('重新规划', 'Replan')}</button>}
+        {run.canReplan && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.replanPublication', address)}>{t('重新规划', 'Replan')}</button>}
+        {run.previousPlan && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.updatePublicationPlan',
+          { ...address, restorePrevious: true })}>{t(`恢复方案 v${run.previousPlan.revision}`, `Restore plan v${run.previousPlan.revision}`)}</button>}
         <button type="button" disabled={!canSave}
-          onClick={() => void commit('collab.updatePublicationPlan', { ...address, plan: { steps, reviewerId: plan.reviewerId, layout: plan.layout } })}>
+          onClick={async () => {
+            const updated = await commit('collab.updatePublicationPlan', { ...address, plan: { ...proposal, brief: plan.brief } });
+            if (updated) { setDraft(undefined); setCheck(false); }
+          }}>
           {t('保存方案', 'Save plan')}</button>
         <button type="button" className="collab-primary" disabled={busy || dirty || !run.plan || !!run.blocker}
           onClick={() => void commit('collab.confirmPublication', address)}>{t('确认方案并开工', 'Confirm plan and start')}</button>
@@ -485,6 +657,7 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
 }
 
 export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, select, name, commit, loadPatch }: RunProps) {
+  const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
   const [creating, setCreating] = useState(false);
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const run = selectedId ? runs.find(item => item.id === selectedId) : runs[0];
@@ -511,7 +684,7 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
     </aside>
     <div className="run-detail">
       {creating ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
-        runOptions={{ coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined }}
+        runOptions={runOptions}
         close={(saved, id) => { setCreating(false); if (saved && id) { setView('canvas'); select(id); } }} />
         : !run ? <div className="run-empty">
           <h3>{selectedId ? t('作业不可用', 'Run unavailable') : t('此项目还没有作业', 'This project has no runs yet')}</h3>
@@ -539,7 +712,7 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
               <button type="button" key={key} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</button>)}
           </nav>
           <div hidden={view !== 'canvas'}>
-            <RunPlan key={run.id + ':' + run.revision} run={run} tasks={current} agents={agents} attachments={attachments} viewerId={viewerId} name={name}
+            <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} viewerId={viewerId} name={name}
               busy={busy} commit={commit} projectId={project.id} />
           </div>
           {view === 'execution' && <>
