@@ -322,7 +322,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     </nav>
     <div hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
       configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
-      useAttachment={file => { setAttachmentForRun(file); selectTab('runs'); }}
+      useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }}
       agents={catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
         ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
       }))} /></div>

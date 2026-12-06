@@ -124,7 +124,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const roomAttachments = new RoomAttachments(registryPath ? registryPath + '.room-attachments' : null);
   const board: CollaborationBoard = new CollaborationBoard(registryPath ? registryPath + '.collab.json' : null,
     (projectId, ids) => sharedFiles.resolve(projectId, ids), { agents: agentCatalog, identityForRoute: approvedIdentityForRoute,
-      taskAttachments: (projectId, ids) => roomAttachments.taskText(projectId, ids) });
+      taskAttachments: (projectId, ids) => roomAttachments.taskText(projectId, ids),
+      taskArtifacts: (projectId, ids, worker) => roomAttachments.workerArtifacts(projectId, ids, worker) });
   const channels = accounts ? options.agentChannels ?? new AgentChannels(registryPath ? registryPath + '.agents.json' : null) : null;
   const testingChannels = new Set<string>();
   const directChats: DirectChats | null = channels ? new DirectChats(registryPath ? registryPath + '.direct' : null,
@@ -423,6 +424,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                   conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
                   workerReplies: publicationWrite && payload.workerReplies === true,
+                  workerArtifacts: publicationWrite && payload.workerArtifacts === true,
                   publicationDelivery: publicationWrite && payload.publicationDelivery === true,
                 });
                 if (result.assignment) activeClaim.set(socket, result.assignment.claimId);
@@ -442,6 +444,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 const result = board.workerEvent(meta.deviceId, meta.device.id, payload);
                 data = { reply: result.reply };
                 changed = result.changed;
+              } else if (action === 'collab.workerArtifactGrant') {
+                if (activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                const worker = board.workerArtifactScope(meta.deviceId, meta.device.id, payload);
+                const projectId = String(payload.projectId);
+                data = roomAttachments.grant(projectId, () => socket.readyState === WebSocket.OPEN &&
+                  activeClaim.get(socket) === payload.claimId && connectors.get(meta.deviceId) === socket &&
+                  connectorApproved(socket) && board.projectExists(projectId), worker);
               } else if (action === 'collab.finish') {
                 data = board.finish(meta.deviceId, meta.device.id, payload);
                 if (activeClaim.get(socket) === payload.claimId) activeClaim.delete(socket);

@@ -198,7 +198,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           if (publication) return <article key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
             tasks={project.tasks.filter(task => task.publicationId === publication.id)} viewerId={viewerId}
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
-            openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
+            attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
           <div className="room-post">
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>

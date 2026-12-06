@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +16,8 @@ import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
 import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
 import { deliverPublication, recoverPublicationDelivery, refreshPublicationDelivery } from './publication-delivery.js';
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
+import { WORKER_EVIDENCE_DIR, type RoomAttachmentGrant } from '../shared/room-attachments.js';
+import { uploadPublicationArtifacts } from './publication-artifacts.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
   'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'>;
@@ -23,6 +25,7 @@ export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
 type WorkerOptions = {
   allowedRoots: string[];
   collaborationRoots: string[];
+  relayUrl?: string;
   worktreeStore?: string;
   runtimeName?: 'codex' | 'antigravity' | 'claude-code';
   claudeBin?: string;
@@ -192,7 +195,7 @@ export class CollaborationWorker {
     while (!signal.aborted) {
       if (!this.options.isBusy()) {
         const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
-          publicationRead: true, publicationWrite, workerReplies: true, publicationDelivery: true,
+          publicationRead: true, publicationWrite, workerReplies: true, workerArtifacts: !!this.options.relayUrl, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,
           collaborationPermissionMode: this.options.collaborationPermissionMode }) as { assignment: CollabAssignment | null; publicationWorkspaces?: PublicationWorkspace[] };
@@ -207,6 +210,7 @@ export class CollaborationWorker {
           let reviewDecision: string | undefined;
           let deliveryReceipt: PublicationDeliveryReceipt | undefined;
           let recoveredDelivery = false;
+          let artifactIds: string[] | undefined;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const publicationTests = assignment.task.publicationId ? [] as {command: string; exitCode: number}[] : undefined;
@@ -248,10 +252,11 @@ export class CollaborationWorker {
                 ?? (assignment.task.workflowId && assignment.task.workspaceEdits ? 'auto' : 'ask');
               const claude = this.options.runtimeName === 'claude-code';
               const run = (prompt = taskPrompt(assignment, tree)) => {
+                const writable = access === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
-                  access === 'write' ? assignment.task.allowedPaths! : [], taskSignal);
+                  writable ?? [], taskSignal);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
-                  !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, access === 'write' ? assignment.task.allowedPaths : undefined);
+                  !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
                     taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests);
@@ -285,9 +290,15 @@ export class CollaborationWorker {
                 deliveryReceipt = await deliverPublication(tree, assignment.task, taskSignal);
                 result = 'Git commit: ' + deliveryReceipt.commit;
               } else {
+                if (tree && assignment.workerArtifacts && !(await readdir(tree.path)).some(name => name.toLowerCase() === WORKER_EVIDENCE_DIR)) {
+                  await mkdir(join(tree.path, WORKER_EVIDENCE_DIR));
+                  tree.evidence = true;
+                }
                 const originalPrompt = taskPrompt(assignment, tree);
                 const workerReplies = assignment.workerReplies === true && !!tree;
-                let prompt = workerReplies ? originalPrompt + '\n\n' + workerReplyPrompt : originalPrompt;
+                const artifactPrompt = tree?.evidence ? '\nSave any generated evidence files inside ' + WORKER_EVIDENCE_DIR + '/. The optional "artifacts" array in worker_done lists up to four paths relative to that evidence directory, such as "tests.log". Include actual output produced for this task. Evidence is delivered separately from the Git patch.' : '';
+                const replyInstructions = workerReplyPrompt + artifactPrompt;
+                let prompt = workerReplies ? originalPrompt + '\n\n' + replyInstructions : originalPrompt;
                 const answers: { event: string; message: string; reply: string }[] = [];
                 for (;;) {
                   result = await run(prompt);
@@ -295,6 +306,14 @@ export class CollaborationWorker {
                   if (!report) break;
                   if (report.event === 'worker_done') {
                     result = report.message;
+                    if (report.artifacts?.length && tree?.evidence && this.options.relayUrl) {
+                      const grant = await this.request('collab.workerArtifactGrant', { projectId: assignment.projectId,
+                        taskId: assignment.task.id, claimId: assignment.claimId }) as RoomAttachmentGrant;
+                      const files = await uploadPublicationArtifacts(this.options.relayUrl, tree.path,
+                        report.artifacts.map(path => WORKER_EVIDENCE_DIR + '/' + path), grant, taskSignal,
+                        { projectId: assignment.projectId, claimId: assignment.claimId });
+                      artifactIds = files.map(file => file.id);
+                    }
                     break;
                   }
                   const eventId = randomUUID();
@@ -310,7 +329,7 @@ export class CollaborationWorker {
                     }
                     await delay(3000, undefined, { signal: taskSignal });
                   }
-                  prompt = originalPrompt + '\n\n' + workerReplyPrompt + '\n\n' +
+                  prompt = originalPrompt + '\n\n' + replyInstructions + '\n\n' +
                     'Continue the same assigned task in this worktree. These are the recorded questions and their answers. The original permissions still apply.\n' +
                     JSON.stringify(answers);
                 }
@@ -341,6 +360,7 @@ export class CollaborationWorker {
             projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId,
             status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
             ...(publicationTests && { publicationTests }),
+            ...(artifactIds?.length && { artifactIds }),
             ...(deliveryReceipt && { deliveryReceipt }),
             ...(recoveredDelivery && { recoveredDelivery: true }),
             ...(worktreePatchHash ? { worktreePatchHash } : {}),

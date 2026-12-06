@@ -8,7 +8,7 @@ import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap
 import { parsePublicationPatch } from '../shared/publication-review.js';
 import { executePublication, frozenSources, planPublication, proposePublication, publicationRouteIssue, queuePublicationDelivery, queuePublicationReview, type PubMember, type PublicationSources } from './task-publications.js';
 import { publicationGitHubTarget, type PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
-import type { RoomAttachment } from '../shared/room-attachments.js';
+import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attachments.js';
 import { defaultRoomResponders, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
@@ -22,7 +22,7 @@ const RELAY_RESTARTED = 'Relay restarted before receiving a result. Check the lo
 const planIntegration = 'Integrate the completed steps using their handoffs and patches, verify the acceptance criteria and report remaining conflicts.';
 const workflowIntegration = 'Integrate all contributor changes in this workspace. Use the handoffs and patches, resolve overlaps, run the acceptance checks and report outstanding conflicts.';
 
-type Claim = { claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true };
+type Claim = { claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
 type BoardState = {
   version: 1;
   projects: CollabProject[];
@@ -34,7 +34,7 @@ type BoardState = {
 type Payload = Record<string, unknown>;
 type ResolveFiles = (projectId: string, ids: string[]) => CollabFile[];
 type RoomDirectory = { agents: (projectId?: string) => readonly PubMember[]; identityForRoute: (id: string) => string | undefined;
-  taskAttachments?: ResolveFiles };
+  taskAttachments?: ResolveFiles; taskArtifacts?: (projectId: string, ids: unknown, worker: WorkerAttachmentScope) => RoomAttachment[] };
 
 function roomMembers<T extends AgentMentionTarget>(project: CollabProject, bindings: Record<string, string>, agents: readonly T[],
   identityForRoute: RoomDirectory['identityForRoute']) {
@@ -153,7 +153,7 @@ function requeue(task: CollabTask) {
   if (task.workerAttempt) {
     task.workerHistory = [...(task.workerHistory ?? []), {
       attempt: task.workerAttempt, deviceId: task.deviceId, worktree: task.worktree,
-      result: task.result.slice(0, 1200), completedAt: task.updatedAt,
+      result: task.result.slice(0, 1200), completedAt: task.updatedAt, artifacts: task.publicationArtifacts,
     }].slice(-4);
   }
   task.status = 'queued';
@@ -162,6 +162,7 @@ function requeue(task: CollabTask) {
   delete task.worktreePatchScope;
   delete task.storedWorktreePatch;
   delete task.publicationTests;
+  delete task.publicationArtifacts;
   delete task.resumeAfterReviewId;
   task.deviceId = null;
   task.result = '';
@@ -427,9 +428,9 @@ export class CollaborationBoard {
     return { ...pub, canReplan: !pub.confirmedAt && (pub.status === 'blocked' || pub.status === 'proposed') };
   }
 
-  private proposalIssue(project: CollabProject, pub: CollabPublication, members: PubMember[]) {
+  private proposalIssue(project: CollabProject, pub: CollabPublication, members: PubMember[], stepKey?: string) {
     const plan = pub.plan!;
-    const targets = [...plan.steps, { assigneeId: plan.reviewerId, permission: 'read' }];
+    const targets = [...plan.steps.filter(step => !stepKey || step.key === stepKey), { assigneeId: plan.reviewerId, permission: 'read' }];
     const sources = this.state.publicationSources?.[project.id + '/' + pub.id];
     for (const target of targets) {
       const issue = publicationRouteIssue(
@@ -654,21 +655,38 @@ export class CollaborationBoard {
       }
       if (action === 'collab.confirmPublication' || action === 'collab.revisePublication') {
         let previousReview: CollabTask | undefined;
+        let candidate: CollabTask | undefined;
         if (action === 'collab.revisePublication') {
           previousReview = project.tasks.find(
             (t) => t.id === payload.reviewTaskId && t.publicationId === pub!.id && t.publicationRole === 'review'
           );
-          if (!previousReview || !pub.confirmedAt || previousReview.status !== 'failed' || !pub.plan)
+          if (!previousReview || !pub.confirmedAt || !pub.plan || pub.archivedAt || pub.deliveryTaskId)
             throw new Error('collab_publication_not_ready');
           if ((previousReview.publicationRound ?? 1) !== (pub.round ?? 1)) throw new Error('collab_publication_stale');
+          if (payload.annotatedTaskId !== undefined) {
+            candidate = project.tasks.find(task => task.id === payload.annotatedTaskId && task.id === pub!.selectedCandidateId);
+            if (!candidate || pub.mode !== 'compare' || candidate.publicationRound !== pub.round || candidate.status !== 'completed' ||
+                !candidate.worktreePatchHash || candidate.worktreePatchHash !== payload.patchHash ||
+                !pub.plan.steps.some(step => step.key === candidate!.publicationStepKey) ||
+                !pub.candidateAnnotations?.some(note => note.taskId === candidate!.id && note.patchHash === candidate!.worktreePatchHash) ||
+                (previousReview.status !== 'failed' && previousReview.status !== 'completed')) throw new Error('collab_publication_invalid_candidate');
+            this.taskPatch(project.id, candidate.id);
+          } else if (previousReview.status !== 'failed') throw new Error('collab_publication_not_ready');
         } else {
           if (pub.confirmedAt) return { project };
           if (pub.status !== 'proposed' || !pub.plan) throw new Error('collab_publication_not_ready');
         }
-        const issue = this.proposalIssue(project, pub, members);
+        const issue = this.proposalIssue(project, pub, members, candidate?.publicationStepKey);
         if (issue) throw new Error(issue);
-        for (const step of pub.plan!.steps) this.publicationInputs(project.id, step.fileIds, step.attachmentIds);
-        executePublication(project, pub, previousReview);
+        const inputHashes = new Map<string, Record<string, string>>();
+        for (const step of pub.plan!.steps.filter(step => !candidate || step.key === candidate.publicationStepKey)) {
+          const files = this.publicationInputs(project.id, step.fileIds, step.attachmentIds);
+          if (!step.attachmentIds?.length) continue;
+          const hashes = Object.fromEntries(files.flatMap(file => file.sha256 ? [[file.id, file.sha256]] : []));
+          if (step.attachmentIds.some(id => !hashes[id])) throw new Error('room_attachment_task_integrity');
+          inputHashes.set(step.key, hashes);
+        }
+        executePublication(project, pub, previousReview, inputHashes, candidate);
         this.commit(state);
         return { project };
       }
@@ -987,7 +1005,7 @@ export class CollaborationBoard {
     return { project };
   }
 
-  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
+  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
     const refreshed = this.refreshPublications();
     const { taskReview: canReview, largePatches: supportsLargePatches = true, resumeWorktree: supportsResume = true } = capabilities;
     let selected: { project: CollabProject; task: CollabTask; workspace: string } | undefined;
@@ -1040,6 +1058,8 @@ export class CollaborationBoard {
     if (task.publicationRole === 'work') {
       try {
         files = this.publicationInputs(project.id, task.fileIds, task.publicationAttachmentIds);
+        if (Object.entries(task.publicationAttachmentHashes ?? {}).some(([id, sha]) =>
+          !files.some(file => file.id === id && file.sha256 === sha))) throw new Error('room_attachment_task_integrity');
       } catch {
         failTask(task, 'room_attachment_task_unavailable');
         this.commit(state);
@@ -1051,7 +1071,9 @@ export class CollaborationBoard {
     const allowConflictResolution = !task.publicationId && !!capabilities.conflictResolution && materializesPatches && task.workspaceEdits !== false && isIntegration(project, task);
     const worktreeTask = task.publicationRole === 'work' && task.worktreeMode === 'required';
     const workerReplies = capabilities.workerReplies === true && worktreeTask;
-    state.claims[task.id] = { claimId, deviceIdentity, ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }) };
+    const workerArtifacts = workerReplies && capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
+    state.claims[task.id] = { claimId, deviceIdentity, ...(allowConflictResolution && { allowConflictResolution: true }),
+      ...(workerReplies && { workerReplies: true }), ...(workerArtifacts && { workerArtifacts: true }) };
     task.status = 'running';
     task.deviceId = deviceId;
     task.updatedAt = Date.now();
@@ -1077,6 +1099,15 @@ export class CollaborationBoard {
     const previous = review ? [] : previousResults(project, task, materializesPatches);
     if (task.publicationId) {
       const publication = project.publications?.find(item => item.id === task.publicationId);
+      if (task.reworkOfCandidateId) {
+        try { previous.push(JSON.stringify({ referencePatch: this.taskPatch(project.id, task.reworkOfCandidateId).content })); }
+        catch {
+          failTask(task, 'collab_saved_patch_unavailable');
+          delete state.claims[task.id];
+          this.commit(state);
+          return { assignment: null, changed: true };
+        }
+      }
       if (task.publicationRole === 'work' && (task.publicationRound ?? 1) > 1) {
         const previousStep = project.tasks.find(
           (t) =>
@@ -1143,7 +1174,8 @@ export class CollaborationBoard {
     if (reviewed) previous.push(JSON.stringify({ failedAttempt: reviewed.reviewEvidence, reviewerHandoff: reviewed.result }));
     const resumeWorktree = reviewed?.reviewEvidence?.deviceId === deviceId ? reviewed.reviewEvidence.worktree : undefined;
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
-      ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }), context: project.context, task, claimId, files, ...(patches.length ? { patches } : {}),
+      ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
+      ...(workerArtifacts && { workerArtifacts: true }), context: project.context, task, claimId, files, ...(patches.length ? { patches } : {}),
       ...(review && { review }), ...(resumeWorktree && { resumeWorktree }), previousResults: previous };
     if (Buffer.byteLength(JSON.stringify(assignment)) + 256 > MAX_FRAME_BYTES) {
       failTask(task, 'collab_dependency_patches_too_large');
@@ -1162,6 +1194,12 @@ export class CollaborationBoard {
     if (task.status !== 'running' || !claim || claim.claimId !== payload.claimId ||
         claim.deviceIdentity !== deviceIdentity || task.deviceId !== deviceId) throw new Error('collab_claim_mismatch');
     return task;
+  }
+
+  workerArtifactScope(deviceId: string, deviceIdentity: string, payload: Payload): WorkerAttachmentScope {
+    const task = this.runningClaim(deviceId, deviceIdentity, payload);
+    if (!this.state.claims[task.id].workerArtifacts || !task.worktree || !task.workerAttempt) throw new Error('collab_worker_artifacts_invalid');
+    return { taskId: task.id, attempt: task.workerAttempt };
   }
 
   recordWorktree(deviceId: string, deviceIdentity: string, payload: Payload) {
@@ -1262,6 +1300,14 @@ export class CollaborationBoard {
       throw new Error('collab_worker_reply_pending');
     }
     let result = boundedResult(payload.result);
+    let artifacts: RoomAttachment[] | undefined;
+    if (payload.artifactIds !== undefined) {
+      if (!claim.workerArtifacts || !existing.workerAttempt || !existing.worktree || !this.roomDirectory?.taskArtifacts) {
+        throw new Error('collab_worker_artifacts_invalid');
+      }
+      artifacts = this.roomDirectory.taskArtifacts(String(payload.projectId), payload.artifactIds,
+        { taskId: existing.id, attempt: existing.workerAttempt });
+    }
     let tests: CollabTask['publicationTests'];
     if (payload.publicationTests !== undefined) {
       if (
@@ -1302,7 +1348,8 @@ export class CollaborationBoard {
       const receipt = payload.deliveryReceipt as Partial<PublicationDeliveryReceipt> | undefined;
       const branch = 'aianywhere/delivery-' + existing.id;
       const recovered = payload.recoveredDelivery === true && existing.deliveryTarget && receipt?.prStatus;
-      if ((!existing.worktree && !recovered) || !receipt || typeof receipt.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(receipt.commit) ||
+      const refreshing = existing.workspaceEdits === false && !!existing.deliveryReceipt?.pr;
+      if ((!existing.worktree && !recovered && !refreshing) || !receipt || typeof receipt.commit !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(receipt.commit) ||
           receipt.branch !== branch || (existing.deliveryTarget
             ? typeof receipt.pr !== 'string' || !/^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/pull\/\d+$/i.test(receipt.pr) ||
               !receipt.pr.toLowerCase().startsWith('https://github.com/' + existing.deliveryTarget.repo + '/pull/')
@@ -1338,6 +1385,7 @@ export class CollaborationBoard {
 
     if (existing.status === status && existing.result === result && existing.worktreePatchHash === hash && existing.reviewDecision === decision && existing.worktreePatchScope === scope &&
         JSON.stringify(existing.publicationTests)===JSON.stringify(tests) &&
+        JSON.stringify(existing.publicationArtifacts) === JSON.stringify(artifacts) &&
         (status === 'failed' || JSON.stringify(existing.deliveryReceipt) === JSON.stringify(deliveryReceipt))) return { ok: true };
     if (existing.status !== 'running') throw new Error('collab_task_not_running');
     const state = structuredClone(this.state);
@@ -1346,6 +1394,7 @@ export class CollaborationBoard {
     task.status = status as CollabTask['status'];
     delete task.approval;
     task.result = result;
+    if (artifacts) task.publicationArtifacts = artifacts;
     if (deliveryReceipt) task.deliveryReceipt = deliveryReceipt;
     if(tests) task.publicationTests=tests;
     if (scope === 'integrated') task.worktreePatchScope = scope;

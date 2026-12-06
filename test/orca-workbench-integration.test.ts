@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { deliverPublication, verifiedPublicationPr } from '../src/connector/publication-delivery.js';
-import { applyPrerequisitePatches, captureWorktreePatch, git, prepareTaskWorktree } from '../src/connector/git-worktree.js';
+import { applyPrerequisitePatches, captureWorktreePatch, git, prepareTaskWorktree, worktreeHandoff } from '../src/connector/git-worktree.js';
 import { workerReport } from '../src/connector/publication-execution.js';
+import { WORKER_EVIDENCE_DIR } from '../src/shared/room-attachments.js';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
 import type { PubMember } from '../src/server/task-publications.js';
 
@@ -82,8 +83,15 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
 
   await writeFile(join(tree.path, 'feature.txt'), 'winner\n');
   await writeFile(join(secondTree.path, 'feature.txt'), 'other candidate\n');
+  await mkdir(join(tree.path, WORKER_EVIDENCE_DIR));
+  await writeFile(join(tree.path, WORKER_EVIDENCE_DIR, 'tests.log'), 'Actual fixture output');
+  tree.evidence = true;
+  const handoff = await worktreeHandoff(tree, 'Verified patch', signal, ['feature.txt']);
+  assert.ok(handoff.worktreePatchHash);
+  assert.doesNotMatch(handoff.result, /tests\.log/);
   const patch = await captureWorktreePatch(tree, base, signal, false, ['feature.txt']);
   const patchHash = createHash('sha256').update(patch).digest('hex');
+  assert.equal(handoff.worktreePatchHash, patchHash);
   board.finish('codex', identity('codex'), {
     ...work, status: 'completed', result: 'Verified patch', worktreePatchHash: patchHash, worktreePatch: patch.toString(),
   });
@@ -122,8 +130,8 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
   assert.equal(await runGit(['show', 'HEAD:feature.txt']), 'baseline');
   board.recordWorktree('codex', identity('codex'), { projectId, taskId: delivery.task.id, claimId: delivery.claimId,
     path: deliveryTree.path, branch: deliveryTree.branch, base: deliveryTree.base });
-  const finishDelivery = (claimId: string) => board.finish('codex', identity('codex'), { projectId, taskId: delivery.task.id,
-    claimId, status: 'completed', result: 'Verified commit', deliveryReceipt: receipt });
+  const finishDelivery = (claimId: string, recoveredDelivery?: true) => board.finish('codex', identity('codex'), { projectId, taskId: delivery.task.id,
+    claimId, status: 'completed', result: 'Verified commit', deliveryReceipt: receipt, recoveredDelivery });
   if (github) {
     await runGit(['remote', 'add', 'origin', 'https://github.com/example/aianywhere.git']);
     await runGit(['remote', 'set-url', '--add', '--push', 'origin', 'git@github.com:example/aianywhere.git']);
@@ -134,11 +142,17 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
     receipt = { ...receipt, ...verifiedPublicationPr(row, github, receipt.commit, receipt.branch) };
     assert.equal(receipt.prStatus?.state, 'draft');
     assert.equal(receipt.prStatus?.checks, 'pending');
-    finishDelivery(delivery.claimId);
+    board.disconnected(delivery.claimId);
+    members[0].publicationBaseline = '1'.repeat(40);
+    board.edit('collab.retryTask', { projectId, taskId: delivery.task.id }, identity, [], author.id);
+    const recovered = claim('codex')!;
+    assert.equal(recovered.task.id, delivery.task.id);
+    assert.equal(recovered.task.worktree, undefined);
+    assert.deepEqual(recovered.patches, delivery.patches);
+    assert.throws(() => finishDelivery(recovered.claimId), /invalid_receipt/);
+    finishDelivery(recovered.claimId, true);
     assert.throws(() => board.publication('collab.archivePublication', { ...revision, mergeVerified: true }, author), /not_ready/);
     assert.throws(() => board.publication('collab.refreshPublicationDelivery', revision, { id: 'another', name: 'Another' }), /author_required/);
-    // The worker's local Git HEAD may have moved after the reviewed delivery was created.
-    members[0].publicationBaseline = '1'.repeat(40);
     board.publication('collab.refreshPublicationDelivery', revision, author);
     board.publication('collab.refreshPublicationDelivery', revision, author);
     const refresh = claim('codex')!;
@@ -164,5 +178,47 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
 test('Worker report parsing accepts a structured event and keeps ordinary prose as the final handoff', () => {
   assert.deepEqual(workerReport('{"event":"ask","message":" Need a decision "}'), { event: 'ask', message: 'Need a decision' });
   assert.deepEqual(workerReport('```json\n{"event":"escalation","message":"Scope change"}\n```'), { event: 'escalation', message: 'Scope change' });
+  assert.deepEqual(workerReport('{"event":"worker_done","message":"Done","artifacts":["reports/tests.log"]}'),
+    { event: 'worker_done', message: 'Done', artifacts: ['reports/tests.log'] });
   assert.equal(workerReport('Result: {"event":"ask","message":"quoted data"}'), undefined);
+});
+
+test('GitHub delivery ownership is exclusive across projects targeting the same normalized repository and base', () => {
+  const base = 'a'.repeat(40);
+  const members = ['first', 'second', 'reviewer'].map(id => ({ id, name: id, aliases: [], online: true,
+    publicationRead: true, publicationWrite: id !== 'reviewer', publicationDelivery: id !== 'reviewer', publicationBaseline: base }));
+  const identity = (id: string) => 'fixture-' + id;
+  const board = new CollaborationBoard(null, () => [], { agents: () => members, identityForRoute: identity });
+  const author = { id: 'owner', name: 'Owner' };
+  const capabilities = { publicationRead: true, publicationWrite: true, publicationDelivery: true };
+  const claim = (id: string) => board.claim(id, identity(id), true, capabilities).assignment;
+  const patch = 'diff --git a/src.ts b/src.ts\n--- a/src.ts\n+++ b/src.ts\n@@ -1 +1 @@\n-before\n+after\n';
+  for (const worker of ['first', 'second']) {
+    const projectId = board.edit('collab.createProject', { name: worker }, identity).project.id;
+    for (const id of [worker, 'reviewer']) board.edit('collab.configureMember', { projectId, deviceId: id,
+      enabled: true, workspace: '/workspace/' + worker }, identity);
+    const publicationId = randomUUID();
+    board.publication('collab.publishTask', { projectId, messageId: publicationId, goal: worker, manual: true }, author);
+    board.publication('collab.updatePublicationPlan', { projectId, publicationId, revision: 1,
+      plan: { reviewerId: 'reviewer', steps: [{ key: 'fix', title: 'Fix', assigneeId: worker, permission: 'write',
+        paths: ['src.ts'], dependsOn: [], deliverable: 'Patch' }] } }, author);
+    const request = { projectId, publicationId, revision: 2 };
+    board.publication('collab.confirmPublication', request, author);
+    const work = claim(worker)!;
+    const workAddress = { projectId, taskId: work.task.id, claimId: work.claimId };
+    board.recordWorktree(worker, identity(worker), { ...workAddress, base, path: '/trees/' + worker, branch: 'task-' + worker });
+    board.finish(worker, identity(worker), { ...workAddress, status: 'completed', result: 'Fixed',
+      worktreePatch: patch, worktreePatchHash: createHash('sha256').update(patch).digest('hex') });
+    const review = claim('reviewer')!;
+    board.finish('reviewer', identity('reviewer'), { projectId, taskId: review.task.id, claimId: review.claimId, status: 'completed',
+      result: JSON.stringify({ decision: 'pass', evidence: 'Verified independent changes' }) });
+    board.publication('collab.deliverPublication', { ...request, github: {
+      repo: worker === 'first' ? 'Org/Repo' : 'org/repo', base: 'main',
+    } }, author);
+  }
+  const running = claim('first')!;
+  assert.equal(running.task.publicationRole, 'delivery');
+  assert.equal(claim('second'), null);
+  board.disconnected(running.claimId);
+  assert.equal(claim('second')?.task.publicationRole, 'delivery');
 });

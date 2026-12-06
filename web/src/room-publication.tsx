@@ -3,6 +3,7 @@ import type { CollabProject, CollabPublication, CollabTask } from '../../src/sha
 import { parsePublicationReview, publicationPlannerBlocker } from '../../src/shared/publication-plan';
 import { PublishedPatch, statusLabels, TaskApproval } from './collaboration-tasks';
 import { MessageMarkdown } from './message-markdown';
+import { RoomAttachmentList, type AttachmentAccess } from './room-attachments';
 import { dateLocale, t } from './i18n';
 
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
@@ -128,10 +129,11 @@ type CardProps = {
   projectId: string; publication: CollabPublication; tasks: CollabTask[]; viewerId?: string;
   name: (id: string) => string; busy: boolean; commit: Commit; loadPatch?: (taskId: string) => Promise<string>;
   openRun?(section?: 'execution'): void;
+  attachmentAccess?: AttachmentAccess;
   hidePlanActions?: boolean;
 };
 
-export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, hidePlanActions }: CardProps) {
+export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, attachmentAccess, hidePlanActions }: CardProps) {
   const heading = useId();
   const { goal, plan, status, revision } = publication;
   const constraints = plan?.brief?.constraints ?? publication.constraints;
@@ -168,6 +170,8 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
       {!!task.publicationTests?.length && <div className="publication-tests"><h6>{t('测试记录', 'Test records')}</h6>
         <ul>{task.publicationTests.map((test, index) => <li key={index}><code>{test.command}</code> <span className={test.exitCode === 0 ? '' : 'collab-error'}>
           {t('退出码 ', 'Exit code ')}{test.exitCode}</span></li>)}</ul></div>}
+      {!!task.publicationArtifacts?.length && <div className="publication-tests"><h6>{t('Worker 证据文件', 'Worker evidence')}</h6>
+        <RoomAttachmentList files={task.publicationArtifacts} access={attachmentAccess} /></div>}
       {finished && !task.publicationTests?.length && <p className="collab-meta">{t('未上报可核对的测试记录。', 'No verifiable test records were reported.')}</p>}
       {task.result && <details className="publication-receipt" open={task.status === 'failed' || task.publicationRole === 'review'}>
         <summary>{task.publicationRole === 'review' ? t('复查回执', 'Review report') : t('执行回执', 'Worker report')}</summary>

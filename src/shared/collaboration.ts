@@ -6,6 +6,7 @@ export type CollabFile = {
   id: string;
   name: string;
   text: string;
+  sha256?: string;
 };
 
 export type CollabMember = {
@@ -82,14 +83,18 @@ export type CollabTask = {
   publicationRole?: 'planner' | 'work' | 'review' | 'delivery';
   publicationStepKey?: string;
   publicationRound?: number;
+  reworkOfCandidateId?: string;
   allowedPaths?: string[];
   gitBaseline?: string;
   publicationTests?: { command: string; exitCode: number }[];
   publicationAttachmentIds?: string[];
+  publicationAttachmentHashes?: Record<string, string>;
+  publicationArtifacts?: RoomAttachment[];
   workerAttempt?: number;
   workerEvents?: PublicationWorkerEvent[];
   workerHistory?: {
     attempt: number; deviceId: string | null; worktree?: CollabTask['worktree']; result: string; completedAt: number;
+    artifacts?: RoomAttachment[];
   }[];
   deliveryTarget?: PublicationGitHubTarget;
   deliveryReceipt?: PublicationDeliveryReceipt;
@@ -136,6 +141,7 @@ export type CollabAssignment = {
   largePatchesSupported?: boolean;
   allowConflictResolution?: true;
   workerReplies?: true;
+  workerArtifacts?: true;
   previousResults: string[];
   review?: CollabReviewEvidence & { taskId: string; title: string; instructions: string; scope?: string; expectedOutput?: string; workflowId?: string };
   resumeWorktree?: CollabTask['worktree'];

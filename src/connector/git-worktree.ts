@@ -6,10 +6,11 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { COLLAB_PATCH_MAX_BYTES, type CollabAssignment } from '../shared/collaboration.js';
+import { WORKER_EVIDENCE_DIR } from '../shared/room-attachments.js';
 
 const run = promisify(execFile);
 const inlineBudget = 16 * 1024;
-export type TaskWorktree = { path: string; branch: string; base: string; gitDir: string; inheritedTree?: string; integrated?: boolean };
+export type TaskWorktree = { path: string; branch: string; base: string; gitDir: string; inheritedTree?: string; integrated?: boolean; evidence?: true };
 type GitError = Error & { code?: string | number; stderr?: Buffer; stdout?: Buffer };
 type GitOptions = { maxBuffer?: number; index?: string; input?: string | Buffer; commitDate?: string };
 
@@ -161,12 +162,13 @@ export async function captureWorktreePatch(tree: TaskWorktree, baseline: string,
   const repository = ['--git-dir', tree.gitDir, '--work-tree', tree.path];
   const temp = await mkdtemp(join(tree.gitDir, 'ai-index-'));
   const index = join(temp, 'index');
+  const paths = tree.evidence ? ['.', `:(top,icase,exclude)${WORKER_EVIDENCE_DIR}`] : ['.'];
   try {
     await copyFile(join(tree.gitDir, 'index'), index);
-    await git(tree.path, [...repository, 'add', ...(allowedPaths ? [] : ['--intent-to-add']), '--all', '--', '.'], signal, { index });
+    await git(tree.path, [...repository, 'add', ...(allowedPaths ? [] : ['--intent-to-add']), '--all', '--', ...paths], signal, { index });
     const snapshot = allowedPaths ? ['--cached', '--ignore-submodules=none'] : [];
     if (allowedPaths) {
-      const { stdout } = await git(tree.path, [...repository, 'diff', ...snapshot, '--name-only', '--no-renames', '-z', baseline, '--', '.'], signal, { index });
+      const { stdout } = await git(tree.path, [...repository, 'diff', ...snapshot, '--name-only', '--no-renames', '-z', baseline, '--', ...paths], signal, { index });
       if (!isUtf8(stdout) || stdout.toString('utf8').split('\0').some(path => path &&
         !allowedPaths.some(allowed => path === allowed || path.startsWith(allowed + '/')))) {
         throw new Error('collab_publication_path_out_of_scope');
@@ -174,7 +176,7 @@ export async function captureWorktreePatch(tree: TaskWorktree, baseline: string,
     }
     if (requireResolved) await checkConflictMarkers(tree, signal, index);
     return (await git(tree.path, [...repository, 'diff', ...snapshot, '--no-color', '--binary', '--no-ext-diff', '--no-textconv',
-      '--src-prefix=a/', '--dst-prefix=b/', baseline, '--', '.'], signal, { index, maxBuffer: COLLAB_PATCH_MAX_BYTES })).stdout;
+      '--src-prefix=a/', '--dst-prefix=b/', baseline, '--', ...paths], signal, { index, maxBuffer: COLLAB_PATCH_MAX_BYTES })).stdout;
   } finally {
     await rm(index, { force: true });
     await rm(index + '.lock', { force: true });

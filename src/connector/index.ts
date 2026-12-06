@@ -285,6 +285,7 @@ function connect() {
       if (message.collaboration === true && collaborationRoots.length && !collaboration) {
         const worker = new CollaborationWorker({
           allowedRoots, collaborationRoots,
+          relayUrl: url,
           runtimeName: collaborationAgent,
           antigravityBin,
           collaborationPermissionMode: collaborationAgent === 'claude-code' ? undefined : collaborationPermissionMode,

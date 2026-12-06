@@ -29,7 +29,8 @@ test('candidate comparison reconstructs overlapping edits from the common source
   assert.equal(parsePublicationPatch('diff --git "a/\u00e9.txt" "b/\\303\\251.txt"\n--- "a/\\303\\251.txt"\n+++ "b/\\303\\251.txt"\n@@ -1 +1 @@\n-a\n+b\n')[0].path, 'é.txt');
 });
 
-test('line notes are publisher-only, version-bound, idempotent, and carried to the matching review and rework', async t => {
+for (const annotatedOnly of [false, true]) test(annotatedOnly ? 'the publisher can send reviewed line notes back to the original candidate only' :
+  'line notes are publisher-only, version-bound, idempotent, and carried to the matching review and rework', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'aianywhere-review-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const db = join(directory, 'board.json');
@@ -70,14 +71,21 @@ test('line notes are publisher-only, version-bound, idempotent, and carried to t
   const reviewer = board.claim('reviewer', identity('reviewer'), true, capabilities).assignment!;
   assert.ok(reviewer.previousResults.some(item => item.includes(line.message) && item.includes(hash)));
   board.finish('reviewer', identity('reviewer'), { projectId, taskId: reviewer.task.id, claimId: reviewer.claimId, status: 'completed',
-    result: JSON.stringify({ decision: 'changes_requested', evidence: 'Public API compatibility needs a test.' }) });
-  board.publication('collab.revisePublication', { ...req, reviewTaskId: reviewer.task.id }, author);
+    result: JSON.stringify({ decision: annotatedOnly ? 'pass' : 'changes_requested', evidence: 'Reviewed the public API.' }) });
+  if (annotatedOnly) agents[1].online = false;
+  board.publication('collab.revisePublication', { ...req, reviewTaskId: reviewer.task.id,
+    ...(annotatedOnly && { annotatedTaskId: worker.task.id, patchHash: hash }) }, author);
   assert.throws(() => annotate({ ...line, annotationId: randomUUID() }), /invalid_candidate/);
   const revised = board.claim('a', identity('a'), true, capabilities).assignment!;
   assert.notEqual(revised.task.id, worker.task.id);
   assert.ok(revised.previousResults.some(item => item.includes(line.message) && item.includes(hash)));
-  const replacement = board.claim('b', identity('b'), true, capabilities).assignment!;
-  assert.ok(replacement.previousResults.every(item => !item.includes(line.message)));
+  const replacement = board.claim('b', identity('b'), true, capabilities).assignment;
+  if (annotatedOnly) {
+    assert.equal(replacement, null);
+    assert.equal(revised.task.reworkOfCandidateId, worker.task.id);
+    assert.ok(revised.previousResults.some(item => item.includes('referencePatch') && item.includes('Option A')));
+    assert.equal(project().publications![0].selectedCandidateId, undefined);
+  } else assert.ok(replacement!.previousResults.every(item => !item.includes(line.message)));
   const restored = new CollaborationBoard(db, () => [], directoryService).list().projects[0];
   assert.deepEqual(restored.publications![0].candidateAnnotations, project().publications![0].candidateAnnotations);
 });

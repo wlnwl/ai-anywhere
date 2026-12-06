@@ -5,7 +5,8 @@ import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomT
 import { PublishedPatch, statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { PublicationCard, PublicationForm, publicationIssue, publicationStages } from './room-publication';
-import type { RoomAttachmentRequest } from './room-attachments';
+import { PublicationCandidateReview } from './publication-candidate-review';
+import { RoomAttachmentList, useRoomAttachmentAccess, type AttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import './publication-workbench.css';
 
 type Position = { x: number; y: number };
@@ -586,11 +587,13 @@ function CandidateComparison({ run, tasks, projectId, viewerId, busy, name, comm
         </article>;
       })}
     </div>
+    <PublicationCandidateReview projectId={projectId} run={run} candidates={candidates} viewerId={viewerId} reviewTask={tasks.find(task => task.publicationRole === 'review')}
+      busy={busy} commit={commit} loadPatch={loadPatch} />
   </section>;
 }
 
-function WorkerReports({ tasks, projectId, author, busy, name, commit }: {
-  tasks: CollabTask[]; projectId: string; author: boolean; busy: boolean; name(id: string): string; commit: Commit;
+function WorkerReports({ tasks, projectId, author, busy, name, commit, attachmentAccess }: {
+  tasks: CollabTask[]; projectId: string; author: boolean; busy: boolean; name(id: string): string; commit: Commit; attachmentAccess?: AttachmentAccess;
 }) {
   const workers = tasks.filter(task => task.publicationRole === 'work' &&
     (task.status === 'completed' || task.workerEvents?.length || task.workerHistory?.length));
@@ -619,6 +622,7 @@ function WorkerReports({ tasks, projectId, author, busy, name, commit }: {
       {task.workerHistory?.map(item => <details key={item.attempt}>
         <summary>{t(`第 ${item.attempt} 次执行回执`, `Attempt ${item.attempt} receipt`)}</summary>
         <p>{item.result}</p>
+        {!!item.artifacts?.length && <RoomAttachmentList files={item.artifacts} access={attachmentAccess} />}
       </details>)}
     </article>)}
   </section>;
@@ -696,6 +700,7 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
   select, name, commit, loadPatch }: RunProps) {
   const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
   const [creating, setCreating] = useState(false);
+  const attachmentAccess = useRoomAttachmentAccess(project.id, request);
   const [sharedFiles, setSharedFiles] = useState<CollabFile[]>([]);
   useEffect(() => {
     if (!request) return;
@@ -769,15 +774,16 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
               busy={busy} commit={commit} projectId={project.id} />
           </div>
           {view === 'execution' && <>
-            <WorkerReports tasks={current} projectId={project.id} author={viewerId === run.authorId} busy={busy} name={name} commit={commit} />
+            <WorkerReports tasks={current} projectId={project.id} author={viewerId === run.authorId} busy={busy} name={name} commit={commit}
+              attachmentAccess={attachmentAccess} />
             <PublicationCard projectId={project.id} publication={run} tasks={tasks} viewerId={viewerId} name={name}
-              busy={busy} commit={commit} loadPatch={loadPatch} hidePlanActions />
+              busy={busy} commit={commit} loadPatch={loadPatch} attachmentAccess={attachmentAccess} hidePlanActions />
           </>}
           {view === 'review' && <>
             {run.mode === 'compare' && <CandidateComparison run={run} tasks={current} viewerId={viewerId} busy={busy} name={name}
               commit={commit} loadPatch={loadPatch} projectId={project.id} />}
             <PublicationCard projectId={project.id} publication={run} tasks={tasks} viewerId={viewerId} name={name}
-              busy={busy} commit={commit} loadPatch={loadPatch} hidePlanActions />
+              busy={busy} commit={commit} loadPatch={loadPatch} attachmentAccess={attachmentAccess} hidePlanActions />
           </>}
           {view === 'delivery' && (run.status === 'completed' ?
             <RunDelivery key={run.id} run={run} tasks={tasks} name={name}

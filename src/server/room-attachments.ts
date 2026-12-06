@@ -8,15 +8,15 @@ import { safeUploadName } from '../shared/file-upload.js';
 import type { CollabFile } from '../shared/collaboration.js';
 import {
   ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_FILES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, ROOM_ATTACHMENT_MAX_PROJECT_BYTES,
-  ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText,
-  type RoomAttachment, type RoomAttachmentGrant,
+  ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, ROOM_ATTACHMENT_MAX_WORKER_FILES, isRoomTaskText,
+  type RoomAttachment, type RoomAttachmentGrant, type WorkerAttachmentScope,
 } from '../shared/room-attachments.js';
 
 const prefix = '/api/room-attachments/';
 const projectPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type StoredFile = { metadata: RoomAttachment; bytes?: Buffer };
-type Access = { projectId: string; expiresAt: number; authorized: () => boolean };
+type Access = { projectId: string; expiresAt: number; authorized: () => boolean; worker?: WorkerAttachmentScope };
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -34,7 +34,7 @@ export class RoomAttachments {
 
   constructor(private readonly directory: string | null) {}
 
-  grant(projectId: string, authorized: () => boolean): RoomAttachmentGrant {
+  grant(projectId: string, authorized: () => boolean, worker?: WorkerAttachmentScope): RoomAttachmentGrant {
     if (!projectPattern.test(projectId)) throw new Error('room_attachment_project_invalid');
     if (!authorized()) throw new Error('room_attachment_unauthorized');
     const now = Date.now();
@@ -42,7 +42,7 @@ export class RoomAttachments {
     if (this.grants.size >= 1024) throw new Error('room_attachment_grant_limit');
     const token = randomBytes(32).toString('base64url');
     const expiresAt = now + 5 * 60_000;
-    this.grants.set(token, { projectId, expiresAt, authorized });
+    this.grants.set(token, { projectId, expiresAt, authorized, worker });
     return { url: prefix + projectId, token, expiresAt };
   }
 
@@ -90,6 +90,13 @@ export class RoomAttachments {
     });
   }
 
+  workerArtifacts(projectId: string, ids: unknown, worker: WorkerAttachmentScope): RoomAttachment[] {
+    const files = this.resolve(projectId, ids);
+    if (files.length > ROOM_ATTACHMENT_MAX_WORKER_FILES || files.some(file =>
+      file.worker?.taskId !== worker.taskId || file.worker.attempt !== worker.attempt)) throw new Error('collab_worker_artifacts_invalid');
+    return files;
+  }
+
   taskText(projectId: string, ids: string[]): CollabFile[] {
     const entries = this.resolve(projectId, ids);
     if (entries.length > ROOM_ATTACHMENT_MAX_TASK_FILES || entries.some(item => !isRoomTaskText(item)) ||
@@ -105,7 +112,7 @@ export class RoomAttachments {
       try {
         const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         if (text.includes('\0')) throw new Error('binary');
-        return { id: item.id, name: item.name, text };
+        return { id: item.id, name: item.name, text, sha256: item.sha256 };
       } catch { throw new Error('room_attachment_task_text_required'); }
     });
   }
@@ -124,9 +131,10 @@ export class RoomAttachments {
     if (!access || access.projectId !== projectId || access.expiresAt <= Date.now() || !access.authorized()) {
       throw new HttpError(401, 'room_attachment_unauthorized');
     }
+    return access;
   }
 
-  private async upload(req: IncomingMessage, projectId: string) {
+  private async upload(req: IncomingMessage, projectId: string, worker?: WorkerAttachmentScope) {
     if (req.headers['content-type'] !== 'application/octet-stream') throw new HttpError(415, 'room_attachment_content_type');
     const encoded = req.headers['x-attachment-name'];
     let name: string;
@@ -148,7 +156,7 @@ export class RoomAttachments {
     const bytes = Buffer.concat(chunks, size);
     const files = this.files(projectId);
     const metadata: RoomAttachment = { id: requestedId ?? randomUUID(), projectId, name, size,
-      sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: Date.now() };
+      sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: Date.now(), ...(worker && { worker }) };
     const dir = this.projectDir(projectId);
     const pending = dir && join(dir, '.pending-' + randomUUID());
     try {
@@ -160,8 +168,15 @@ export class RoomAttachments {
       this.authorize(projectId, req.headers.authorization);
       const existing = files.get(metadata.id)?.metadata;
       if (existing) {
-        if (existing.sha256 !== metadata.sha256 || existing.name !== metadata.name) throw new HttpError(409, 'room_attachment_id_conflict');
+        if (existing.sha256 !== metadata.sha256 || existing.name !== metadata.name ||
+            existing.worker?.taskId !== worker?.taskId || existing.worker?.attempt !== worker?.attempt) {
+          throw new HttpError(409, 'room_attachment_id_conflict');
+        }
         return existing;
+      }
+      if (worker && [...files.values()].filter(file => file.metadata.worker?.taskId === worker.taskId &&
+          file.metadata.worker.attempt === worker.attempt).length >= ROOM_ATTACHMENT_MAX_WORKER_FILES) {
+        throw new HttpError(409, 'collab_worker_artifacts_invalid');
       }
       if (files.size >= ROOM_ATTACHMENT_MAX_FILES ||
           [...files.values()].reduce((sum, file) => sum + file.metadata.size, size) > ROOM_ATTACHMENT_MAX_PROJECT_BYTES) {
@@ -191,12 +206,13 @@ export class RoomAttachments {
       if (!projectPattern.test(projectId) || (parts.length !== 1 && (parts.length !== 2 || !idPattern.test(id)))) {
         throw new HttpError(404, 'room_attachment_not_found');
       }
-      this.authorize(projectId, req.headers.authorization);
+      const { worker } = this.authorize(projectId, req.headers.authorization);
+      if (worker && (req.method !== 'POST' || id)) throw new HttpError(403, 'room_attachment_unauthorized');
       if (req.method === 'GET' && !id) writeJson(res, 200, { attachments: this.list(projectId) });
       else if (req.method === 'POST' && !id) {
         if (this.uploads >= 4) throw new HttpError(429, 'room_attachment_upload_busy');
         this.uploads++;
-        try { writeJson(res, 201, { attachment: await this.upload(req, projectId) }); }
+        try { writeJson(res, 201, { attachment: await this.upload(req, projectId, worker) }); }
         finally { this.uploads--; }
       } else if (req.method === 'GET' && id) {
         const file = this.files(projectId).get(id);

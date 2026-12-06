@@ -65,6 +65,50 @@ test('retrying an acknowledged or interrupted upload reuses its attachment after
   assert.deepEqual(host.store.list(projectId), [first.attachment]);
 });
 
+test('Worker files can be published only by and for the exact claimed worktree attempt', async t => {
+  const host = await serve(t);
+  const baseline = 'a'.repeat(40);
+  const members = ['codex', 'reviewer'].map(id => ({ id, name: id, aliases: [], online: true, publicationRead: true,
+    publicationWrite: true, publicationBaseline: baseline }));
+  const identity = (id: string) => 'key-' + id;
+  const board = new CollaborationBoard(null, () => [], { agents: () => members, identityForRoute: identity,
+    taskArtifacts: (projectId, ids, scope) => host.store.workerArtifacts(projectId, ids, scope) });
+  const projectId = board.edit('collab.createProject', { name: 'Evidence fixture' }, identity).project.id;
+  for (const { id } of members) board.edit('collab.configureMember', { projectId, deviceId: id, workspace: '/repo', enabled: true }, identity);
+  const publicationId = randomUUID(), author = { id: 'owner', name: 'Owner' };
+  board.publication('collab.publishTask', { projectId, messageId: publicationId, goal: 'Capture a test report', manual: true }, author);
+  board.publication('collab.updatePublicationPlan', { projectId, publicationId, revision: 1,
+    plan: { reviewerId: 'reviewer', steps: [{ key: 'fix', title: 'Fix', assigneeId: 'codex', permission: 'write',
+      paths: ['src.ts'], dependsOn: [], deliverable: 'Patch' }] } }, author);
+  board.publication('collab.confirmPublication', { projectId, publicationId, revision: 2 }, author);
+  const assignment = board.claim('codex', identity('codex'), true, { publicationRead: true, publicationWrite: true,
+    workerReplies: true, workerArtifacts: true }).assignment!;
+  assert.equal(assignment.workerArtifacts, true);
+  const address = { projectId, taskId: assignment.task.id, claimId: assignment.claimId };
+  assert.throws(() => board.workerArtifactScope('codex', identity('codex'), address), /artifacts_invalid/);
+  board.recordWorktree('codex', identity('codex'), { ...address, base: baseline, path: '/worker/worktree', branch: 'aianywhere/run' });
+  assert.throws(() => board.workerArtifactScope('codex', 'wrong-key', address), /claim_mismatch/);
+  const scope = board.workerArtifactScope('codex', identity('codex'), address);
+  const worker = host.store.grant(projectId, () => true, scope);
+  const user = host.store.grant(projectId, () => true);
+  const upload = async (grant: typeof worker) => (await (await fetch(host.origin + grant.url, { method: 'POST',
+    headers: uploadHeaders(grant.token, 'tests.log'), body: 'Passed' })).json()).attachment as RoomAttachment;
+  const produced = await upload(worker);
+  const unrelated = await upload(user);
+  assert.deepEqual(produced.worker, scope);
+  assert.equal((await fetch(host.origin + worker.url, { headers: authorization(worker.token) })).status, 403);
+  assert.throws(() => host.store.workerArtifacts(projectId, [produced.id], { ...scope, attempt: scope.attempt + 1 }), /artifacts_invalid/);
+  const patch = 'diff --git a/src.ts b/src.ts\n--- a/src.ts\n+++ b/src.ts\n@@ -1 +1 @@\n-before\n+after\n';
+  const finish = (id: string) => board.finish('codex', identity('codex'), { ...address, status: 'completed', result: 'Fixed',
+    worktreePatch: patch, worktreePatchHash: createHash('sha256').update(patch).digest('hex'), artifactIds: [id] });
+  assert.throws(() => finish(unrelated.id), /artifacts_invalid/);
+  finish(produced.id);
+  finish(produced.id);
+  assert.deepEqual(board.list().projects[0].tasks.find(task => task.id === assignment.task.id)?.publicationArtifacts, [produced]);
+  const download = await fetch(`${host.origin}${user.url}/${produced.id}`, { headers: authorization(user.token) });
+  assert.equal(await download.text(), 'Passed');
+});
+
 test('a confirmed Run sends only a step’s selected UTF-8 room attachments to its assigned worker', async t => {
   const host = await serve(t);
   const agents = ['worker', 'reviewer'].map(id => ({ id, name: id, aliases: [], online: true, publicationRead: true }));
@@ -97,7 +141,8 @@ test('a confirmed Run sends only a step’s selected UTF-8 room attachments to i
   board.publication('collab.confirmPublication', { projectId, publicationId, revision: 2 }, author);
   const worker = board.claim('worker', identity('worker'), true, { publicationRead: true }).assignment!;
   assert.deepEqual(worker.task.publicationAttachmentIds, [first.id]);
-  assert.deepEqual(worker.files, [{ id: first.id, name: '需求.md', text: '已核对的数据' }]);
+  assert.deepEqual(worker.task.publicationAttachmentHashes, { [first.id]: first.sha256 });
+  assert.deepEqual(worker.files, [{ id: first.id, name: '需求.md', text: '已核对的数据', sha256: first.sha256 }]);
   board.finish('worker', identity('worker'), { projectId, taskId: worker.task.id, claimId: worker.claimId, status: 'completed', result: 'Summary' });
   const reviewer = board.claim('reviewer', identity('reviewer'), true, { publicationRead: true }).assignment!;
   assert.deepEqual(reviewer.files, []);

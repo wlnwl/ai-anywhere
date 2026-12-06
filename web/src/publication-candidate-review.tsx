@@ -10,6 +10,7 @@ type Props = {
   candidates: CollabTask[];
   viewerId?: string;
   busy: boolean;
+  reviewTask?: CollabTask;
   commit(action: string, payload: Record<string, unknown>): Promise<CollabProject | undefined>;
   loadPatch(taskId: string): Promise<string>;
 };
@@ -17,7 +18,7 @@ type Props = {
 type ReviewSelection = PublicationLineAnchor & { taskId: string; patchHash: string; id: string };
 const pageSize = 100;
 
-export function PublicationCandidateReview({ projectId, run, candidates, viewerId, busy, commit, loadPatch }: Props) {
+export function PublicationCandidateReview({ projectId, run, candidates, viewerId, busy, reviewTask, commit, loadPatch }: Props) {
   const ready = candidates.filter(task => task.status === 'completed' && task.worktreePatchHash && task.worktree?.base && task.worktree.base === run.plan?.baseline);
   const [aId, setAId] = useState(''), [bId, setBId] = useState('');
   const a = ready.find(task => task.id === aId) ?? ready[0];
@@ -41,6 +42,9 @@ export function PublicationCandidateReview({ projectId, run, candidates, viewerI
   const fileNotes = notes.filter(note => note.taskId === a?.id && note.patchHash === a.worktreePatchHash && note.path === path);
   const pastNotes = notes.filter(note => note.round !== (run.round ?? 1));
   const canAnnotate = !!viewerId && viewerId === run.authorId && !run.archivedAt;
+  const canRework = canAnnotate && !run.deliveryTaskId && a && a.id === run.selectedCandidateId &&
+    (reviewTask?.status === 'completed' || reviewTask?.status === 'failed') &&
+    notes.some(note => note.taskId === a.id && note.patchHash === a.worktreePatchHash);
 
   function reset() {
     setView(null);
@@ -73,6 +77,9 @@ export function PublicationCandidateReview({ projectId, run, candidates, viewerI
   let rendered = 0;
   return <section className="candidate-diff" aria-label={t('查看和批注代码差异', 'Inspect and annotate code differences')}>
     <h5>{t('按文件检查差异', 'Inspect changes by file')}</h5>
+    {canRework && <div className="candidate-diff-modes"><button type="button" disabled={busy} onClick={() => void commit('collab.revisePublication', {
+      projectId, publicationId: run.id, revision: run.revision, reviewTaskId: reviewTask.id, annotatedTaskId: a.id, patchHash: a.worktreePatchHash,
+    })}>{t('把批注发给原 Worker 返工', 'Send notes back to the original worker')}</button></div>}
     {a && <>
       <div className="candidate-diff-options">
         <label>{t('候选 A', 'Candidate A')}<select value={a.id} disabled={loading} onChange={event => { reset(); setAId(event.target.value); }}>

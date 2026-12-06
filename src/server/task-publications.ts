@@ -123,7 +123,8 @@ export function proposePublication(pub: CollabPublication, result: string, membe
   }
 }
 
-export function executePublication(project: CollabProject, pub: CollabPublication, previousReview?: CollabTask) {
+export function executePublication(project: CollabProject, pub: CollabPublication, previousReview?: CollabTask,
+  inputHashes?: ReadonlyMap<string, Record<string, string>>, candidate?: CollabTask) {
   const plan = pub.plan!,
     ids = new Map<string, string>();
   pub.round = previousReview ? (pub.round ?? 1) + 1 : 1;
@@ -133,13 +134,16 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
     acceptance: plan.brief?.acceptance ?? pub.acceptance,
     ...(previousReview && { previousReview: previousReview.result.slice(0, 4000) })
   });
-  for (const step of plan.steps) {
+  for (const step of candidate ? plan.steps.filter(item => item.key === candidate.publicationStepKey) : plan.steps) {
     const task = taskFor(pub, 'work', step.assigneeId, brief + '\n' + step.title + '\nDeliver: ' + step.deliverable);
     task.title = step.title;
     task.publicationStepKey = step.key;
     task.publicationRound = pub.round;
+    if (candidate) task.reworkOfCandidateId = candidate.id;
     task.expectedOutput = step.deliverable;
     if (step.attachmentIds?.length) task.publicationAttachmentIds = step.attachmentIds;
+    const hashes = inputHashes?.get(step.key);
+    if (hashes) task.publicationAttachmentHashes = hashes;
     if (step.fileIds?.length) task.fileIds = step.fileIds;
     task.scope = step.paths.join('\n');
     task.prerequisiteIds = step.dependsOn.map((k) => ids.get(k)!);

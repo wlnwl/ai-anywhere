@@ -6,6 +6,7 @@ import type { CollabTask } from '../shared/collaboration.js';
 import { gitCommit, publicationPath } from '../shared/publication-plan.js';
 import { resolveAntigravityExecutable } from './antigravity-executable.js';
 import { registeredGitBase } from './git-worktree.js';
+import { ROOM_ATTACHMENT_MAX_WORKER_FILES } from '../shared/room-attachments.js';
 import { boundedUtf8 } from './turn-diffs.js';
 import { resolveAllowedWorkspace } from './workspace-policy.js';
 
@@ -73,15 +74,17 @@ export const workerReplyPrompt = [
   'When finished, provide your normal handoff or {"event":"worker_done","message":"your changes and verification"}.',
 ].join('\n');
 
-export function workerReport(result: string): { event: 'ask' | 'escalation' | 'worker_done'; message: string } | undefined {
+export function workerReport(result: string): { event: 'ask' | 'escalation' | 'worker_done'; message: string; artifacts?: string[] } | undefined {
   const text = result.trim();
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text);
   const raw = fenced?.[1] ?? text;
   if (!raw.startsWith('{')) return;
   try {
-    const { event, message } = JSON.parse(raw) ?? {};
+    const { event, message, artifacts } = JSON.parse(raw) ?? {};
     if ((event === 'ask' || event === 'escalation' || event === 'worker_done') && typeof message === 'string' && message.trim()) {
-      return { event, message: message.trim().slice(0, event === 'worker_done' ? 6000 : 1200) };
+      return { event, message: message.trim().slice(0, event === 'worker_done' ? 6000 : 1200),
+        ...(event === 'worker_done' && Array.isArray(artifacts) && artifacts.length <= ROOM_ATTACHMENT_MAX_WORKER_FILES &&
+          artifacts.every(path => typeof path === 'string' && path.trim() && path.length <= 256) && { artifacts }) };
     }
   } catch { return undefined; }
 }
