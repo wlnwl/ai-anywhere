@@ -46,6 +46,9 @@ import { restoreOwnedTurn } from './owned-turn';
 import { t } from './i18n';
 import { AppearanceToggle } from './appearance-toggle';
 import { BrandMark } from './brand-mark';
+import { ContextTelemetryControl } from './workbench-suite';
+import { PromptChips, type PromptChip } from './prompt-chips';
+import type { RateLimits } from './account-quota';
 import { adoptDeliveryThread, confirmedDelivery, useDeliveryNotice, visibleDelivery, type MessageDelivery } from './message-delivery';
 import {
   buildQuestionReply, normalizeAsyncQuestions, normalizeQuestionReplies, questionReplyText, type QuestionReply,
@@ -2769,6 +2772,19 @@ export default function App({ initialPairingInput = null, workspacePage = false 
           </div>
           <div className="topbar-actions">
             <AppearanceToggle />
+            <ContextTelemetryControl
+              online={online}
+              executionState={executionState}
+              contextUsage={contextUsage}
+              progress={turnProgress}
+              modelLabel={modelConfig?.model}
+              effortLabel={modelConfig?.reasoningEffort}
+              permissionLabel={permissionConfig?.mode}
+              canLoadQuota={accountControlAvailable}
+              loadQuota={signal => request<RateLimits>('account.rateLimits.read', {}, { signal, timeoutMs: 15_000 })}
+              onOpenWorkspace={supportsCollaboration ? () => window.open('/workspace', '_blank', 'noopener') : undefined}
+              onOpenAccounts={accountControlAvailable ? openAccounts : undefined}
+            />
             {(connectorStatus?.capabilities.dot === true || dotEnvironmentId === environmentId) && (
               <button type="button" className="account-trigger" aria-haspopup="dialog"
                 title={t('打开 Dot', 'Open Dot')}
@@ -2909,6 +2925,16 @@ export default function App({ initialPairingInput = null, workspacePage = false 
               >×</button>
             </div>
           )}
+          <PromptChips
+            disabled={!online || uploading || (running && !steeringAvailable)}
+            chips={[
+              { id: 'analyze', label: t('✦ 先查因再改', '✦ Diagnose first'), prompt: t('请先定位根本原因再修改代码，并说明影响范围：', 'Diagnose the root cause before editing, and list impact scope: ') },
+              { id: 'verify', label: t('✦ 运行测试验证', '✦ Run checks'), prompt: t('请运行相关测试与构建，并汇报真实通过情况。', 'Run the relevant tests and build checks and report the exact results.') },
+              { id: 'summary', label: t('✦ 汇总改动清单', '✦ Change summary'), prompt: t('请按文件总结本次修改点、潜在风险与未验证项。', 'Summarize the changed files, edge cases, and anything unverified.') },
+              { id: 'diagram', label: t('✦ 架构流程图', '✦ Mermaid diagram'), prompt: t('请用 Mermaid 流程图梳理当前模块的调用链路。', 'Draw a Mermaid diagram illustrating the current call flow.') },
+            ] satisfies PromptChip[]}
+            onPick={snippet => setPrompt(current => current.trim() ? `${current.trimEnd()}\n${snippet}` : snippet)}
+          />
           <div className="composer">
             <input
               ref={attachmentInputRef}

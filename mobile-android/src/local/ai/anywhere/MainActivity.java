@@ -37,6 +37,8 @@ public class MainActivity extends Activity {
  private LinearLayout composer;
  private FrameLayout canvas;
  private Button welcomeAction;
+ private Button suiteButton, promptsButton;
+ private long contextTokens = -1, contextWindow = 0;
  private DialogUi.Sheet actionsSheet;
  private String displayedDeviceState = "";
  String agentId = "codex", agentLabel = "Codex", agentTierName = "";
@@ -114,8 +116,16 @@ public class MainActivity extends Activity {
    deviceButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
    LinearLayout.LayoutParams deviceLayout = new LinearLayout.LayoutParams(0, -2, 1f);
    deviceLayout.setMarginStart(dp(8));
-   deviceLayout.setMarginEnd(dp(8));
+   deviceLayout.setMarginEnd(dp(6));
    bar.addView(deviceButton, deviceLayout);
+
+   suiteButton = button("遥测", this::openWorkbenchSuite);
+   suiteButton.setSingleLine();
+   suiteButton.setMinHeight(dp(40));
+   suiteButton.setPadding(dp(11), dp(4), dp(11), dp(4));
+   LinearLayout.LayoutParams suiteLayout = new LinearLayout.LayoutParams(-2, -2);
+   suiteLayout.setMarginEnd(dp(6));
+   bar.addView(suiteButton, suiteLayout);
 
    moreButton = iconButton("更多操作", this::openActions);
    bar.addView(moreButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -173,6 +183,16 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams shellLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
    shellLayout.setMarginStart(dp(6));
    composerTools.addView(shellButton, shellLayout);
+
+   promptsButton = button("✦", this::openQuickPrompts);
+   promptsButton.setContentDescription("快捷指令");
+   promptsButton.setTooltipText("快捷指令");
+   promptsButton.setTextSize(15);
+   promptsButton.setMinHeight(dp(44));
+   promptsButton.setPadding(dp(10), 0, dp(10), 0);
+   LinearLayout.LayoutParams promptLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
+   promptLayout.setMarginStart(dp(6));
+   composerTools.addView(promptsButton, promptLayout);
 
    draft = new EditText(this);
    draft.setHint("输入消息…");
@@ -347,6 +367,10 @@ public class MainActivity extends Activity {
  private void applyPalette(AppPalette choice) {
    palette = choice;
    popupUi.setPalette(choice);
+   int padH = dp(choice.compact ? 10 : 14);
+   root.setPadding(padH, dp(choice.compact ? 4 : 6), padH, dp(choice.compact ? 6 : 10));
+   status.setPadding(dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7),
+       dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7));
    canvas.setBackground(new android.graphics.drawable.GradientDrawable(
        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
        new int[]{choice.canvasStart, choice.canvasEnd}));
@@ -380,6 +404,11 @@ public class MainActivity extends Activity {
    styleButton(shellButton);
    shellButton.setBackground(buttonSurface(choice.buttonSurface, 22));
    setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.muted, 22);
+   if (promptsButton != null) {
+     promptsButton.setTextColor(choice.accent);
+     promptsButton.setBackground(buttonSurface(choice.buttonSurface, 22));
+   }
+   updateSuiteButton();
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
  }
@@ -395,15 +424,16 @@ public class MainActivity extends Activity {
      else openAgentInfo();
    });
    addActionRow(sheet, "通知", this::notificationSettings, "停止任务", this::stopTurn);
+   addActionRow(sheet, "主题与遥测", this::openWorkbenchSuite, "快捷指令", this::openQuickPrompts);
    if(!teamUsername.isEmpty()) addActionRow(sheet, "团队工作台",
-       () -> startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(server))),
+       () -> startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(workspaceUrl()))),
        "退出团队账号", this::confirmTeamLogout);
 
    LinearLayout appearance = new LinearLayout(this);
    appearance.setGravity(Gravity.CENTER_VERTICAL);
-   appearance.addView(popupUi.label("外观"), new LinearLayout.LayoutParams(0, -2, 1f));
+   appearance.addView(popupUi.label("外观 · " + palette.label()), new LinearLayout.LayoutParams(0, -2, 1f));
    ThemeSwitch themeSwitch = new ThemeSwitch(this, palette.day, day -> {
-     AppPalette choice = day ? AppPalette.DAY : AppPalette.NIGHT;
+     AppPalette choice = (day ? AppPalette.DAY : AppPalette.NIGHT).withDensity(palette.compact);
      choice.save(this);
      applyPalette(choice);
      sheet.dismiss();
@@ -411,6 +441,117 @@ public class MainActivity extends Activity {
    appearance.addView(themeSwitch, new LinearLayout.LayoutParams(dp(76), dp(48)));
    appearance.setPadding(dp(12), dp(4), dp(6), 0);
    sheet.content.addView(appearance, new LinearLayout.LayoutParams(-1, -2));
+   sheet.show();
+ }
+
+ private String workspaceUrl() {
+   if (server == null) return "";
+   String base = server.replaceAll("/+$", "");
+   return base.isEmpty() ? "" : base + "/workspace";
+ }
+
+ private String formatCompactTokens(long tokens) {
+   if (tokens >= 1_000_000L) return String.format(java.util.Locale.US, "%.1fM", tokens / 1_000_000.0);
+   if (tokens >= 1_000L) return Math.round(tokens / 1_000.0) + "K";
+   return String.valueOf(tokens);
+ }
+
+ private int contextUsagePercent() {
+   if (contextTokens < 0 || contextWindow <= 0) return -1;
+   return (int) Math.min(100L, Math.max(0L, Math.round(contextTokens * 100.0 / contextWindow)));
+ }
+
+ private void updateSuiteButton() {
+   if (suiteButton == null || palette == null) return;
+   int percent = contextUsagePercent();
+   suiteButton.setText(percent >= 0 ? percent + "%" : "遥测");
+   int toneColor = percent >= 85 ? palette.error : percent >= 65 ? palette.connecting : palette.accent;
+   suiteButton.setTextColor(percent >= 0 ? toneColor : palette.text);
+   android.graphics.drawable.GradientDrawable fill = surface(palette.headerButtonSurface, 20);
+   fill.setStroke(dp(1), percent >= 65 ? toneColor : palette.headerButtonBorder);
+   suiteButton.setBackground(new android.graphics.drawable.RippleDrawable(
+       android.content.res.ColorStateList.valueOf(palette.ripple), fill, null));
+ }
+
+ private void applyPaletteChoice(AppPalette choice) {
+   choice.save(this);
+   applyPalette(choice);
+ }
+
+ private void openWorkbenchSuite() {
+   DialogUi.Sheet sheet = popupUi.create(agentLabel, "工作台套件 · 遥测与外观",
+       contextTokens >= 0
+           ? "当前上下文：" + formatCompactTokens(contextTokens)
+               + (contextWindow > 0 ? " / " + formatCompactTokens(contextWindow) + " (" + contextUsagePercent() + "%)" : " Token")
+           : "光学主题、紧凑排版、上下文遥测与协作工作台入口。");
+   int percent = contextUsagePercent();
+   if (percent >= 0) {
+     String summary = "上下文占用 " + percent + "% · " + contextTokens + (contextWindow > 0 ? " / " + contextWindow : "") + " Token";
+     sheet.content.addView(popupUi.actionCard(
+         percent >= 80 ? "上下文接近上限，建议精简或新开会话" : "上下文状态良好",
+         summary, false, () -> {}));
+   }
+   if (ready) {
+     sheet.content.addView(popupUi.actionCard(
+         accountControlAvailable ? "Codex 额度与账号" : "执行后端与工作目录",
+         accountControlAvailable ? "查看 5 小时 / 周额度窗口与当前登录身份" : "查看 " + agentLabel + " 状态与授权目录",
+         false, () -> {
+           sheet.dismiss();
+           if (accountControlAvailable) accounts.open();
+           else openAgentInfo();
+         }));
+   }
+   String ws = workspaceUrl();
+   if (!ws.isEmpty()) {
+     sheet.content.addView(popupUi.actionCard("打开协作工作台 (/workspace)",
+         "在浏览器中查看团队成员、共享文档与直接协同任务", false, () -> {
+           sheet.dismiss();
+           startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(ws)));
+         }));
+   }
+   sheet.content.addView(popupUi.label("光学主题（4 套预设）"));
+   String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_WARM, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_ALABASTER };
+   String[] titles = { "黑曜深邃", "暖炭柔暗", "晴空冰晶", "暖玉素笺" };
+   String[] details = { "OLED 纯黑深邃 · 冷静高对比", "低蓝光暖炭 · 夜间护眼", "日光通透冰蓝 · 清爽聚焦", "纸感柔和暖玉 · 长时间阅读" };
+   for (int i = 0; i < presets.length; i++) {
+     String presetId = presets[i];
+     sheet.content.addView(popupUi.actionCard(titles[i], details[i], presetId.equals(palette.preset), () -> {
+       applyPaletteChoice(palette.withPreset(presetId));
+       sheet.dismiss();
+       openWorkbenchSuite();
+     }));
+   }
+   sheet.content.addView(popupUi.actionCard(
+       palette.compact ? "紧凑排版 · 已开启" : "紧凑排版 · 标准",
+       "收紧页面外边距与状态栏高度，同屏显示更多对话内容",
+       palette.compact, () -> {
+         applyPaletteChoice(palette.withDensity(!palette.compact));
+         sheet.dismiss();
+         openWorkbenchSuite();
+       }));
+   sheet.setPrimary("完成", sheet::dismiss);
+   sheet.show();
+ }
+
+ private void openQuickPrompts() {
+   DialogUi.Sheet sheet = popupUi.create("快捷指令", "快速插入常用提示词", "点击后自动填入输入框，方便手机端单手发起任务。");
+   String[][] items = {
+     { "总结当前进展", "请用 3 条要点总结目前进展、关键结论和下一步建议。" },
+     { "分析并修复问题", "请定位当前问题的根本原因，给出最小改动方案并直接修复。" },
+     { "检查最近改动", "请检查最近的代码改动，重点确认边界条件、异常处理与兼容性。" },
+     { "补充并运行测试", "请为当前改动补充单元或集成测试，并运行测试确认全部通过。" }
+   };
+   for (String[] item : items) {
+     sheet.content.addView(popupUi.actionCard(item[0], item[1], false, () -> {
+       String current = draft.getText().toString();
+       String next = current.trim().isEmpty() ? item[1] : current + (current.endsWith("\n") ? "" : "\n") + item[1];
+       draft.setText(next);
+       draft.setSelection(next.length());
+       draft.requestFocus();
+       sheet.dismiss();
+     }));
+   }
+   sheet.setPrimary("关闭", sheet::dismiss);
    sheet.show();
  }
 
@@ -488,6 +629,7 @@ public class MainActivity extends Activity {
        notifications.clear();notificationTarget=null;
        historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;
        sessionCatalog=new JSONArray();thread="";conversationTitle="";streamText="";streamTurnId="";
+       contextTokens=-1;contextWindow=0;updateSuiteButton();
        draft.setText("");showNoConversation();
        showTeamLogin(e.optBoolean("setup"),e.optBoolean("setupPending"),e.getInt("connection"));return;
      }
@@ -693,6 +835,10 @@ public class MainActivity extends Activity {
        boolean changed=!signature.equals(historySignature);
        historyMessages=rows;historySignature=signature;historyLoaded=true;
        conversationTitle=document.optString("title",conversationTitle);
+       JSONObject usage=document.optJSONObject("contextUsage");
+       contextTokens=usage!=null?usage.optLong("tokens",-1L):-1L;
+       contextWindow=usage!=null?usage.optLong("contextWindow",0L):0L;
+       updateSuiteButton();
        updateConversationHeader();
        reconcileOutgoing();
        if(!streamText.isEmpty())for(ConversationHistory.Message row:rows)
@@ -875,6 +1021,7 @@ public class MainActivity extends Activity {
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
      sessionCatalog=new JSONArray();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
+     contextTokens=-1;contextWindow=0;updateSuiteButton();
      draft.setText(prefs.getString(draftKey(),""));pending.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
@@ -1285,6 +1432,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    prefs.edit().putString(draftKey(),draft.getText().toString()).apply();
    generation++;thread=item.optString("id");conversationTitle=item.optString("title",item.optString("name","会话"));
+   contextTokens=-1;contextWindow=0;updateSuiteButton();
    models.select(thread,ready);
    prefs.edit().putString("thread:"+selectedDeviceId,thread).putString("title:"+selectedDeviceId,conversationTitle).apply();
    historyRequestId="";historyDirty=false;historyLoaded=false;historySignature="";
@@ -1755,6 +1903,9 @@ protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)mo
    newSessionRequestId = "";
    newSessionPendingText = "";
    newSessionPendingCwd = "";
+   contextTokens = -1;
+   contextWindow = 0;
+   updateSuiteButton();
    updateConversationHeader();
  }
 

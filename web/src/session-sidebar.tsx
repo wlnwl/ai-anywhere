@@ -12,6 +12,7 @@ import { SidebarIcon } from './ui-components';
 import { EnvironmentSwitcher } from './environment-switcher';
 import type { EnvironmentLabels } from './execution-environments';
 import type { DirectChannel } from '../../src/shared/direct-chat';
+import { ThemePaletteControls } from './workbench-suite';
 
 type SessionSidebarProps = {
   open: boolean;
@@ -169,6 +170,9 @@ export const SessionSidebar = memo(function SessionSidebar({
         })}
         {!visibleSessions.length && <p className="empty-list">{t('没有匹配的会话', 'No matching sessions')}</p>}
       </nav>}
+      <div className="sidebar-suite">
+        <ThemePaletteControls compactLabel />
+      </div>
     </aside>
   );
 });

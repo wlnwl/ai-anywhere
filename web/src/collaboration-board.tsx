@@ -12,6 +12,7 @@ import { environmentDisplayName, type EnvironmentLabels } from './execution-envi
 import { CollaborationTasks, statusLabels } from './collaboration-tasks';
 import { t } from './i18n';
 import { BrandMark } from './brand-mark';
+import { WorkspaceSuiteControl } from './workbench-suite';
 
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
@@ -131,9 +132,17 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
       <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={29} />
         <span>AI Anywhere</span><span className="workspace-head-divider" aria-hidden="true">/</span>
         <h1 id="collab-title">{view === 'board' ? t('协作工作台', 'Team workspace') : t('连接其他 Agent', 'Connect another agent')}</h1></div>
-      <a className="workspace-back" href="/" onClick={event => {
-        if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onClose(); }
-      }}>{t('返回直聊', 'Direct chat')} <span aria-hidden="true">↗</span></a>
+      <div className="workspace-head-actions">
+        <WorkspaceSuiteControl
+          project={project}
+          agents={catalog
+            .filter(agent => project?.members.some(member => member.deviceId === agent.id && member.enabled))
+            .map(agent => ({ id: agent.id, name: agent.name, runtime: agent.runtime, online: onlineIds.includes(agent.id) }))}
+        />
+        <a className="workspace-back" href="/" onClick={event => {
+          if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onClose(); }
+        }}>{t('返回直聊', 'Direct chat')} <span aria-hidden="true">↗</span></a>
+      </div>
     </div></header>
     <div className="collab-body">
       {!relayOnline && <p role="status">{t('正在重新连接中继…', 'Reconnecting to the relay…')}</p>}

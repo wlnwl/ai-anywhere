@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  getAppearance,
+  getDensity,
+  getPalette,
+  initializeAppearance,
+  setAppearance,
+  setDensity,
+  setPalette,
+  THEME_PALETTES,
+} from '../web/src/appearance.js';
+import { PromptChips } from '../web/src/prompt-chips.js';
+import { ContextTelemetryControl, WorkspaceSuiteControl } from '../web/src/workbench-suite.js';
+
+function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0d"></head><body><div id="root"></div></body></html>') {
+  const { window, document } = parseHTML(html);
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, String(value)); },
+    removeItem: (key: string) => { store.delete(key); },
+    clear: () => { store.clear(); },
+  };
+  const globals = {
+    window,
+    document,
+    localStorage: storage,
+    navigator: { language: 'zh-CN' },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  return {
+    window,
+    document,
+    storage,
+    cleanup() {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
+
+test('appearance manages 4 optical themes and compact density with storage persistence', () => {
+  const env = installDom();
+  try {
+    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['obsidian', 'warm', 'crystal', 'alabaster']);
+
+    setPalette('warm');
+    assert.equal(getPalette(), 'warm');
+    assert.equal(getAppearance(), 'night');
+    assert.equal(env.document.documentElement.dataset.theme, 'night');
+    assert.equal(env.document.documentElement.dataset.palette, 'warm');
+
+    setPalette('alabaster');
+    assert.equal(getPalette(), 'alabaster');
+    assert.equal(getAppearance(), 'day');
+    assert.equal(env.document.documentElement.dataset.theme, 'day');
+    assert.equal(env.document.documentElement.dataset.palette, 'alabaster');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#ebe6dc');
+
+    setAppearance('night');
+    assert.equal(getPalette(), 'obsidian');
+    setDensity('compact');
+    assert.equal(getDensity(), 'compact');
+    assert.equal(env.document.documentElement.dataset.density, 'compact');
+
+    env.storage.setItem('codex-anywhere.palette', 'crystal');
+    env.storage.setItem('codex-anywhere.density', 'comfortable');
+    initializeAppearance();
+    assert.equal(getPalette(), 'crystal');
+    assert.equal(getAppearance(), 'day');
+    assert.equal(getDensity(), 'comfortable');
+    setPalette('obsidian');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ContextTelemetryControl renders context vial, turn stage, quota limits, and switches palette', async () => {
+  const env = installDom();
+  const root = createRoot(env.document.getElementById('root')!);
+  let quotaCalls = 0;
+  try {
+    await act(async () => {
+      root.render(createElement(ContextTelemetryControl, {
+        online: true,
+        executionState: 'running',
+        contextUsage: { tokens: 194_000, contextWindow: 512_000 },
+        progress: {
+          plan: { current: 2, total: 5 },
+          files: { changed: 3, additions: 42, deletions: 7 },
+        },
+        modelLabel: 'gpt-5.4',
+        effortLabel: 'medium',
+        permissionLabel: 'Ask',
+        canLoadQuota: true,
+        loadQuota: async () => {
+          quotaCalls += 1;
+          return {
+            rateLimits: {
+              limitId: 'codex',
+              limitName: null,
+              primary: { usedPercent: 28, windowDurationMins: 300, resetsAt: null },
+              secondary: { usedPercent: 14, windowDurationMins: 10080, resetsAt: null },
+            },
+            rateLimitsByLimitId: null,
+          };
+        },
+      }));
+    });
+
+    const trigger = env.document.querySelector<HTMLButtonElement>('.suite-vial-trigger')!;
+    assert.ok(trigger);
+    assert.match(trigger.textContent ?? '', /38%/);
+
+    await act(async () => {
+      trigger.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    await act(async () => Promise.resolve());
+
+    assert.equal(quotaCalls, 1);
+    const dialog = env.document.querySelector('[role="dialog"]')!;
+    assert.ok(dialog);
+    assert.match(dialog.textContent ?? '', /38% \(194K \/ 512K\)/);
+    assert.match(dialog.textContent ?? '', /2\/5/);
+    assert.match(dialog.textContent ?? '', /\+42/);
+    assert.match(dialog.textContent ?? '', /-7/);
+
+    const warmChip = [...dialog.querySelectorAll('button')].find(btn => (btn.textContent ?? '').includes('暖炭柔暗'))!;
+    assert.ok(warmChip);
+    await act(async () => {
+      warmChip.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.equal(env.document.documentElement.dataset.palette, 'warm');
+
+    const compactToggle = dialog.querySelector<HTMLButtonElement>('.suite-density-toggle')!;
+    await act(async () => {
+      compactToggle.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.equal(env.document.documentElement.dataset.density, 'compact');
+  } finally {
+    await act(async () => root.unmount());
+    setPalette('obsidian');
+    setDensity('comfortable');
+    env.cleanup();
+  }
+});
+
+test('WorkspaceSuiteControl reports direct responders, online workers, tasks, and PromptChips emits selections', async () => {
+  const env = installDom();
+  const root = createRoot(env.document.getElementById('root')!);
+  const switched: string[] = [];
+  const picked: string[] = [];
+  try {
+    await act(async () => {
+      root.render(createElement('div', null,
+        createElement(WorkspaceSuiteControl, {
+          project: {
+            id: 'proj-1',
+            name: 'AI Anywhere',
+            sharedDocument: '',
+            createdAt: '2026-12-06T00:00:00Z',
+            updatedAt: '2026-12-06T00:00:00Z',
+            members: [],
+            messages: [],
+            tasks: [
+              { id: 't1', title: 'One', assigneeDeviceId: 'api:muse', prompt: 'p1', status: 'running', createdAt: '', updatedAt: '' },
+              { id: 't2', title: 'Two', assigneeDeviceId: 'dev-1', prompt: 'p2', status: 'completed', createdAt: '', updatedAt: '' },
+            ],
+          },
+          agents: [
+            { id: 'api:muse', name: 'Muse', runtime: 'botark-muse', online: true },
+            { id: 'dev-1', name: 'Office', online: true },
+            { id: 'api:extra', name: 'Extra API', runtime: 'anthropic', online: true },
+          ],
+          onSwitchTab: tab => switched.push(tab),
+        }),
+        createElement(PromptChips, {
+          chips: [
+            { id: 'sum', label: '总结进展', prompt: '请总结进展。' },
+            { id: 'fix', label: '排查问题', prompt: '请排查问题。' },
+          ],
+          onPick: prompt => picked.push(prompt),
+        }),
+      ));
+    });
+
+    const suiteBtn = env.document.querySelector<HTMLButtonElement>('.suite-workspace-trigger')!;
+    await act(async () => {
+      suiteBtn.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    const dialog = env.document.querySelector('[role="dialog"]')!;
+    assert.match(dialog.textContent ?? '', /AI Anywhere/);
+    assert.match(dialog.textContent ?? '', /1 位直答助手/);
+
+    const tasksTabBtn = [...dialog.querySelectorAll('button')].find(btn => btn.textContent === 'Tasks' || btn.textContent === '任务进度')!;
+    await act(async () => {
+      tasksTabBtn.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.deepEqual(switched, ['tasks']);
+
+    const chipBtn = env.document.querySelector<HTMLButtonElement>('.prompt-chips button')!;
+    await act(async () => {
+      chipBtn.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.deepEqual(picked, ['请总结进展。']);
+  } finally {
+    await act(async () => root.unmount());
+    env.cleanup();
+  }
+});

@@ -127,4 +127,59 @@ $day-colors: ();
       --appearance-muted: #3a3a3c;
     }
   }
+
+  :root[data-palette='warm'] {
+    --appearance-text: #f3efe6;
+    --appearance-muted: #a69e90;
+    --appearance-border: rgba(243, 239, 230, .11);
+    --appearance-surface: #141311;
+    --appearance-card: #1d1b18;
+    --appearance-field: #100f0d;
+    --appearance-card-shadow: 0 12px 32px rgba(0, 0, 0, .42);
+    --appearance-control: #2a2723;
+    --appearance-control-hover: #38332d;
+    --appearance-accent: #e5a043;
+    --appearance-positive: #4cd964;
+    --appearance-positive-surface: rgba(76, 217, 100, .14);
+    --appearance-error: #ff6961;
+    --appearance-warning: #ffb340;
+    --muted: #a69e90;
+    .sidebar { background: #10100f; }
+    .conversation, .app-shell, .login-shell, .startup-shell { background: #141311; }
+    .workspace-page.collab-board { background: #10100f; }
+  }
+
+  :root[data-palette='crystal'] {
+    --appearance-text: #16202c;
+    --appearance-muted: #5d6b7d;
+    --appearance-border: rgba(22, 42, 74, .12);
+    --appearance-surface: #e8eef6;
+    --appearance-card: #ffffff;
+    --appearance-field: #f7faff;
+    --appearance-card-shadow: 0 10px 28px rgba(24, 52, 92, .08);
+    --appearance-control: #dde6f2;
+    --appearance-control-hover: #d1ddec;
+    --appearance-accent: #007aff;
+    --muted: #5d6b7d;
+    .sidebar { background: #e8eef6; }
+    .conversation, .app-shell, .login-shell, .startup-shell { background: #f4f7fb; }
+    .workspace-page.collab-board { background: #f4f7fb; }
+  }
+
+  :root[data-palette='alabaster'] {
+    --appearance-text: #24211c;
+    --appearance-muted: #6f685d;
+    --appearance-border: rgba(58, 48, 34, .13);
+    --appearance-surface: #ebe6dc;
+    --appearance-card: #fbf9f4;
+    --appearance-field: #fdfcf9;
+    --appearance-card-shadow: 0 10px 28px rgba(58, 48, 34, .07);
+    --appearance-control: #e2dcd0;
+    --appearance-control-hover: #d6cfc2;
+    --appearance-accent: #1d5fd6;
+    --muted: #6f685d;
+    .sidebar { background: #ebe6dc; }
+    .conversation, .app-shell, .login-shell, .startup-shell { background: #f6f4ee; }
+    .workspace-page.collab-board { background: #f6f4ee; }
+  }
 }

@@ -1,0 +1,43 @@
+.prompt-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.prompt-chips::-webkit-scrollbar { display: none; }
+
+.prompt-chips > button {
+  flex: none;
+  min-height: 26px;
+  padding: 3px 10px;
+  border: 1px solid var(--appearance-border, rgba(255, 255, 255, .12));
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--appearance-muted, #98989d);
+  background: var(--appearance-card, rgba(28, 28, 30, .72));
+  white-space: nowrap;
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prompt-chips > button:hover:not(:disabled) {
+    color: var(--appearance-text, #f5f5f7);
+    border-color: var(--appearance-accent, #0a84ff);
+  }
+}
+
+.workspace-page .prompt-chips {
+  margin: 0 0 6px;
+  max-width: none;
+}
+
+@media (max-width: 760px) {
+  html[data-keyboard-open='true'] .prompt-chips { display: none; }
+}

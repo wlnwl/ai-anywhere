@@ -3,6 +3,7 @@ import { defaultRoomResponders, isAutoRoomResponder, resolveRoomMentions, roomMe
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject } from '../../src/shared/collaboration';
 import { MessageMarkdown } from './message-markdown';
 import { botArkReplyError } from './botark-reply-error';
+import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
 import { dateLocale, t } from './i18n';
 
@@ -220,6 +221,26 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           {autoTargets.map(agent => <span key={agent.id} title={t('未 @ 其他成员时自动回复', 'Replies automatically unless you @ someone else')}>{agent.name}</span>)}
         </div>}
         {targets.some(agent => agent.id.startsWith('api:')) && <p className="collab-help">{t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}</p>}
+        <PromptChips
+          disabled={sending}
+          chips={[
+            { id: 'compare', label: t('✦ 对比方案', '✦ Compare options'), prompt: t('请各位从不同视角分析利弊并给出推荐方案：', 'Compare pros and cons from different angles and suggest a recommendation: ') },
+            { id: 'plan', label: t('✦ 分工计划', '✦ Action plan'), prompt: t('请整理当前进展、关键风险与下一步行动计划：', 'Summarize progress, key risks, and next concrete action items: ') },
+            ...(() => {
+              const worker = agents.find(agent => !agent.id.startsWith('api:') && agent.online);
+              return worker ? [{
+                id: 'worker',
+                label: t(`✦ @${worker.name} 检查`, `✦ Ask @${worker.name}`),
+                prompt: `@[${worker.id}] ` + t('请检查仓库实现并验证：', 'Please inspect the codebase and verify: '),
+              }] : [];
+            })(),
+          ] satisfies PromptChip[]}
+          onPick={snippet => {
+            const next = text.trim() ? `${text.trimEnd()}\n${snippet}` : snippet;
+            setText(next);
+            requestAnimationFrame(() => input.current?.focus());
+          }}
+        />
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
           placeholder={autoTargets.length ? t('直接发送即可由 Muse / Dot 回答；输入 @成员名 可改邀其他成员…', 'Send to get replies from Muse / Dot directly, or @name to target others…') : t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={3}
