@@ -190,7 +190,7 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
       {!visible.length && filter && <p className="run-nav-empty collab-meta">{t('没有匹配的作业', 'No matching runs')}</p>}
       {trees.size > 0 && <details className="run-tree-nav" open><summary>{t('工作树', 'Worktrees')} · {trees.size}</summary>
         <ul>{[...trees].map(([key, task]) => <li key={key}>
-          <strong>{task.worktree!.branch}</strong><span>{task.deviceId || task.targetDeviceId ? name((task.deviceId || task.targetDeviceId)!) : task.title}</span>
+          <strong title={task.worktree!.branch}>{task.worktree!.branch}</strong><span>{task.deviceId || task.targetDeviceId ? name((task.deviceId || task.targetDeviceId)!) : task.title}</span>
           <code title={task.worktree!.path}>{task.worktree!.path}</code>
         </li>)}</ul></details>}
     </div>
@@ -833,7 +833,9 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
   const reviewing = current.find(task => task.publicationRole === 'review');
   const receiptProps = { projectId: project.id, tasks, viewerId, name, busy, commit, loadPatch, attachmentAccess };
   const attachments = Array.from(new Map(project.roomMessages?.flatMap(message => message.attachments?.map(file => [file.id, file] as const) ?? [])).values()).reverse();
-  const onlineCount = agents.filter(agent => agent.online).length;
+  const devices = agents.filter(agent => !agent.id.startsWith('api:'));
+  const onlineCount = devices.filter(agent => agent.online).length;
+  const channelCount = agents.length - devices.length;
   return <section className="run-workbench" style={{ '--run-nav-width': navWidth + 'px', '--run-context-width': contextWidth + 'px' } as CSSProperties} aria-label={t('作业中心', 'Run center')}>
     <RunSidebar project={project} runs={runs} currentId={selectedId} creating={creating} busy={busy} name={name}
       onCreate={() => setCreating(true)} select={id => {
@@ -867,10 +869,16 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
               : <p>{t('还没有作业。通过「新建作业」填写目标，再选择自动规划或手动分工。', 'No runs yet. Choose New run, describe the goal, then select automatic or manual planning.')}</p>}
           </section>
           <section className="run-home-panel"><header><h3>{t('项目成员', 'Project agents')}</h3>
-            <span>{t(`${onlineCount} / ${agents.length} 在线`, `${onlineCount} / ${agents.length} online`)}</span></header>
-            {agents.length ? <ul className="run-agent-overview">{agents.map(agent => <li key={agent.id}>
-              <i className={agent.online ? 'online' : ''} aria-hidden="true" /><div><strong>{agent.name}</strong>
-                <small>{agent.runtime && agent.runtime + ' · '}{agent.online ? t('在线', 'Online') : t('离线', 'Offline')}</small></div></li>)}</ul>
+            <span>{t(`${onlineCount} / ${devices.length} 台设备在线 · ${channelCount} 个通道已接入`,
+              `${onlineCount} / ${devices.length} devices online · ${channelCount} channels connected`)}</span></header>
+            {agents.length ? <ul className="run-agent-overview">{agents.map(agent => {
+              const channel = agent.id.startsWith('api:');
+              return <li key={agent.id}>
+                <i className={channel ? 'channel' : agent.online ? 'online' : ''} aria-hidden="true" />
+                <div><strong title={agent.name}>{agent.name}</strong>
+                  <small>{agent.runtime && agent.runtime + ' · '}{channel ? t('已接入', 'Connected') : agent.online ? t('在线', 'Online') : t('离线', 'Offline')}</small>
+                </div></li>;
+            })}</ul>
               : <p>{t('在项目设置中启用执行设备或添加助手后，成员会显示在这里。', 'Enable a worker or add an assistant in project settings to see it here.')}</p>}
             {openSection && <div className="run-home-actions">
               <button type="button" onClick={() => openSection('room')}>{t('进入聊天室', 'Open chat room')}</button>

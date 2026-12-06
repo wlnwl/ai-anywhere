@@ -128,6 +128,99 @@ $day-colors: ();
     }
   }
 
+  :root[data-palette='prism'] {
+    color-scheme: dark;
+    --appearance-text: #e8e3ff;
+    --appearance-muted: #a9a3d9;
+    --appearance-border: #403765;
+    --appearance-surface: #0d0b1e;
+    --appearance-card: #17133a;
+    --appearance-field: #110e27;
+    --appearance-card-shadow: 0 12px 32px rgba(6, 4, 20, .48);
+    --appearance-control: #211b43;
+    --appearance-control-hover: #2e2655;
+    --appearance-accent: #669df6;
+    --prism-accent-soft: rgba(102, 157, 246, .17);
+    --prism-highlight: inset 0 1px rgba(232, 227, 255, .09);
+    --prism-glass: rgba(20, 16, 47, .88);
+    --prism-background: radial-gradient(ellipse at 84% 2%, rgba(78, 63, 143, .26), transparent 58%), var(--appearance-surface);
+    --muted: var(--appearance-muted);
+
+    :is(.app-shell, .login-shell, .startup-shell, .workspace-page.collab-board) {
+      background: var(--prism-background);
+    }
+    .conversation { background: transparent; }
+    .workspace-page.collab-board { --workspace-chrome: #130f2c; }
+
+    :is(.topbar, .sidebar, .workspace-page .collab-head, .room-people) {
+      color: var(--appearance-text);
+      background: var(--appearance-field);
+      border-color: var(--appearance-border);
+    }
+    .sidebar { background: #090716; }
+    .workspace-page .collab-head { position: relative; z-index: 2; }
+
+    @supports (backdrop-filter: blur(1px)) {
+      :is(.topbar, .sidebar, .workspace-page .collab-head) {
+        background: var(--prism-glass);
+        backdrop-filter: blur(18px) saturate(135%);
+      }
+    }
+    .workspace-page .workspace-project-tabs { background: transparent; }
+
+    :is(.sidebar-collab, .assistant-shortcut, .run-agent-overview li) {
+      border-color: var(--appearance-border);
+      border-radius: 8px;
+      background: var(--appearance-card);
+      color: var(--appearance-text);
+    }
+    :is(.assistant-directory h3, .conversation-title strong) { color: var(--appearance-text); }
+    :is(.assistant-directory-label, .assistant-shortcut small, .direct-source) { color: var(--appearance-muted); }
+    :is(.assistant-shortcut, .environment-shortcut, .room-roster button)[aria-pressed='true'] {
+      color: var(--appearance-text);
+      background: var(--prism-accent-soft);
+      border-color: var(--appearance-accent);
+    }
+    :is(.workspace-tabs button, .run-workbench .run-view-tabs button, .run-workbench .run-worker-tabs button)[aria-current] {
+      color: var(--appearance-text);
+      background: var(--prism-accent-soft);
+    }
+    :is(.sidebar-collab, .environment-shortcut, .workspace-tabs button, .run-workbench button, .room-roster button):focus-visible {
+      outline: 2px solid var(--appearance-accent);
+      outline-offset: -2px;
+    }
+
+    .composer-wrap {
+      background: linear-gradient(180deg, transparent, var(--appearance-surface) 38%);
+    }
+    :is(.composer, .room-composer) {
+      border-color: var(--appearance-border);
+      background: var(--prism-glass);
+      box-shadow: var(--prism-highlight);
+    }
+    :is(.composer, .room-composer):focus-within {
+      border-color: var(--appearance-accent);
+      box-shadow: 0 0 0 2px var(--prism-accent-soft);
+    }
+    .composer textarea { color: var(--appearance-text); }
+    .send-button { background: var(--appearance-accent); }
+    :is(.send-button, .collab-board .collab-primary, .collab-connect-nav button[aria-pressed='true'],
+        .account-dialog-action, .async-question-actions button, .suite-density-toggle.active, .suite-action-link) {
+      color: var(--appearance-surface);
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      :is(.topbar, .sidebar, .workspace-page .collab-head, .composer, .room-composer) {
+        background: var(--appearance-card);
+        backdrop-filter: none;
+      }
+    }
+    @media (prefers-contrast: more) {
+      --appearance-border: #8276ae;
+      --appearance-muted: #d6cef7;
+    }
+  }
+
   :root[data-palette='warm'] {
     --appearance-text: #f3efe6;
     --appearance-muted: #a69e90;

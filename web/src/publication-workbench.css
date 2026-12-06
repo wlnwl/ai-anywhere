@@ -30,8 +30,10 @@
 .run-agent-overview li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 9px; background: var(--run-chrome); border: 1px solid var(--run-border); border-radius: 5px; }
 .run-agent-overview i { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--workspace-muted); }
 .run-agent-overview i.online { background: var(--appearance-positive, #68b68b); }
+.run-agent-overview i.channel { background: var(--run-accent); }
 .run-agent-overview li > div { min-width: 0; display: grid; }
 .run-agent-overview strong, .run-recent-list strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.run-agent-overview strong, .run-agent-overview small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-project-context p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .run-home-actions { justify-content: start; flex-wrap: wrap; gap: 6px; }
 .collab-board .run-recent-list button { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; text-align: start; background: var(--run-chrome); }
@@ -40,7 +42,8 @@
 .collab-board .run-home-link { display: block; width: calc(100% - 16px); margin: 8px; text-align: start; }
 .collab-board .run-home-link[aria-current] { color: var(--run-accent); background: var(--run-selected); }
 .run-tree-nav { border-block-start: 1px solid var(--run-border); padding: 12px 10px; font-size: 12px; }
-.run-tree-nav li { display: grid; gap: 2px; margin-block: 8px; overflow-wrap: anywhere; }
+.run-tree-nav li { display: grid; gap: 2px; margin-block: 8px; }
+.run-tree-nav li > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-tree-nav code, .run-tree-nav li span { color: var(--workspace-muted); font-size: 11px; }
 @media (min-width: 881px) {
   .workspace-page .collab-body > .run-workbench { flex: 1 1 0; }

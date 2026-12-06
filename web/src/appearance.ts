@@ -1,8 +1,9 @@
 export type Appearance = 'day' | 'night';
-export type ThemePalette = 'obsidian' | 'warm' | 'crystal' | 'alabaster';
+export type ThemePalette = 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster';
 export type LayoutDensity = 'comfortable' | 'compact';
 
 export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance; swatch: string; color: string; labelZh: string; labelEn: string }[] = [
+  { id: 'prism', appearance: 'night', swatch: 'linear-gradient(140deg, #17133a 30%, #669df6)', color: '#0d0b1e', labelZh: '霓虹棱镜', labelEn: 'Neon Prism' },
   { id: 'obsidian', appearance: 'night', swatch: '#0b0b0d', color: '#0b0b0d', labelZh: '黑曜深邃', labelEn: 'Obsidian' },
   { id: 'warm', appearance: 'night', swatch: '#181613', color: '#10100f', labelZh: '暖炭柔暗', labelEn: 'Warm Coal' },
   { id: 'crystal', appearance: 'day', swatch: '#e8eef6', color: '#e8eef6', labelZh: '晴空冰晶', labelEn: 'Crystal' },
@@ -13,12 +14,15 @@ const storageKey = 'codex-anywhere.appearance';
 const paletteKey = 'codex-anywhere.palette';
 const densityKey = 'codex-anywhere.density';
 const listeners = new Set<() => void>();
+const defaultPalettes: Readonly<Record<Appearance, ThemePalette>> = { day: 'crystal', night: 'prism' };
+const modes = ['day', 'night'] as const;
+let preferredPalettes = { ...defaultPalettes };
 let current: Appearance = 'night';
-let currentPalette: ThemePalette = 'obsidian';
+let currentPalette = defaultPalettes.night;
 let currentDensity: LayoutDensity = 'comfortable';
 
-function paletteMeta(id: ThemePalette) {
-  return THEME_PALETTES.find(item => item.id === id) ?? THEME_PALETTES[0];
+function paletteMeta(id: string | null) {
+  return THEME_PALETTES.find(item => item.id === id);
 }
 
 function applyAppearance(appearance: Appearance, palette = currentPalette, density = currentDensity) {
@@ -27,23 +31,30 @@ function applyAppearance(appearance: Appearance, palette = currentPalette, densi
   document.documentElement.dataset.palette = palette;
   document.documentElement.dataset.density = density;
   document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', paletteMeta(palette).color);
+    ?.setAttribute('content', paletteMeta(palette)!.color);
 }
 
 export function initializeAppearance() {
+  preferredPalettes = { ...defaultPalettes };
+  current = 'night';
+  currentDensity = 'comfortable';
   try {
-    const savedPalette = localStorage.getItem(paletteKey);
+    for (const mode of modes) {
+      const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
+      if (preferred?.appearance === mode) preferredPalettes[mode] = preferred.id;
+    }
+    const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
     const savedTheme = localStorage.getItem(storageKey);
-    if (savedPalette === 'obsidian' || savedPalette === 'warm' || savedPalette === 'crystal' || savedPalette === 'alabaster') {
-      currentPalette = savedPalette;
-      current = paletteMeta(savedPalette).appearance;
+    if (savedPalette) {
+      current = savedPalette.appearance;
+      preferredPalettes[current] = savedPalette.id;
     } else if (savedTheme === 'day' || savedTheme === 'night') {
       current = savedTheme;
-      currentPalette = savedTheme === 'day' ? 'crystal' : 'obsidian';
     }
     const savedDensity = localStorage.getItem(densityKey);
     if (savedDensity === 'compact' || savedDensity === 'comfortable') currentDensity = savedDensity;
   } catch { /* Use the default theme when storage is blocked. */ }
+  currentPalette = preferredPalettes[current];
   applyAppearance(current, currentPalette, currentDensity);
 }
 
@@ -56,32 +67,26 @@ export function subscribeAppearance(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-export function setAppearance(appearance: Appearance) {
-  const nextPalette: ThemePalette = appearance === 'day'
-    ? (currentPalette === 'alabaster' ? 'alabaster' : 'crystal')
-    : (currentPalette === 'warm' ? 'warm' : 'obsidian');
-  if (appearance === current && nextPalette === currentPalette) return;
+function selectPalette(appearance: Appearance, palette: ThemePalette) {
+  if (palette === currentPalette && appearance === current) return;
+  currentPalette = palette;
   current = appearance;
-  currentPalette = nextPalette;
+  preferredPalettes[appearance] = palette;
   applyAppearance(current, currentPalette, currentDensity);
   try {
-    localStorage.setItem(storageKey, current);
     localStorage.setItem(paletteKey, currentPalette);
-  } catch { /* The selected theme still applies for this page. */ }
+    localStorage.setItem(storageKey, current);
+    for (const mode of modes) localStorage.setItem(`${paletteKey}.${mode}`, preferredPalettes[mode]);
+  } catch { /* Persist skipped when storage is blocked. */ }
   for (const listener of listeners) listener();
 }
 
+export function setAppearance(appearance: Appearance) {
+  selectPalette(appearance, preferredPalettes[appearance]);
+}
+
 export function setPalette(palette: ThemePalette) {
-  const nextAppearance = paletteMeta(palette).appearance;
-  if (palette === currentPalette && nextAppearance === current) return;
-  currentPalette = palette;
-  current = nextAppearance;
-  applyAppearance(current, currentPalette, currentDensity);
-  try {
-    localStorage.setItem(paletteKey, currentPalette);
-    localStorage.setItem(storageKey, current);
-  } catch { /* Persist skipped when storage is blocked. */ }
-  for (const listener of listeners) listener();
+  selectPalette(paletteMeta(palette)!.appearance, palette);
 }
 
 export function setDensity(density: LayoutDensity) {

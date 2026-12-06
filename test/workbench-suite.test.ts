@@ -49,10 +49,14 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
   };
 }
 
-test('appearance manages 4 optical themes and compact density with storage persistence', () => {
+test('appearance defaults to Neon Prism and remembers separate light and dark palettes', () => {
   const env = installDom();
   try {
-    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['obsidian', 'warm', 'crystal', 'alabaster']);
+    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
+    env.storage.setItem('codex-anywhere.appearance', 'night');
+    initializeAppearance();
+    assert.equal(getPalette(), 'prism');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0d0b1e');
 
     setPalette('warm');
     assert.equal(getPalette(), 'warm');
@@ -68,7 +72,9 @@ test('appearance manages 4 optical themes and compact density with storage persi
     assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#ebe6dc');
 
     setAppearance('night');
-    assert.equal(getPalette(), 'obsidian');
+    assert.equal(getPalette(), 'warm');
+    setAppearance('day');
+    assert.equal(getPalette(), 'alabaster');
     setDensity('compact');
     assert.equal(getDensity(), 'compact');
     assert.equal(env.document.documentElement.dataset.density, 'compact');
@@ -79,7 +85,13 @@ test('appearance manages 4 optical themes and compact density with storage persi
     assert.equal(getPalette(), 'crystal');
     assert.equal(getAppearance(), 'day');
     assert.equal(getDensity(), 'comfortable');
+    setAppearance('night');
+    assert.equal(getPalette(), 'warm');
+    setAppearance('day');
+    assert.equal(getPalette(), 'crystal');
     setPalette('obsidian');
+    initializeAppearance();
+    assert.equal(getPalette(), 'obsidian');
   } finally {
     env.cleanup();
   }
@@ -135,12 +147,19 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
     assert.match(dialog.textContent ?? '', /\+42/);
     assert.match(dialog.textContent ?? '', /-7/);
 
-    const warmChip = [...dialog.querySelectorAll('button')].find(btn => (btn.textContent ?? '').includes('暖炭柔暗'))!;
+    const chips = [...dialog.querySelectorAll('button')];
+    const warmChip = chips.find(btn => (btn.textContent ?? '').includes('暖炭柔暗'))!;
+    const prismChip = chips.find(btn => (btn.textContent ?? '').includes('霓虹棱镜'))!;
     assert.ok(warmChip);
     await act(async () => {
       warmChip.dispatchEvent(new env.window.Event('click', { bubbles: true }));
     });
     assert.equal(env.document.documentElement.dataset.palette, 'warm');
+    await act(async () => {
+      prismChip.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.equal(env.document.documentElement.dataset.palette, 'prism');
+    assert.equal(prismChip.getAttribute('aria-pressed'), 'true');
 
     const compactToggle = dialog.querySelector<HTMLButtonElement>('.suite-density-toggle')!;
     await act(async () => {
