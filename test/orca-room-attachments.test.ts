@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { RoomAttachments } from '../src/server/room-attachments.js';
+import {
+  ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_FILES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, type RoomAttachment,
+} from '../src/shared/room-attachments.js';
+
+async function serve(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'anywhere-room-attachments-'));
+  let store = new RoomAttachments(directory);
+  const server = createServer(async (req, res) => {
+    if (!await store.handle(req, res)) res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    get store() { return store; },
+    restart() { store = new RoomAttachments(directory); },
+  };
+}
+
+function authorization(token: string) {
+  return { authorization: `Bearer ${token}` };
+}
+
+function uploadHeaders(token: string, name: string) {
+  return {
+    ...authorization(token),
+    'content-type': 'application/octet-stream',
+    'x-attachment-name': encodeURIComponent(name),
+  };
+}
+
+test('same-name room attachments keep distinct bytes and metadata through a restart', async t => {
+  const host = await serve(t);
+  const projectId = 'first-room';
+  const name = '会议 草稿.bin';
+  const grant = host.store.grant(projectId, () => true);
+  assert.equal(grant.url, '/api/room-attachments/first-room');
+  const files = [Uint8Array.of(0, 128, 255), Uint8Array.of(13, 10)];
+  const records: RoomAttachment[] = [];
+  for (const body of files) {
+    const response: Response = await fetch(host.origin + grant.url, {
+      method: 'POST', headers: uploadHeaders(grant.token, name), body,
+    });
+    assert.equal(response.status, 201);
+    const { attachment }: { attachment: RoomAttachment } = await response.json();
+    assert.ok(attachment.id);
+    assert.ok(attachment.createdAt);
+    assert.deepEqual(attachment, {
+      id: attachment.id, projectId, name, size: body.length, createdAt: attachment.createdAt,
+      sha256: createHash('sha256').update(body).digest('hex'),
+    });
+    records.push(attachment);
+  }
+  assert.notEqual(records[0].id, records[1].id);
+  host.restart();
+  const reopened = host.store.grant(projectId, () => true);
+  const headers = authorization(reopened.token);
+  const list = await fetch(host.origin + reopened.url, { headers });
+  assert.equal(list.status, 200);
+  const { attachments } = await list.json();
+  assert.deepEqual(new Set(attachments), new Set(records));
+  assert.deepEqual(new Set(await host.store.list(projectId)), new Set(records));
+  for (const [index, record] of records.entries()) {
+    assert.deepEqual(await host.store.resolve(projectId, [record.id]), [record]);
+    const download = await fetch(`${host.origin}${reopened.url}/${record.id}`, { headers });
+    assert.equal(download.status, 200);
+    assert.match(download.headers.get('content-disposition') ?? '', /^attachment(?:;|$)/i);
+    assert.deepEqual(new Uint8Array(await download.arrayBuffer()), files[index]);
+  }
+});
+
+test('room attachment grants authorize each operation within their own project', async t => {
+  const host = await serve(t);
+  let active = true;
+  const first = host.store.grant('first-room', () => active);
+  const second = host.store.grant('second-room', () => true);
+  const firstUrl = host.origin + first.url;
+  const secondUrl = host.origin + second.url;
+  const post = { method: 'POST', headers: uploadHeaders(first.token, 'a.txt'), body: 'abc' };
+  const created = await fetch(firstUrl, post);
+  assert.equal(created.status, 201);
+  const { attachment } = await created.json();
+  const firstFile = `${firstUrl}/${attachment.id}`;
+  const secondFile = `${secondUrl}/${attachment.id}`;
+  assert.equal((await fetch(firstUrl)).status, 401);
+  assert.equal((await fetch(firstFile)).status, 401);
+  assert.equal((await fetch(`${firstUrl}?token=${encodeURIComponent(first.token)}`)).status, 404);
+  assert.equal((await fetch(secondUrl, { headers: authorization(first.token) })).status, 401);
+  assert.equal((await fetch(secondUrl, post)).status, 401);
+  assert.equal((await fetch(firstFile, { headers: authorization(second.token) })).status, 401);
+  assert.equal((await fetch(secondFile, { headers: authorization(second.token) })).status, 404);
+  active = false;
+  assert.equal((await fetch(firstUrl, { headers: authorization(first.token) })).status, 401);
+  assert.equal((await fetch(firstFile, { headers: authorization(first.token) })).status, 401);
+  assert.equal((await fetch(firstUrl, post)).status, 401);
+  assert.deepEqual(await host.store.list('first-room'), [attachment]);
+  assert.deepEqual(await host.store.list('second-room'), []);
+  assert.throws(() => host.store.resolve('second-room', [attachment.id]));
+  t.mock.method(Date, 'now', () => second.expiresAt);
+  assert.equal((await fetch(secondUrl, { headers: authorization(second.token) })).status, 401);
+});
+
+test('an upload revoked while its body is arriving cannot publish a file', { timeout: 10_000 }, async t => {
+  const host = await serve(t);
+  let active = true;
+  let onAuthorization: (() => void) | undefined;
+  const grant = host.store.grant('room', () => { onAuthorization?.(); return active; });
+  const checked = new Promise<void>(resolve => { onAuthorization = resolve; });
+  const upload = request(host.origin + grant.url, { method: 'POST', headers: uploadHeaders(grant.token, 'a.bin') });
+  const result = once(upload, 'response');
+  upload.write('first bytes');
+  await checked;
+  active = false;
+  upload.end('last bytes');
+  const [response] = await result;
+  response.resume();
+  assert.equal(response.statusCode, 401);
+  host.restart();
+  assert.deepEqual(await host.store.list('room'), []);
+});
+
+test('a chunked upload exceeding the byte limit receives 413 without publishing a partial file', async t => {
+  const host = await serve(t);
+  const grant = host.store.grant('room', () => true);
+  const upload = request(host.origin + grant.url, { method: 'POST', headers: uploadHeaders(grant.token, 'big.bin') });
+  const result = once(upload, 'response');
+  upload.write(Buffer.alloc(ROOM_ATTACHMENT_MAX_BYTES));
+  upload.end(Buffer.from([1]));
+  const [response] = await result;
+  response.resume();
+  assert.equal(response.statusCode, 413);
+  host.restart();
+  assert.deepEqual(await host.store.list('room'), []);
+});
+
+test('room file and message selection limits admit exactly their configured maximum', async t => {
+  const host = await serve(t);
+  const grant = host.store.grant('room', () => true);
+  const url = host.origin + grant.url;
+  const post = { method: 'POST', headers: uploadHeaders(grant.token, 'sample.txt'), body: 'x' };
+  const ids: string[] = [];
+  for (let i = 0; i < ROOM_ATTACHMENT_MAX_FILES; i++) {
+    const response = await fetch(url, post);
+    assert.equal(response.status, 201);
+    const { attachment } = await response.json();
+    ids.push(attachment.id);
+  }
+  assert.equal((await fetch(url, post)).status, 409);
+  const selected = ids.slice(0, ROOM_ATTACHMENT_MAX_PER_MESSAGE);
+  assert.deepEqual(host.store.resolve('room', selected).map(file => file.id), selected);
+  assert.throws(() => host.store.resolve('room', ids.slice(0, ROOM_ATTACHMENT_MAX_PER_MESSAGE + 1)));
+  assert.throws(() => host.store.resolve('room', [ids[0], ids[0]]));
+  host.restart();
+  assert.deepEqual(new Set(host.store.list('room').map(file => file.id)), new Set(ids));
+});
