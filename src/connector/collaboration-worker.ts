@@ -14,7 +14,7 @@ import { applyPrerequisitePatches, prepareTaskWorktree, registeredGitBase, workt
 import { runClaudeCode } from './claude-code.js';
 import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
 import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
-import { deliverPublication, refreshPublicationDelivery } from './publication-delivery.js';
+import { deliverPublication, recoverPublicationDelivery, refreshPublicationDelivery } from './publication-delivery.js';
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
@@ -206,6 +206,7 @@ export class CollaborationWorker {
           let worktreePatch: string | undefined;
           let reviewDecision: string | undefined;
           let deliveryReceipt: PublicationDeliveryReceipt | undefined;
+          let recoveredDelivery = false;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const publicationTests = assignment.task.publicationId ? [] as {command: string; exitCode: number}[] : undefined;
@@ -223,8 +224,12 @@ export class CollaborationWorker {
                 (await registeredGitBase(cwd, taskSignal))?.initial !== assignment.task.gitBaseline) {
               throw new Error('collab_publication_baseline_mismatch');
             }
-            if (refreshDelivery) {
-              deliveryReceipt = await refreshPublicationDelivery(cwd, assignment.task, taskSignal);
+            if (!refreshDelivery && assignment.task.publicationRole === 'delivery') {
+              deliveryReceipt = await recoverPublicationDelivery(cwd, assignment, taskSignal);
+              recoveredDelivery = deliveryReceipt !== undefined;
+            }
+            if (refreshDelivery || deliveryReceipt) {
+              deliveryReceipt ??= await refreshPublicationDelivery(cwd, assignment.task, taskSignal);
               result = 'Git commit: ' + deliveryReceipt.commit;
             } else if (assignment.task.reviewOfTaskId || assignment.review) {
               if (this.options.runtimeName !== 'antigravity' || !assignment.review || assignment.review.taskId !== assignment.task.reviewOfTaskId) {
@@ -337,6 +342,7 @@ export class CollaborationWorker {
             status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
             ...(publicationTests && { publicationTests }),
             ...(deliveryReceipt && { deliveryReceipt }),
+            ...(recoveredDelivery && { recoveredDelivery: true }),
             ...(worktreePatchHash ? { worktreePatchHash } : {}),
             ...(worktreePatch ? { worktreePatch } : {}), ...(reviewDecision ? { reviewDecision } : {}),
           });
