@@ -21,6 +21,7 @@ type Commit = (action: string, payload: Record<string, unknown>) => Promise<Coll
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
 type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
+type ProjectSection = 'runs' | 'room' | 'tasks' | 'settings';
 type BoardProps = Devices & { view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
 
 function errorLabel(err: unknown) {
@@ -68,6 +69,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
 
   function selectProject(id: string) {
     setSelectedId(id);
+    if (!window.location?.href) return;
     const url = new URL(window.location.href);
     if (url.searchParams.get('project') !== id) {
       url.searchParams.delete('run');
@@ -133,11 +135,22 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
     if (created) { selectProject(created.id); setCreating(false); }
   }
 
-  return <main className="collab-board workspace-page" aria-labelledby="collab-title">
+  return <main className="collab-board workspace-page" data-workspace-view={view} aria-labelledby="collab-title">
     <header className="collab-head"><div className="workspace-head-inner">
-      <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={29} />
-        <span>AI Anywhere</span><span className="workspace-head-divider" aria-hidden="true">/</span>
+      <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={24} />
+        <span className="workspace-brand-name">AI Anywhere</span>
         <h1 id="collab-title">{view === 'board' ? t('协作工作台', 'Team workspace') : t('连接其他 Agent', 'Connect another agent')}</h1></div>
+      {projects && projects.length > 0 && <div className="workspace-project-switch">
+        <select aria-label={t('共享项目', 'Shared project')} value={project?.id || ''} disabled={busy} onChange={event => {
+          selectProject(event.target.value); setCreating(false); setWriteError('');
+        }}>
+          {missingProject && <option value="" disabled>{t('选择项目', 'Choose a project')}</option>}
+          {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+        <button type="button" className="workspace-project-add" aria-label={creating ? t('取消', 'Cancel') : t('新建项目', 'New project')}
+          title={creating ? t('取消', 'Cancel') : t('新建项目', 'New project')} disabled={busy}
+          onClick={() => { setCreating(value => !value); setWriteError(''); }}><span aria-hidden="true">{creating ? '×' : '+'}</span></button>
+      </div>}
       <div className="workspace-head-actions">
         <WorkspaceSuiteControl
           project={project}
@@ -147,7 +160,9 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
         />
         <a className="workspace-back" href="/" onClick={event => {
           if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onClose(); }
-        }}>{t('返回直聊', 'Direct chat')} <span aria-hidden="true">↗</span></a>
+        }} aria-label={t('返回直聊', 'Direct chat')} title={t('返回直聊', 'Direct chat')}>
+          <span aria-hidden="true">←</span><span className="workspace-back-label">{t('返回直聊', 'Direct chat')}</span>
+        </a>
       </div>
     </div></header>
     <div className="collab-body">
@@ -162,15 +177,6 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
           {canManageChannels && <button type="button" aria-pressed={view === 'botark'} onClick={() => setView('botark')}>{botArkMode === 'cloud' ? 'Muse / Dot / Cue' : 'Muse / Dot'}</button>}
           <button type="button" onClick={() => setView('board')}>{t('返回协作工作台', 'Back to team workspace')}</button>
         </nav>}
-        {projects.length > 0 && <div className="collab-project-nav">
-          <label>{t('共享项目', 'Shared project')}
-            <select aria-label={t('共享项目', 'Shared project')} value={project?.id || ''} disabled={busy} onChange={event => { selectProject(event.target.value); setCreating(false); setWriteError(''); }}>
-              {missingProject && <option value="" disabled>{t('选择项目', 'Choose a project')}</option>}
-              {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>
-          <button type="button" disabled={busy} onClick={() => { setCreating(value => !value); setWriteError(''); }}>{creating ? t('取消', 'Cancel') : t('新建项目', 'New project')}</button>
-        </div>}
         {view === 'api' && canManageChannels && <AgentChannelsPanel key={view + (creating ? 'new-project' : project?.id ?? '')}
           channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} project={creating ? undefined : project} initialOpen={view === 'api'}
           request={request} online={relayOnline} refresh={() => setRefresh(value => value + 1)} />}
@@ -211,7 +217,10 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
   const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
   const [attachmentForRun, setAttachmentForRun] = useState<RoomAttachment>();
-  const [tab, setTab] = useState<'room' | 'runs' | 'tasks' | 'settings'>(() => runId ? 'runs' : 'room');
+  const [tab, setTab] = useState<ProjectSection>(() => {
+    const section = new URLSearchParams(window.location?.search).get('section');
+    return !runId && (section === 'room' || section === 'tasks' || section === 'settings') ? section : 'runs';
+  });
   const [taskDraft, setTaskDraft] = useState<{ text: string; target?: string }>();
   const titleField = useRef<HTMLInputElement>(null);
   const [fileIds, setFileIds] = useState<string[]>([]);
@@ -287,7 +296,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     setTaskDraft({ text, target });
     setTargetId(target && enabledMembers.some(member => member.deviceId === target) ? target : '');
     setTaskMode('simple');
-    setTab('tasks');
+    selectTab('tasks');
   }
   function openRun(id: string, section?: 'execution') {
     setRunId(id);
@@ -295,32 +304,34 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     setTab('runs');
     if (!window.location?.href) return;
     const url = new URL(window.location.href);
+    url.searchParams.delete('section');
     url.searchParams.set('run', id);
     if (section) url.searchParams.set('run-view', section);
     else url.searchParams.delete('run-view');
     window.history.replaceState(window.history.state, '', url);
   }
-  function selectTab(value: typeof tab) {
+  function selectTab(value: ProjectSection) {
+    if (value === 'runs' && runId) { openRun(runId, runExecution ? 'execution' : undefined); return; }
     setTab(value);
-    if (value === 'runs' && runId) openRun(runId, runExecution ? 'execution' : undefined);
-    else if (value !== 'runs' && window.location?.href) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('run');
-      url.searchParams.delete('run-view');
-      window.history.replaceState(window.history.state, '', url);
-    }
+    if (!window.location?.href) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('run');
+    url.searchParams.delete('run-view');
+    if (value === 'runs') url.searchParams.delete('section');
+    else url.searchParams.set('section', value);
+    window.history.replaceState(window.history.state, '', url);
   }
   useEffect(() => {
     if (tab === 'tasks' && taskDraft) titleField.current?.focus();
   }, [taskDraft, tab]);
 
   return <>
-    <nav className="workspace-tabs" aria-label={t('项目视图', 'Project views')}>
-      {([['room', t('聊天室', 'Chat room')], ['runs', t('运行', 'Runs')], ['tasks', t('任务', 'Tasks')], ['settings', t('项目设置', 'Project settings')]] as const)
-        .map(([value, label]) => <button key={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => selectTab(value)}>
-          {label}{value === 'tasks' && <span>{tasks.length}</span>}{value === 'runs' && <span>{project.publications?.length ?? 0}</span>}</button>)}
+    <nav className="workspace-tabs workspace-project-tabs" aria-label={t('项目视图', 'Project views')}>
+      {([['runs', t('运行', 'Runs')], ['room', t('聊天室', 'Chat room')], ['tasks', t('任务', 'Tasks')], ['settings', t('项目设置', 'Project settings')]] as const)
+        .map(([value, label]) => <button key={value} data-section={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => selectTab(value)}>
+          {label}</button>)}
     </nav>
-    <div hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
+    <div className="workspace-room-pane" hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
       configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
       useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }}
       agents={catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
@@ -329,7 +340,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={runAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
       selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch}
       request={request} attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
-    <section hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
+    <section className="workspace-form-pane" hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
       loadPatch={loadPatch}
       onDecision={(taskId, approvalId, decision) => void commit('collab.decideApproval', { projectId: project.id, taskId, approvalId, decision })}
@@ -384,7 +395,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
       </form>}
     </section>
     </section>
-    <section hidden={tab !== 'settings'} aria-label={t('项目设置', 'Project settings')}>
+    <section className="workspace-form-pane" hidden={tab !== 'settings'} aria-label={t('项目设置', 'Project settings')}>
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
     <section className="collab-section">
       <h3>{t('执行设备', 'Workers')}</h3>

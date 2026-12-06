@@ -19,7 +19,7 @@
 .collab-board[open] { display: flex; flex-direction: column; }
 .collab-board::backdrop { background: rgba(0, 0, 0, .44); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .collab-board h2, .collab-board h3, .collab-board h4 { margin: 0; }
-.collab-head, .collab-project-nav, .collab-members li { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.collab-head, .collab-members li { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .collab-head { flex: none; padding: 14px 20px; border-bottom: 1px solid var(--workspace-border); }
 .collab-head h2 { font-size: 20px; }
 .collab-body { padding: 0 20px 20px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
@@ -41,11 +41,12 @@
   border-radius: 10px;
   transition: filter .15s ease, border-color .15s ease, background .15s ease, transform .1s ease-out;
 }
-.collab-board :is(button,input,textarea,select,summary):focus-visible { outline: 2px solid #0a84ff; outline-offset: 2px; }
+.collab-board :is(button,input,textarea,select,summary,a):focus-visible { outline: 2px solid var(--appearance-accent, #0a84ff); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .collab-board button:hover:not(:disabled) { filter: brightness(1.06); }
 }
 .collab-board .collab-primary { background: var(--appearance-accent, #0a84ff); border-color: transparent; color: white; box-shadow: 0 3px 12px rgba(10, 132, 255, .28); font-weight: 600; }
+.workspace-page .collab-primary { box-shadow: none; }
 .collab-board .collab-close { width: 32px; height: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 50%; font-size: 20px; line-height: 1; color: var(--workspace-muted); }
 .collab-board label { display: grid; min-width: 0; gap: 5px; font-size: 13px; font-weight: 600; }
 .collab-board input:not([type=checkbox]), .collab-board textarea, .collab-board select { width: 100%; min-width: 0; font-weight: 400; }
@@ -53,8 +54,6 @@
 .collab-privacy, .collab-help, .collab-meta { color: var(--workspace-muted); font-size: 12px; line-height: 1.55; }
 .collab-privacy { margin: 14px 0; }
 .collab-help { margin: 7px 0; }
-.collab-project-nav { align-items: end; flex-wrap: wrap; margin: 12px 0 18px; }
-.collab-project-nav > label { flex: 1 1 160px; }
 .collab-connect-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
 .collab-connect-nav button[aria-pressed=true] { background: var(--appearance-accent, #0a84ff); border-color: transparent; color: white; }
 .collab-connect-nav button:last-child { margin-inline-start: auto; }
