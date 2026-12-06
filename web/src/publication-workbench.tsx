@@ -348,7 +348,7 @@ function CandidateComparison({ run, tasks, projectId, viewerId, busy, name, comm
 
   return <section className="run-compare" aria-label={t('候选交付对比', 'Compare candidate deliveries')}>
     <div className="run-section-heading"><h4>{t('候选交付', 'Candidate deliveries')}</h4></div>
-    {!terminal && !run.selectedCandidateId && <p className="collab-meta">{t('部分候选尚未完成。可以继续等待，或将已完成的候选交给复查。', 'Some candidates are still pending. You can wait or select a completed candidate for review.')}</p>}
+    {!terminal && !run.selectedCandidateId && <p className="collab-meta">{t('可以等待其他候选。现在选定会关闭尚未认领的候选，已认领的候选可以完成。', 'You can wait for the other candidates. Selecting now closes unclaimed candidates while running candidates may finish.')}</p>}
     <div className="run-candidates">
       {candidates.map(task => {
         const hash = task.status === 'completed' ? task.worktreePatchHash : undefined;
@@ -424,6 +424,7 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
   const address = { projectId, publicationId: run.id, revision: run.revision };
   const receipt = task?.deliveryReceipt;
   const readOnly = run.plan?.steps.every(step => step.permission === 'read');
+  const awaitingWorkers = tasks.some(item => item.status === 'queued' || item.status === 'running');
   const worktrees = tasks.flatMap(item => [item.worktree, ...(item.workerHistory?.map(attempt => attempt.worktree) ?? [])]
     .flatMap(tree => tree ? [{ ...tree, title: item.title, deviceId: item.targetDeviceId, running: item.status === 'running' && item.worktree?.path === tree.path }] : []));
   const prStates = { draft: t('草稿', 'Draft'), open: t('开放', 'Open'), closed: t('已关闭', 'Closed'), merged: t('已合并', 'Merged') };
@@ -445,17 +446,18 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
         : author && <div className="run-plan-toolbar">
           {receipt.pr && <button type="button" disabled={busy || task?.status === 'queued' || task?.status === 'running'}
             onClick={() => void commit('collab.refreshPublicationDelivery', address)}>{t('刷新 PR 与检查状态', 'Refresh PR and checks')}</button>}
-          <button type="button" disabled={busy || task?.status !== 'completed' || Boolean(receipt.pr && receipt.prStatus?.state !== 'merged')}
+          <button type="button" disabled={busy || awaitingWorkers || task?.status !== 'completed' || Boolean(receipt.pr && receipt.prStatus?.state !== 'merged')}
             onClick={() => void commit('collab.archivePublication', address)}>{t('归档 Run', 'Archive run')}</button>
         </div>}
     </> : task ? <>
       {task.deliveryTarget && <p className="collab-meta"><code>{task.deliveryTarget.repo}</code> · <code>{task.deliveryTarget.base}</code></p>}
+      <p className="collab-meta">{t('交付分支', 'Delivery branch')} · <code>aianywhere/delivery-{task.id}</code></p>
       {task.status === 'failed' && <><p className="collab-error">{publicationIssue(task.result.split('\n')[0])}</p>
         {author && <button type="button" disabled={busy} onClick={() => void commit('collab.retryTask', { projectId, taskId: task.id })}>
           {t('重试交付', 'Retry delivery')}</button>}</>}
     </> : readOnly ? <>
       <p className="collab-meta">{t('只读任务已通过复查，交付物保存在评审页。', 'The read-only run passed review. Find its reports under Review.')}</p>
-      {author && !run.archivedAt && <button type="button" disabled={busy}
+      {author && !run.archivedAt && <button type="button" disabled={busy || awaitingWorkers}
         onClick={() => void commit('collab.archivePublication', address)}>{t('归档 Run', 'Archive run')}</button>}
     </> : author ? <form className="collab-fields" onSubmit={event => {
       event.preventDefault();

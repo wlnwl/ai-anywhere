@@ -38,7 +38,7 @@ export type PublicationStep = {
   attachmentIds?: string[];
 };
 export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; baseline?: string; layout?: Record<string, { x: number; y: number }> };
-export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean;
+export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean; publicationDelivery?: boolean;
   publicationBaseline?: string; publicationBlocker?: string };
 export type CollabPublication = {
   id: string; authorId: string; authorName: string; goal: string; constraints: string; acceptance: string; revision: number;

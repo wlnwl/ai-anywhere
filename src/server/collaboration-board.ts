@@ -521,6 +521,9 @@ export class CollaborationBoard {
         for (const source of sources) this.taskPatch(project.id, source.id);
         const issue = this.publicationIssue(project, sources[0], members);
         if (issue) throw new Error(issue);
+        if (!members.find(member => member.id === sources[0].targetDeviceId)?.publicationDelivery) {
+          throw new Error('collab_delivery_connector_update_required');
+        }
         queuePublicationDelivery(project, pub, sources, target);
         this.commit(state);
         return { project };
@@ -533,13 +536,21 @@ export class CollaborationBoard {
         delivery.worktreeMode = 'off';
         const issue = this.publicationIssue(project, delivery, members);
         if (issue) throw new Error(issue);
+        if (!members.find(member => member.id === delivery.targetDeviceId)?.publicationDelivery) {
+          throw new Error('collab_delivery_connector_update_required');
+        }
+        const deliveredWorktree = delivery.worktree;
         requeue(delivery);
+        if (deliveredWorktree) delivery.worktree = deliveredWorktree;
         delete state.claims[delivery.id];
         this.commit(state);
         return { project };
       }
       if (action === 'collab.archivePublication') {
         if (pub.archivedAt) return { project };
+        if (project.tasks.some(task => task.publicationId === pub!.id && (task.status === 'queued' || task.status === 'running'))) {
+          throw new Error('collab_publication_archive_active');
+        }
         const delivery = project.tasks.find(task => task.id === pub!.deliveryTaskId);
         const readOnly = pub.status === 'completed' && pub.plan && pub.plan.steps.every(step => step.permission === 'read');
         if (!readOnly && (!delivery?.deliveryReceipt || delivery.status !== 'completed' ||
@@ -582,6 +593,10 @@ export class CollaborationBoard {
         if (pub.status !== 'executing') throw new Error('collab_publication_not_ready');
         this.taskPatch(project.id, task.id);
         pub.selectedCandidateId = task.id;
+        for (const sibling of project.tasks) if (sibling.publicationId === pub.id && sibling.publicationRound === pub.round &&
+            sibling.publicationRole === 'work' && sibling.status === 'queued') {
+          failTask(sibling, 'collab_publication_candidate_superseded');
+        }
         queuePublicationReview(project, pub, [task.id]);
         this.commit(state);
         return { project };
@@ -879,7 +894,17 @@ export class CollaborationBoard {
     } else if (action === 'collab.retryTask') {
       const task = getTask(project, payload.taskId);
       if (task.status !== 'failed') throw new Error('collab_task_not_failed');
-      if(task.publicationId && project.publications?.find(p=>p.id===task.publicationId)?.authorId!==authenticatedActorId) throw new Error('collab_publication_author_required');
+      const publication = project.publications?.find(p => p.id === task.publicationId);
+      if (task.publicationId && publication?.authorId !== authenticatedActorId) throw new Error('collab_publication_author_required');
+      if (publication?.archivedAt || (task.publicationRole === 'work' && (publication?.selectedCandidateId || publication?.status === 'completed'))) {
+        throw new Error('collab_publication_candidate_superseded');
+      }
+      if (task.publicationRole === 'delivery') {
+        const members = this.publicationMembers(project);
+        const issue = this.publicationIssue(project, task, members);
+        if (issue) throw new Error(issue);
+        if (!members.find(member => member.id === task.targetDeviceId)?.publicationDelivery) throw new Error('collab_delivery_connector_update_required');
+      }
       if(task.publicationRole==='planner') throw new Error('collab_publication_replan_required');
       if(task.publicationId && (task.publicationRound??1)!==(project.publications?.find(p=>p.id===task.publicationId)?.round??1)) throw new Error('collab_publication_stale');
       if (task.targetDeviceId?.startsWith('api:') && !identityForRoute(task.targetDeviceId)) throw new Error('collab_unknown_target');
@@ -910,8 +935,12 @@ export class CollaborationBoard {
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
         if (task.roomReturnForTaskId && this.state.claims[task.roomReturnForTaskId]?.deviceIdentity !== deviceIdentity) continue;
         if (task.webSearch && !capabilities.webSearch) continue;
-        if(task.publicationId && (!capabilities.publicationRead || (task.workspaceEdits && !capabilities.publicationWrite) ||
-          this.publicationIssue(project,task,pubMembers ??= this.publicationMembers(project)))) continue;
+        if (task.publicationId) {
+          const publication = project.publications?.find(item => item.id === task.publicationId);
+          if (!publication || publication.archivedAt || (task.publicationRole === 'work' && publication.selectedCandidateId) ||
+              !capabilities.publicationRead || (task.workspaceEdits && !capabilities.publicationWrite) ||
+              this.publicationIssue(project, task, pubMembers ??= this.publicationMembers(project))) continue;
+        }
         if(project.publications?.length && publicationConflict(project,task)) continue;
         if (task.reviewOfTaskId && (!canReview || project.reviewDeviceId !== deviceId)) continue;
         if (task.resumeAfterReviewId) {

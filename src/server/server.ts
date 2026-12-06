@@ -59,7 +59,7 @@ type AuthenticatedDevice = Pick<DeviceAuthProof, 'id' | 'publicKey'>;
 type ReportedWorkspace = { projectId: string; workspace: string; head?: string; blocker?: string };
 type WorkerSettings = {
   runtime: string; collaborationPermissionMode?: string; webSearch: boolean;
-  publicationRead: boolean; publicationWrite: boolean; baselines: ReportedWorkspace[];
+  publicationRead: boolean; publicationWrite: boolean; publicationDelivery: boolean; baselines: ReportedWorkspace[];
 };
 type SocketMeta =
   | { role: 'client'; id: string; device: AuthenticatedDevice; account: TeamSession | null; provisionalLabel?: string }
@@ -153,6 +153,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       if (name.includes(' · ')) aliases.add(name.split(' · ')[0]);
       return [{ id, name, aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
         online: !!socket, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
+        publicationDelivery: settings?.publicationDelivery === true,
         ...(baseline?.head && { publicationBaseline: baseline.head }), ...(baseline?.blocker && { publicationBlocker: baseline.blocker }),
         ...(settings?.collaborationPermissionMode ? { collaborationPermissionMode: settings.collaborationPermissionMode } : {}) }];
     });
@@ -414,7 +415,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     else if (blocker === 'git_baseline_missing' || blocker === 'workspace_unavailable') baselines.push({ projectId, workspace, blocker });
                   }
                   const settings = { runtime: payload.runtimeName, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
-                    publicationRead, publicationWrite, baselines };
+                    publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
                 const result = board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {

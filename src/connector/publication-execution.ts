@@ -68,8 +68,8 @@ export function publicationEnvironment() {
 }
 
 export const workerReplyPrompt = [
-  'If you need a decision before you can continue, end with a single JSON object {"event":"ask","message":"your specific question"}.',
-  'If the task is blocked by access, permissions, scope, or another dependency, end with {"event":"escalation","message":"what is blocked and the decision needed"}.',
+  'If you need a decision before continuing, your entire final reply must be a single JSON object: {"event":"ask","message":"your specific question"}.',
+  'If access, permissions, scope or another dependency blocks the task, your entire final reply must be {"event":"escalation","message":"what is blocked and the decision needed"}. Do not add any text before or after an ask or escalation object.',
   'When finished, provide your normal handoff or {"event":"worker_done","message":"your changes and verification"}.',
 ].join('\n');
 

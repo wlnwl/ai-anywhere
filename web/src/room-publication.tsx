@@ -92,11 +92,14 @@ export function publicationIssue(code: string) {
     collab_publication_invalid_candidates: t('候选需使用不同的写入节点、相同的文件范围和附件，且彼此独立。', 'Candidates need separate write workers, the same file scope and attachments, and independent execution.'),
     collab_publication_invalid_candidate: t('候选补丁已更新或未通过校验，请刷新后重试。', 'The candidate patch has changed or failed validation. Refresh and try again.'),
     collab_publication_candidate_already_selected: t('本轮已经选定候选。', 'A candidate is already selected in this round.'),
+    collab_publication_candidate_superseded: t('本轮已选定候选，该分工已结束。', 'A candidate has been selected and this assignment is closed.'),
+    collab_publication_archive_active: t('仍有 Worker 正在执行或排队，请等当前工作结束后归档。', 'Workers are still running or queued. Wait for them before archiving.'),
     collab_worker_event_expired: t('该 Worker 的本次执行已结束，请查看当前回执。', 'This worker attempt has ended. See the current receipt.'),
     collab_worker_event_conflict: t('这个问题已在其他设备答复。', 'This question was already answered on another device.'),
     collab_delivery_not_ready: t('当前运行尚未达到交付或归档条件。', 'This run is not ready for delivery or archiving.'),
     collab_delivery_invalid_target: t('请输入有效的 GitHub 仓库和目标分支。', 'Enter a valid GitHub repository and base branch.'),
     collab_delivery_target_changed: t('交付已经入队，请在原交付上重试。', 'Delivery is already queued. Retry the existing delivery.'),
+    collab_delivery_connector_update_required: t('交付节点的连接器需要更新。', 'The delivery worker needs an updated connector.'),
     collab_delivery_remote_mismatch: t('执行节点的 Git origin 与填写的仓库不同。', 'The worker’s Git origin does not match that repository.'),
     collab_delivery_base_changed: t('远端目标分支已前进，需要用当前基线重新验收。', 'The remote base advanced. Validate against the current base.'),
     collab_delivery_github_unavailable: t('交付节点无法运行 GitHub CLI，请检查安装与登录状态。', 'The delivery worker could not use GitHub CLI. Check its installation and sign-in.'),
@@ -158,7 +161,8 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
         <summary>{task.publicationRole === 'review' ? t('复查回执', 'Review report') : t('执行回执', 'Worker report')}</summary>
         {review && <strong>{review.decision === 'pass' ? t('通过验收', 'Accepted') : t('需要修改', 'Changes requested')}</strong>}
         <div className="progress-markdown"><MessageMarkdown text={review?.evidence ?? publicationIssue(task.result)} highlightCode /></div></details>}
-      {author && current && task.status === 'failed' && task.publicationRole !== 'planner' && <button type="button" disabled={busy}
+      {author && current && task.status === 'failed' && task.publicationRole !== 'planner' && !publication.archivedAt &&
+        (task.publicationRole !== 'work' || (!publication.selectedCandidateId && status !== 'completed')) && <button type="button" disabled={busy}
         onClick={() => void commit('collab.retryTask', { projectId, taskId: task.id })}>{task.publicationRole === 'review'
           ? t('重新执行复查', 'Retry review') : t('按原授权重试', 'Retry with approved scope')}</button>}
     </div>;

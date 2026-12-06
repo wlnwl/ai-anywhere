@@ -26,7 +26,7 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
   await runGit(['-c', 'user.name=Orca Fixture', '-c', 'user.email=orca@example.test', 'commit', '--no-gpg-sign', '-m', 'Base']);
   const base = await runGit(['rev-parse', 'HEAD']);
   const members: PubMember[] = ['codex', 'claude', 'agy'].map(id => ({
-    id, name: id, aliases: [], runtime: id, online: true, publicationRead: true, publicationWrite: id !== 'agy', publicationBaseline: base,
+    id, name: id, aliases: [], runtime: id, online: true, publicationRead: true, publicationWrite: id !== 'agy', publicationDelivery: id !== 'agy', publicationBaseline: base,
   }));
   const identity = (id: string) => 'approved-' + id;
   const board = new CollaborationBoard(join(directory, 'board.json'), () => [], { agents: () => members, identityForRoute: identity });
@@ -90,9 +90,14 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
   board.finish('claude', identity('claude'), {
     projectId, taskId: second.task.id, claimId: second.claimId, status: 'failed', result: 'Fixture check failed',
   });
+  const retryCandidate = () => board.edit('collab.retryTask', { projectId, taskId: second.task.id }, identity, [], author.id);
+  retryCandidate();
   assert.equal(claim('agy'), null);
   assert.throws(() => board.publication('collab.choosePublicationCandidate', { ...revision, taskId: first.task.id, patchHash: 'incorrect' }, author), /invalid_candidate/);
   board.publication('collab.choosePublicationCandidate', { ...revision, taskId: first.task.id, patchHash }, author);
+  assert.equal(read().tasks.find(task => task.id === second.task.id)?.result, 'collab_publication_candidate_superseded');
+  assert.throws(retryCandidate, /candidate_superseded/);
+  assert.equal(claim('claude'), null);
   const review = claim('agy')!;
   assert.deepEqual(review.task.prerequisiteIds, [first.task.id]);
   assert.deepEqual(review.patches?.map(value => value.taskId), [first.task.id]);
@@ -101,6 +106,9 @@ for (const github of [undefined, { repo: 'example/aianywhere', base: 'main' }]) 
     result: JSON.stringify({ decision: 'pass', evidence: 'Compared the chosen patch only' }),
   });
   const deliveryRequest = { ...revision, github };
+  members[0].publicationDelivery = false;
+  assert.throws(() => board.publication('collab.deliverPublication', deliveryRequest, author), /connector_update_required/);
+  members[0].publicationDelivery = true;
   board.publication('collab.deliverPublication', deliveryRequest, author);
   board.publication('collab.deliverPublication', deliveryRequest, author);
   const delivery = claim('codex')!;

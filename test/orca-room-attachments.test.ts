@@ -82,7 +82,7 @@ test('a confirmed Run sends only a step’s selected UTF-8 room attachments to i
   board.finish('worker', identity('worker'), { projectId, taskId: worker.task.id, claimId: worker.claimId, status: 'completed', result: 'Summary' });
   const reviewer = board.claim('reviewer', identity('reviewer'), true, { publicationRead: true }).assignment!;
   assert.deepEqual(reviewer.files, []);
-  assert.throws(() => board.publication('collab.archivePublication', { projectId, publicationId, revision: 2 }, author), /not_ready/);
+  assert.throws(() => board.publication('collab.archivePublication', { projectId, publicationId, revision: 2 }, author), /collab_publication_archive_active/);
   board.finish('reviewer', identity('reviewer'), { projectId, taskId: reviewer.task.id, claimId: reviewer.claimId,
     status: 'completed', result: JSON.stringify({ decision: 'pass', evidence: 'Read-only summary verified' }) });
   assert.ok(board.publication('collab.archivePublication', { projectId, publicationId, revision: 2 }, author).project.publications?.[0].archivedAt);
