@@ -102,6 +102,72 @@ function taskState(task?: CollabTask) {
   return task.status === 'running' && task.approval?.decision === null ? t('等待批准', 'Awaiting approval') : statusLabels[task.status];
 }
 
+function needsReply(task: CollabTask) {
+  return task.status === 'running' && (task.approval?.decision === null || task.workerEvents?.some(event =>
+    event.attempt === task.workerAttempt && event.reply === undefined));
+}
+
+function runState(run: Run, waiting: boolean) {
+  if (run.archivedAt) return 'archived';
+  if (waiting || run.blocker || run.status === 'proposed' || run.status === 'blocked') return 'attention';
+  if (run.status === 'completed') return 'completed';
+  return 'running';
+}
+
+function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select, name }: {
+  project: RunProject; runs: Run[]; currentId?: string; creating: boolean; busy: boolean;
+  onCreate(): void; select(id: string): void; name(id: string): string;
+}) {
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const filterId = useId();
+  const mobileToggle = useRef<HTMLButtonElement>(null);
+  const waiting = new Set(project.tasks.filter(needsReply).map(task => task.publicationId));
+  const filter = query.trim().toLocaleLowerCase();
+  const groups = [
+    ['attention', t('待处理', 'Needs attention')], ['running', t('进行中', 'In progress')],
+    ['completed', t('已完成', 'Completed')], ['archived', t('已归档', 'Archived')],
+  ] as const;
+  const visible = runs.filter(run => !filter || [run.goal, run.authorName, run.coordinatorId ? name(run.coordinatorId) : '']
+    .some(value => value.toLocaleLowerCase().includes(filter)));
+  return <aside className="run-sidebar" data-open={expanded} aria-label={t('作业导航', 'Run navigation')} onKeyDown={event => {
+    if (event.key === 'Escape' && expanded) { event.preventDefault(); setExpanded(false); mobileToggle.current?.focus(); }
+  }}>
+    <header className="run-sidebar-header">
+      <div><span>{t('项目', 'Project')}</span><h3 title={project.name}>{project.name}</h3></div>
+      <button ref={mobileToggle} type="button" className="run-mobile-toggle" aria-expanded={expanded}
+        onClick={() => setExpanded(previous => !previous)}>{t('作业列表', 'Run list')}</button>
+      <button type="button" className="run-create" disabled={busy || creating} aria-expanded={creating}
+        onClick={onCreate}><span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button>
+    </header>
+    <div className="run-sidebar-content">
+      <label className="run-filter" htmlFor={filterId}>{t('搜索作业', 'Find a run')}
+        <input id={filterId} type="search" value={query} placeholder={t('按名称或成员搜索', 'Search by name or member')}
+          onChange={event => setQuery(event.target.value)} />
+      </label>
+      <nav className="run-nav" aria-label={t('切换作业', 'Switch runs')}>
+        {groups.map(([group, label]) => {
+          const items = visible.filter(run => runState(run, waiting.has(run.id)) === group);
+          if (!items.length) return null;
+          return <section key={group} aria-label={label} className="run-nav-group">
+            <h4>{label}<span>{items.length}</span></h4>
+            {items.map(run => <button key={run.id} type="button" title={run.goal} data-state={group}
+              aria-current={run.id === currentId && !creating ? 'page' : undefined}
+              onClick={() => { setExpanded(false); select(run.id); }}>
+              <span className="run-nav-dot" aria-hidden="true" />
+              <span className="run-nav-label"><strong>{run.goal}</strong><small>{waiting.has(run.id) ? t('有待处理的请求', 'Action requested') :
+                run.archivedAt ? t('已归档', 'Archived') : publicationStages[run.status] ?? run.status}</small></span>
+            </button>)}
+          </section>;
+        })}
+      </nav>
+      {!visible.length && <p className="run-nav-empty collab-meta">{filter ? t('没有匹配的作业', 'No matching runs') : t('还没有作业', 'No runs yet')}</p>}
+    </div>
+    {project.coordinatorId && <div className="run-project-coordinator"><span>{t('项目总指挥', 'Project coordinator')}</span>
+      <strong>{name(project.coordinatorId)}</strong></div>}
+  </aside>;
+}
+
 function StepGraph({ plan, selected, linkSource, selectedLink, editable, taskByStep, name, select, move, pickLink, dropAgent }: {
   plan: WorkbenchPlan; selected?: string; editable: boolean; taskByStep: Map<string, CollabTask>;
   linkSource?: string; selectedLink?: PlanLink;
@@ -332,6 +398,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
   const [notice, setNotice] = useState('');
   const [check, setCheck] = useState(false);
   const [replanCoordinator, setReplanCoordinator] = useState('');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const dirty = !!draft && JSON.stringify(draft.plan) !== JSON.stringify(draft.base);
   const conflict = dirty && draft.revision !== run.revision;
   const plan = dirty ? draft.plan : initial;
@@ -463,9 +530,10 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
   if (!run.plan && !editable) return replanControls || null;
 
   return <section className="run-plan" aria-label={t('方案工作区', 'Plan workspace')}>
-    <div className="run-section-heading">
+    <div className="run-section-heading run-pane-heading">
       <h4>{t('分工画布', 'Assignment canvas')}</h4>
-      <span className="collab-meta">{t(`方案版本 ${run.revision}`, `Plan version ${run.revision}`)}{run.plan?.baseline && <> · <code title={run.plan.baseline}>{run.plan.baseline.slice(0, 12)}</code></>}</span>
+      {selected && <button type="button" aria-expanded={inspectorOpen} onClick={() => setInspectorOpen(previous => !previous)}>
+        {inspectorOpen ? t('收起步骤属性', 'Hide step properties') : t('显示步骤属性', 'Show step properties')}</button>}
     </div>
     {editable && <div className="run-plan-toolbar run-graph-actions">
       <button type="button" disabled={busy || plan.steps.length >= maxSteps} onClick={() => addStep()}>{t('添加步骤', 'Add step')}</button>
@@ -508,14 +576,14 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
       <label>{t('验收标准', 'Acceptance criteria')}<textarea maxLength={2000} rows={3} value={plan.brief?.acceptance ?? ''} disabled={busy}
         onChange={event => setPlan({ ...plan, brief: { constraints: plan.brief?.constraints ?? '', acceptance: event.target.value } })} /></label>
     </details>}
-    <div className="run-plan-grid">
+    <div className="run-plan-grid" data-inspector={Boolean(inspectorOpen && selected)}>
       <StepGraph plan={plan} selected={selected?.key} editable={editable && !busy} linkSource={linkSource} selectedLink={selectedLink}
         taskByStep={taskByStep} name={name} select={pickStep} move={move} pickLink={link => { setSelectedLink(link); setLinkSource(undefined); }}
         dropAgent={(id, point, key) => assignAgent(id, point, key)} />
-      {selected && <StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
+      {selected && <aside hidden={!inspectorOpen} className="run-inspector-pane" aria-label={t('步骤属性', 'Step properties')}><StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
         compare={compare} remove={() => remove(selected.key)} move={point => move(selected.key, point)}
         change={values => { setSelectedLink(undefined); setPlan(previous => ({ ...previous, steps: previous.steps.map(step =>
-          step.key === selected.key ? { ...step, ...values } : step) })); }} />}
+          step.key === selected.key ? { ...step, ...values } : step) })); }} /></aside>}
     </div>
     {selectedLink && <div className="run-link-details">
       <p>{t('前置步骤完成后启动后续步骤。', 'The following step starts after its prerequisite completes.')}{' '}
@@ -592,17 +660,11 @@ function CandidateComparison({ run, tasks, projectId, viewerId, busy, name, comm
   </section>;
 }
 
-function WorkerReports({ tasks, projectId, author, busy, name, commit, attachmentAccess }: {
-  tasks: CollabTask[]; projectId: string; author: boolean; busy: boolean; name(id: string): string; commit: Commit; attachmentAccess?: AttachmentAccess;
+function WorkerReports({ task, projectId, author, busy, commit, attachmentAccess }: {
+  task: CollabTask; projectId: string; author: boolean; busy: boolean; commit: Commit; attachmentAccess?: AttachmentAccess;
 }) {
-  const workers = tasks.filter(task => task.publicationRole === 'work' &&
-    (task.status === 'completed' || task.workerEvents?.length || task.workerHistory?.length));
-  if (!workers.length) return null;
-  return <section className="run-evidence" aria-label={t('Worker 回报', 'Worker reports')}>
-    <div className="run-section-heading"><h4>{t('Worker 回报', 'Worker reports')}</h4></div>
-    {workers.map(task => <article className="run-worker-report" key={task.id}>
-      <div className="run-section-heading"><h5>{task.title}</h5>
-        <span className="collab-meta">{task.targetDeviceId && name(task.targetDeviceId)}</span></div>
+  if (!task.workerEvents?.length && !task.workerHistory?.length) return null;
+  return <section className="run-evidence run-worker-report" aria-label={t('Worker 回报', 'Worker reports')}>
       {task.workerEvents?.map(event => {
         const awaiting = task.status === 'running' && event.attempt === task.workerAttempt && event.reply === undefined;
         return <div className="run-worker-event" key={`${event.attempt}:${event.id}`}>
@@ -618,14 +680,28 @@ function WorkerReports({ tasks, projectId, author, busy, name, commit, attachmen
             : <p className="collab-meta">{awaiting ? t('正在等待发布者答复', 'Waiting for the publisher') : t('此次执行已结束', 'This attempt ended')}</p>}
         </div>;
       })}
-      {task.status === 'completed' && <p className="run-status completed">{t('已提交结果', 'Result submitted')} · <code>worker_done</code></p>}
       {task.workerHistory?.map(item => <details key={item.attempt}>
         <summary>{t(`第 ${item.attempt} 次执行回执`, `Attempt ${item.attempt} receipt`)}</summary>
         <p>{item.result}</p>
         {!!item.artifacts?.length && <RoomAttachmentList files={item.artifacts} access={attachmentAccess} />}
       </details>)}
-    </article>)}
   </section>;
+}
+
+function RunContext({ run, name }: { run: Run; name(id: string): string }) {
+  const brief = run.plan?.brief ?? run;
+  return <aside className="run-context-panel" aria-label={t('作业详情', 'Run details')}>
+    <header className="run-pane-heading"><h4>{t('作业详情', 'Run details')}</h4></header>
+    <dl><dt>{t('发布者', 'Publisher')}</dt><dd>{run.authorName}</dd>
+      {run.coordinatorId && <><dt>{t('总指挥', 'Coordinator')}</dt><dd>{name(run.coordinatorId)}</dd></>}
+      {run.plan?.reviewerId && <><dt>{t('独立复查', 'Independent review')}</dt><dd>{name(run.plan.reviewerId)}</dd></>}
+      {run.plan?.baseline && <><dt>{t('基线', 'Base')}</dt><dd><code title={run.plan.baseline}>{run.plan.baseline.slice(0, 12)}</code></dd></>}
+    </dl>
+    {(brief.constraints || brief.acceptance) && <dl className="run-context-brief">
+      {brief.constraints && <><dt>{t('限制', 'Constraints')}</dt><dd>{brief.constraints}</dd></>}
+      {brief.acceptance && <><dt>{t('验收标准', 'Acceptance criteria')}</dt><dd>{brief.acceptance}</dd></>}
+    </dl>}
+  </aside>;
 }
 
 function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
@@ -713,26 +789,23 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const run = selectedId ? runs.find(item => item.id === selectedId) : runs[0];
   const [view, setView] = useState<'canvas' | 'execution' | 'review' | 'delivery'>(() => initialExecution ? 'execution' : run?.archivedAt ? 'delivery' : 'canvas');
+  const [taskId, setTaskId] = useState('');
   const tasks = run ? project.tasks.filter(task => task.publicationId === run.id) : [];
   const current = run ? currentTasks(run, tasks) : [];
+  const workers = current.filter(task => task.publicationRole === 'work' || task.publicationRole === 'planner');
+  const awaiting = workers.filter(needsReply);
+  const work = workers.find(task => task.id === taskId) ?? awaiting[0] ?? workers.find(task => task.status === 'running') ?? workers[0];
+  const reviewing = current.find(task => task.publicationRole === 'review');
+  const receiptProps = { projectId: project.id, tasks, viewerId, name, busy, commit, loadPatch, attachmentAccess };
   const attachments = Array.from(new Map(project.roomMessages?.flatMap(message => message.attachments?.map(file => [file.id, file] as const) ?? [])).values()).reverse();
   return <section className="run-workbench" aria-label={t('作业中心', 'Run center')}>
-    <aside className="run-sidebar" aria-label={t('项目作业', 'Project runs')}>
-      <div className="run-section-heading">
-        <h3>{t('作业', 'Runs')}</h3>
-        <button type="button" disabled={busy || creating} aria-expanded={creating} onClick={() => setCreating(true)}>
-          {t('新建作业', 'New run')}</button>
-      </div>
-      {project.coordinatorId && <p className="run-project-coordinator"><span>{t('项目总指挥', 'Project coordinator')}</span>
-        <strong>{name(project.coordinatorId)}</strong></p>}
-      {runs.length > 0 && <nav className="run-nav" aria-label={t('切换作业', 'Switch runs')}>
-        {runs.map(item => <button key={item.id} type="button" aria-current={item.id === run?.id && !creating ? 'page' : undefined}
-          onClick={() => { setCreating(false); setView(item.archivedAt ? 'delivery' : 'canvas'); select(item.id); }}>
-          <strong>{item.goal}</strong>
-          <small>{item.archivedAt ? t('已归档', 'Archived') : publicationStages[item.status] ?? item.status}{item.mode === 'compare' && t(' · 候选对比', ' · Comparison')}</small>
-        </button>)}
-      </nav>}
-    </aside>
+    <RunSidebar project={project} runs={runs} currentId={run?.id} creating={creating} busy={busy} name={name}
+      onCreate={() => setCreating(true)} select={id => {
+        setCreating(false);
+        setTaskId('');
+        setView(runs.find(item => item.id === id)?.archivedAt ? 'delivery' : 'canvas');
+        select(id);
+      }} />
     <div className="run-detail">
       {attachmentForRun && <div className="run-link-details" role="status">
         <p><strong>{attachmentForRun.name}</strong> · {isRoomTaskText(attachmentForRun)
@@ -745,50 +818,75 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
         close={(saved, id) => { setCreating(false); if (saved && id) { setView('canvas'); select(id); } }} />
         : !run ? <div className="run-empty">
           <h3>{selectedId ? t('作业不可用', 'Run unavailable') : t('此项目还没有作业', 'This project has no runs yet')}</h3>
-          <p>{selectedId ? t('请从项目作业中选择有效记录。', 'Choose an available run from the project.')
-            : t('新建作业可安排成员、比较交付并保留复查记录。', 'Create a run to assign work, compare deliveries, and keep a review record.')}</p>
+          {!selectedId && <button type="button" className="collab-primary" disabled={busy} onClick={() => setCreating(true)}>{t('新建作业', 'New run')}</button>}
         </div>
         : <>
           <header className="run-overview">
-            <div className="run-section-heading">
-              <span className={'run-status ' + run.status}>{publicationStages[run.status] ?? run.status}</span>
-              {run.round && <span className="collab-meta">{t(`第 ${run.round} 轮`, `Round ${run.round}`)}</span>}
-              {run.archivedAt && <span className="run-status completed">{t('已归档', 'Archived')}</span>}
-            </div>
-            <h3>{run.goal}</h3>
-            <div className="run-overview-meta">
-              <span>{run.authorName}</span>
-              {run.coordinatorId && <span>{t('总指挥', 'Coordinator')} · {name(run.coordinatorId)}</span>}
-              {run.mode === 'compare' && <span>{t('候选对比', 'Comparison')}</span>}
+            <div className="run-overview-title">
+              <h3>{run.goal}</h3>
+              <span className={'run-status ' + run.status}>{run.archivedAt ? t('已归档', 'Archived') : publicationStages[run.status] ?? run.status}</span>
             </div>
             {run.blocker && <p className="publication-blocker" role="status">{publicationIssue(run.blocker)}</p>}
           </header>
-          <nav className="workspace-tabs" aria-label={t('Run 详情', 'Run details')}>
+          <nav className="run-view-tabs" aria-label={t('Run 详情', 'Run details')}>
             {([['canvas', t('画布', 'Canvas')], ['execution', t('执行', 'Execution')],
               ['review', t('评审', 'Review')], ['delivery', t('交付', 'Delivery')]] as const).map(([key, label]) =>
-              <button type="button" key={key} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</button>)}
+              <button type="button" key={key} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}
+                {key === 'execution' && awaiting.length > 0 && <span className="run-tab-count" aria-label={t('待处理事项', 'Pending requests')}>{awaiting.length}</span>}</button>)}
           </nav>
-          <div hidden={view !== 'canvas'}>
-            <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles}
-              attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
-              busy={busy} commit={commit} projectId={project.id} />
+          <div className="run-view-body">
+            <div hidden={view !== 'canvas'}>
+              <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles}
+                attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
+                busy={busy} commit={commit} projectId={project.id} />
+            </div>
+            {view === 'execution' && <>
+              <div className="run-content-split">
+                <section className="run-execution-pane" aria-label={t('Worker 执行', 'Worker execution')}>
+                  {workers.length > 0 && <nav className="run-worker-tabs" aria-label={t('切换 Worker', 'Switch workers')}>
+                    {workers.map(task => <button type="button" key={task.id} title={task.title}
+                      aria-current={work?.id === task.id ? 'page' : undefined} onClick={() => setTaskId(task.id)}>
+                      <span className={'run-status ' + (needsReply(task) ? 'blocked' : task.status)}>{task.title}</span>
+                    </button>)}
+                  </nav>}
+                  {work ? <div className="run-pane-body">
+                    <header className="run-section-heading"><h4>{work.title}</h4><span className={'run-status ' + (needsReply(work) ? 'blocked' : work.status)}>{taskState(work)}</span></header>
+                    <p className="collab-meta">{(work.deviceId || work.targetDeviceId) && name(work.deviceId || work.targetDeviceId!)}</p>
+                    <WorkerReports task={work} projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit}
+                      attachmentAccess={attachmentAccess} />
+                    <PublicationCard {...receiptProps} publication={run} focusedTaskId={work.id} />
+                  </div> : <p className="collab-meta run-pane-body">{t('确认方案后将在这里显示 Worker。', 'Workers appear here after the plan is confirmed.')}</p>}
+                  {(run.round ?? 1) > 1 && <details className="run-past-rounds"><summary>{t('历史执行回执', 'Past execution reports')}</summary>
+                    <PublicationCard {...receiptProps} publication={run} hidePlanActions />
+                  </details>}
+                </section>
+                <RunContext run={run} name={name} />
+              </div>
+            </>}
+            {view === 'review' && <div className="run-content-split run-review-split"><div className="run-review-pane">
+              {run.mode === 'compare' && <CandidateComparison run={run} tasks={current} viewerId={viewerId} busy={busy} name={name}
+                commit={commit} loadPatch={loadPatch} projectId={project.id} />}
+              {run.mode !== 'compare' && <PublicationCard {...receiptProps} publication={run} hidePlanActions />}
+            </div>{run.mode === 'compare' && <aside className="run-context-panel" aria-label={t('独立复查', 'Independent review')}>
+              <header className="run-pane-heading"><h4>{t('独立复查', 'Independent review')}</h4></header>
+              {reviewing ? <div className="run-pane-body"><PublicationCard {...receiptProps} publication={run} focusedTaskId={reviewing.id} />
+              </div> : <p className="collab-meta run-pane-body">{t('选定候选后开始独立复查。', 'Independent review starts after you select a candidate.')}</p>}
+            </aside>}</div>}
+            {view === 'delivery' && <div className="run-content-split"><div className="run-pane-body">
+              {run.status === 'completed' ?
+              <RunDelivery key={run.id} run={run} tasks={tasks} name={name}
+                projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit} /> :
+              <p className="collab-meta">{t('独立复查通过后可生成 Git 提交。', 'Create a Git commit after independent review passes.')}</p>}
+            </div><RunContext run={run} name={name} /></div>}
           </div>
-          {view === 'execution' && <>
-            <WorkerReports tasks={current} projectId={project.id} author={viewerId === run.authorId} busy={busy} name={name} commit={commit}
-              attachmentAccess={attachmentAccess} />
-            <PublicationCard projectId={project.id} publication={run} tasks={tasks} viewerId={viewerId} name={name}
-              busy={busy} commit={commit} loadPatch={loadPatch} attachmentAccess={attachmentAccess} hidePlanActions />
-          </>}
-          {view === 'review' && <>
-            {run.mode === 'compare' && <CandidateComparison run={run} tasks={current} viewerId={viewerId} busy={busy} name={name}
-              commit={commit} loadPatch={loadPatch} projectId={project.id} />}
-            <PublicationCard projectId={project.id} publication={run} tasks={tasks} viewerId={viewerId} name={name}
-              busy={busy} commit={commit} loadPatch={loadPatch} attachmentAccess={attachmentAccess} hidePlanActions />
-          </>}
-          {view === 'delivery' && (run.status === 'completed' ?
-            <RunDelivery key={run.id} run={run} tasks={tasks} name={name}
-              projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit} /> :
-            <p className="collab-meta">{t('独立复查通过后可生成 Git 提交。', 'Create a Git commit after independent review passes.')}</p>)}
+          <footer className="run-statusbar" aria-label={t('运行状态', 'Run status')}>
+            <span>{t(`方案 v${run.revision}`, `Plan v${run.revision}`)}</span>
+            {run.round && <span>{t(`第 ${run.round} 轮`, `Round ${run.round}`)}</span>}
+            {run.plan?.baseline && <span>{t('基线', 'Base')} <code title={run.plan.baseline}>{run.plan.baseline.slice(0, 10)}</code></span>}
+            {workers.length > 0 && <span>{t('完成', 'Done')} {workers.filter(task => task.status === 'completed').length}/{workers.length}</span>}
+            {awaiting.length > 0 && <button type="button" onClick={() => { setTaskId(awaiting[0].id); setView('execution'); }}>
+              {t(`${awaiting.length} 项待处理`, `${awaiting.length} awaiting action`)}</button>}
+          </footer>
         </>}
     </div>
   </section>;

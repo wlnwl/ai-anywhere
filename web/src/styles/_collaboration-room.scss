@@ -82,13 +82,16 @@
   color: var(--workspace-muted);
   white-space: nowrap;
 }
-.workspace-back:focus-visible, .workspace-back:hover,
-.workspace-page .workspace-project-add:hover:not(:disabled),
-.workspace-page .workspace-project-switch select:hover:not(:disabled) { background: var(--workspace-hover); }
+.workspace-back:focus-visible { background: var(--workspace-hover); }
+@media (hover: hover) and (pointer: fine) {
+  .workspace-back:hover,
+  .workspace-page .workspace-project-add:hover:not(:disabled),
+  .workspace-page .workspace-project-switch select:hover:not(:disabled) { background: var(--workspace-hover); }
+  .workspace-page .workspace-project-tabs button:hover { color: var(--appearance-text, #f5f5f7); }
+}
 .workspace-page .collab-body { width: 100%; padding: 0; margin: 0 auto; box-sizing: border-box; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workspace-page:not([data-workspace-view='board']) .collab-body { max-width: 1100px; padding: 10px 16px 18px; }
 .workspace-page .collab-body > * { flex: none; }
-.workspace-page .collab-body > .run-workbench { flex: 1 0 auto; }
 .workspace-page .collab-body > :is([role='alert'], [role='status']) { margin: 6px 14px; }
 .workspace-page .workspace-room-pane:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workspace-page .workspace-form-pane,
@@ -124,7 +127,6 @@
   color: var(--appearance-text, #f5f5f7);
   background: var(--workspace-hover);
 }
-.workspace-page .workspace-project-tabs button:hover { color: var(--appearance-text, #f5f5f7); }
 .project-room {
   flex: 1; min-height: 0;
   display: grid; grid-template-columns: minmax(0, 1fr) clamp(220px, 22vw, 304px); grid-template-rows: minmax(0, 1fr); min-width: 0;

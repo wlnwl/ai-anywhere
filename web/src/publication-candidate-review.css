@@ -135,9 +135,16 @@
   text-align: end;
 }
 
-.collab-board .run-workbench .candidate-line-number button:is(:hover, :focus-visible, [aria-pressed='true']) {
+.collab-board .run-workbench .candidate-line-number button:is(:focus-visible, [aria-pressed='true']) {
   background: var(--candidate-toolbar);
   color: var(--candidate-accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .collab-board .run-workbench .candidate-line-number button:hover {
+    background: var(--candidate-toolbar);
+    color: var(--candidate-accent);
+  }
 }
 
 .candidate-code-sign {

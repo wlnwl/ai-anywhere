@@ -131,9 +131,11 @@ type CardProps = {
   openRun?(section?: 'execution'): void;
   attachmentAccess?: AttachmentAccess;
   hidePlanActions?: boolean;
+  focusedTaskId?: string;
 };
 
-export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, attachmentAccess, hidePlanActions }: CardProps) {
+export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, attachmentAccess,
+  hidePlanActions, focusedTaskId }: CardProps) {
   const heading = useId();
   const { goal, plan, status, revision } = publication;
   const constraints = plan?.brief?.constraints ?? publication.constraints;
@@ -152,8 +154,8 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
     const finished = task.status === 'completed' || task.status === 'failed';
     const review = task.publicationRole === 'review' && task.result ? parsePublicationReview(task.result) : undefined;
     return <div className="publication-delivery">
-      <p className="publication-claim"><strong>{statusLabels[task.status]}</strong>
-        {task.deviceId ? t(' · 已认领 · ', ' · Claimed by ') + name(task.deviceId) : task.status === 'queued' && t(' · 等待认领', ' · Awaiting claim')}</p>
+      {(!focusedTaskId || task.publicationRole === 'review') && <p className="publication-claim"><strong>{statusLabels[task.status]}</strong>
+        {task.deviceId ? t(' · 已认领 · ', ' · Claimed by ') + name(task.deviceId) : task.status === 'queued' && t(' · 等待认领', ' · Awaiting claim')}</p>}
       {approval && <TaskApproval approval={approval} busy={busy} decide={decision => void commit('collab.decideApproval',
         { projectId, taskId: task.id, approvalId: approval.id, decision })} />}
       {openRun && task.workerEvents?.filter(event => event.attempt === task.workerAttempt).map(event => <div key={event.id} className="run-worker-event">
@@ -182,6 +184,17 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
         onClick={() => void commit('collab.retryTask', { projectId, taskId: task.id })}>{task.publicationRole === 'review'
           ? t('重新执行复查', 'Retry review') : t('按原授权重试', 'Retry with approved scope')}</button>}
     </div>;
+  }
+
+  if (focusedTaskId) {
+    const task = tasks.find(item => item.id === focusedTaskId);
+    if (!task) return null;
+    const canRework = author && task.id === reviewer?.id && status === 'executing' && task.status === 'failed';
+    return <section className="publication-focused" aria-label={t('任务回执', 'Task receipt')}>
+      {delivery(task)}
+      {canRework && <button type="button" disabled={busy} onClick={() => void commit('collab.revisePublication',
+        { ...address, reviewTaskId: task.id })}>{t('按原方案返工', 'Rework under the approved plan')}</button>}
+    </section>;
   }
 
   return <section className="publication-card" aria-labelledby={heading}>
