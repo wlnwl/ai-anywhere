@@ -87,6 +87,26 @@ export function publicationIssue(code: string) {
     collab_publication_stale: t('方案已更新，请核对最新分工。', 'The plan changed. Check the latest assignments.'),
     collab_publication_not_ready: t('方案尚未准备好确认。', 'The plan is not ready for confirmation.'),
     collab_publication_not_replannable: t('任务当前无法重新规划。', 'This task cannot be replanned in its current state.'),
+    collab_publication_coordinator_unavailable: t('总指挥必须是在线并支持规划的项目成员。', 'The coordinator must be an online project member that can plan.'),
+    collab_publication_invalid_layout: t('画布位置无效，请重新排列步骤。', 'The canvas layout is invalid. Rearrange the steps.'),
+    collab_publication_invalid_candidates: t('候选需使用不同的写入节点、相同的文件范围和附件，且彼此独立。', 'Candidates need separate write workers, the same file scope and attachments, and independent execution.'),
+    collab_publication_invalid_candidate: t('候选补丁已更新或未通过校验，请刷新后重试。', 'The candidate patch has changed or failed validation. Refresh and try again.'),
+    collab_publication_candidate_already_selected: t('本轮已经选定候选。', 'A candidate is already selected in this round.'),
+    collab_worker_event_expired: t('该 Worker 的本次执行已结束，请查看当前回执。', 'This worker attempt has ended. See the current receipt.'),
+    collab_worker_event_conflict: t('这个问题已在其他设备答复。', 'This question was already answered on another device.'),
+    collab_delivery_not_ready: t('当前运行尚未达到交付或归档条件。', 'This run is not ready for delivery or archiving.'),
+    collab_delivery_invalid_target: t('请输入有效的 GitHub 仓库和目标分支。', 'Enter a valid GitHub repository and base branch.'),
+    collab_delivery_target_changed: t('交付已经入队，请在原交付上重试。', 'Delivery is already queued. Retry the existing delivery.'),
+    collab_delivery_remote_mismatch: t('执行节点的 Git origin 与填写的仓库不同。', 'The worker’s Git origin does not match that repository.'),
+    collab_delivery_base_changed: t('远端目标分支已前进，需要用当前基线重新验收。', 'The remote base advanced. Validate against the current base.'),
+    collab_delivery_github_unavailable: t('交付节点无法运行 GitHub CLI，请检查安装与登录状态。', 'The delivery worker could not use GitHub CLI. Check its installation and sign-in.'),
+    collab_delivery_pr_not_confirmed: t('暂时无法核对草稿 PR，可以重试现有交付。', 'The draft PR could not be confirmed yet. Retry the existing delivery.'),
+    collab_delivery_pr_mismatch: t('PR 的来源、目标分支或提交与交付记录不符。', 'The PR source, base, or commit does not match the delivery.'),
+    collab_delivery_pr_ambiguous: t('找到多个可能匹配的 PR，请在 GitHub 核对。', 'Several PRs could match. Check the repository on GitHub.'),
+    room_attachment_not_found: t('找不到此项目的附件，请重新选择。', 'This attachment is unavailable in the project. Select it again.'),
+    room_attachment_task_text_required: t('每个任务最多选 4 个 UTF-8 文本附件，合计不超过 64 KiB。', 'Choose up to four UTF-8 text attachments per task, up to 64 KiB total.'),
+    room_attachment_task_integrity: t('附件内容与存储的校验值不符。', 'The attachment does not match its stored checksum.'),
+    room_attachment_task_unavailable: t('执行时无法读取或核对任务附件。', 'The worker could not read or verify its task attachments.'),
   };
   return Object.hasOwn(labels, code) ? labels[code] : code;
 }
@@ -94,7 +114,7 @@ export function publicationIssue(code: string) {
 type CardProps = {
   projectId: string; publication: CollabPublication; tasks: CollabTask[]; viewerId?: string;
   name: (id: string) => string; busy: boolean; commit: Commit; loadPatch?: (taskId: string) => Promise<string>;
-  openRun?(): void;
+  openRun?(section?: 'execution'): void;
   hidePlanActions?: boolean;
 };
 
@@ -119,6 +139,12 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
         {task.deviceId ? t(' · 已认领 · ', ' · Claimed by ') + name(task.deviceId) : task.status === 'queued' && t(' · 等待认领', ' · Awaiting claim')}</p>
       {approval && <TaskApproval approval={approval} busy={busy} decide={decision => void commit('collab.decideApproval',
         { projectId, taskId: task.id, approvalId: approval.id, decision })} />}
+      {openRun && task.workerEvents?.filter(event => event.attempt === task.workerAttempt).map(event => <div key={event.id} className="run-worker-event">
+        <strong>{event.event === 'ask' ? t('Worker 提问', 'Worker question') : t('Worker 阻塞升级', 'Worker escalation')}</strong>
+        <p>{event.message}</p>
+        {event.reply !== undefined ? <p>{t('答复', 'Answer')} · {event.reply}</p> : task.status === 'running' &&
+          <button type="button" onClick={() => openRun('execution')}>{t('前往 Run 查看待答复事项', 'Open the run to answer')}</button>}
+      </div>)}
       {task.worktree && <details className="publication-worktree"><summary>Git worktree · <code>{task.worktree.branch}</code></summary>
         <dl><dt>{t('工作目录', 'Directory')}</dt><dd><code>{task.worktree.path}</code></dd>
           <dt>{t('基线提交', 'Base commit')}</dt><dd><code>{task.worktree.base}</code></dd></dl></details>}
@@ -140,15 +166,15 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
 
   return <section className="publication-card" aria-labelledby={heading}>
     <header className="publication-heading"><strong>{t('团队任务', 'Team task')}</strong>
-      <span className={'publication-stage ' + status}>{publicationStages[status] ?? status}{round > 1 && t(` · 第 ${round} 轮`, ` · Round ${round}`)}</span>
-      {openRun && <button type="button" onClick={openRun}>{t('打开作业', 'Open run')}</button>}
+      <span className={'publication-stage ' + status}>{publication.archivedAt ? t('已归档', 'Archived') : publicationStages[status] ?? status}{round > 1 && t(` · 第 ${round} 轮`, ` · Round ${round}`)}</span>
+      {openRun && <button type="button" onClick={() => openRun()}>{t('打开作业', 'Open run')}</button>}
     </header>
     <h4 id={heading}>{goal}</h4>
     <p className="collab-meta">{publication.authorName} · <time dateTime={new Date(publication.createdAt).toISOString()}>
       {new Date(publication.createdAt).toLocaleString(dateLocale)}</time></p>
     <dl className="publication-brief">
       {constraints && <><dt>{t('限制', 'Constraints')}</dt><dd>{constraints}</dd></>}
-      <dt>{t('验收标准', 'Acceptance criteria')}</dt><dd>{acceptance}</dd>
+      {acceptance && <><dt>{t('验收标准', 'Acceptance criteria')}</dt><dd>{acceptance}</dd></>}
     </dl>
     {planner && <p className="collab-meta">{t('规划 Agent', 'Planner')} · {name(planner.deviceId || planner.targetDeviceId || '')} · {statusLabels[planner.status]}</p>}
     {publication.confirmedAt && <p className="collab-meta">{t('方案已确认', 'Plan confirmed')} · <time dateTime={new Date(publication.confirmedAt).toISOString()}>

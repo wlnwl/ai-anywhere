@@ -35,6 +35,7 @@ import { ApiTaskRunner } from './api-task-runner.js';
 import { CollabFiles } from './collaboration-files.js';
 import { ACTIVITY_INTERVAL_MS, DeviceActivity, deviceActivityPath } from './device-activity.js';
 import { currentWebSocketSource, handleHttpRequest, normalizeUiLanguage } from './http.js';
+import { RoomAttachments } from './room-attachments.js';
 import {
   MAX_FRAME_BYTES,
   createId,
@@ -120,8 +121,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const accounts = (options.requireAccount ?? (process.env.BRIDGE_REQUIRE_ACCOUNT === '1'))
     ? new TeamAccounts(registryPath ? registryPath + '.team.json' : null) : null;
   const sharedFiles = new CollabFiles(registryPath ? registryPath + '.collab-files.json' : null);
+  const roomAttachments = new RoomAttachments(registryPath ? registryPath + '.room-attachments' : null);
   const board: CollaborationBoard = new CollaborationBoard(registryPath ? registryPath + '.collab.json' : null,
-    (projectId, ids) => sharedFiles.resolve(projectId, ids), { agents: agentCatalog, identityForRoute: approvedIdentityForRoute });
+    (projectId, ids) => sharedFiles.resolve(projectId, ids), { agents: agentCatalog, identityForRoute: approvedIdentityForRoute,
+      taskAttachments: (projectId, ids) => roomAttachments.taskText(projectId, ids) });
   const channels = accounts ? options.agentChannels ?? new AgentChannels(registryPath ? registryPath + '.agents.json' : null) : null;
   const testingChannels = new Set<string>();
   const directChats: DirectChats | null = channels ? new DirectChats(registryPath ? registryPath + '.direct' : null,
@@ -307,7 +310,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     return { ok: true };
   }
 
-  const httpServer = createServer((request, response) => {
+  const httpServer = createServer(async (request, response) => {
+    if (request.url?.startsWith('/api/room-attachments/') && await roomAttachments.handle(request, response)) return;
     handleHttpRequest({
       request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins,
     });
@@ -417,6 +421,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
                   largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                   conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
+                  workerReplies: publicationWrite && payload.workerReplies === true,
+                  publicationDelivery: publicationWrite && payload.publicationDelivery === true,
                 });
                 if (result.assignment) activeClaim.set(socket, result.assignment.claimId);
                 if (result.assignment || result.changed) changed = true;
@@ -429,6 +435,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
                 const result = board.pollApproval(meta.deviceId, meta.device.id, payload);
                 data = { decision: result.decision };
+                changed = result.changed;
+              } else if (action === 'collab.workerEvent') {
+                if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                const result = board.workerEvent(meta.deviceId, meta.device.id, payload);
+                data = { reply: result.reply };
                 changed = result.changed;
               } else if (action === 'collab.finish') {
                 data = board.finish(meta.deviceId, meta.device.id, payload);
@@ -466,7 +477,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 changed = true;
               }
             } else if (action === 'collab.list') {
-              data = { ...board.list(), viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              const projectId = typeof payload.projectId === 'string' && board.projectExists(payload.projectId) ? payload.projectId : undefined;
+              data = { ...board.list(), viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');
@@ -518,16 +530,25 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               } else throw new Error('unsupported_relay_action');
             } else if (action === 'collab.taskPatch') {
               data = board.taskPatch(payload.projectId, payload.taskId);
-            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate'].includes(action)) {
+            } else if (action === 'collab.replyWorkerEvent') {
+              data = board.replyWorkerEvent(payload, meta.account?.accountId ?? meta.device.id);
+              changed = true;
+            } else if (action === 'collab.roomAttachmentGrant') {
+              const projectId = payload.projectId;
+              if (typeof projectId !== 'string' || !board.projectExists(projectId)) throw new Error('collab_project_not_found');
+              data = roomAttachments.grant(projectId, () =>
+                socket.readyState === WebSocket.OPEN && clientAuthorized(socket) && board.projectExists(projectId));
+            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate', 'collab.deliverPublication', 'collab.refreshPublicationDelivery', 'collab.archivePublication'].includes(action)) {
               const author = meta.account ? { id: meta.account.accountId, name: meta.account.username } :
                 { id: meta.device.id, name: deviceRegistry.listApproved().find(device => device.role === 'client' && device.id === meta.device.id)?.label || 'Web browser' };
-              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(), approvedIdentityForRoute)
+              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(), approvedIdentityForRoute,
+                payload.attachmentIds === undefined ? [] : roomAttachments.resolve(String(payload.projectId ?? ''), payload.attachmentIds))
                 : board.publication(action, payload, author);
               changed = true;
             } else if (action === 'collab.deleteProject') {
               const projectId = board.deleteProject(payload.projectId);
               // Once the board is committed, a failed file cleanup is safe to retry.
-              try { sharedFiles.removeProject(projectId); }
+              try { sharedFiles.removeProject(projectId); roomAttachments.removeProject(projectId); }
               finally { notifyCollaborators(); }
               data = { ok: true };
             } else if (['collab.files.list', 'collab.files.add', 'collab.files.remove'].includes(action)) {

@@ -1,3 +1,6 @@
+import type { PublicationDeliveryReceipt, PublicationGitHubTarget } from './publication-delivery.js';
+import type { RoomAttachment } from './room-attachments.js';
+
 export type CollabFile = {
   id: string;
   name: string;
@@ -24,6 +27,7 @@ export type CollabRoomMessage = {
   targetDeviceIds: string[];
   explicitTargetDeviceIds?: string[];
   publicationId?: string;
+  attachments?: RoomAttachment[];
   webSearch?: boolean;
   createdAt: number;
 };
@@ -31,6 +35,7 @@ export type CollabRoomMessage = {
 export type CollabStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type PublicationStep = {
   key: string; title: string; assigneeId: string; permission: 'read' | 'write'; paths: string[]; dependsOn: string[]; deliverable: string;
+  attachmentIds?: string[];
 };
 export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; baseline?: string; layout?: Record<string, { x: number; y: number }> };
 export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean;
@@ -41,8 +46,14 @@ export type CollabPublication = {
   coordinatorId?: string; manual?: boolean; mode?: 'compare'; selectedCandidateId?: string;
   plannerTaskId?: string; plan?: PublicationPlan; blocker?: string; canReplan?: boolean;
   round?: number;
+  deliveryTaskId?: string;
+  archivedAt?: number;
 };
 export type CollabReviewEvidence = { deviceId: string | null; reason: string; worktree?: CollabTask['worktree'] };
+export type PublicationWorkerEvent = {
+  id: string; attempt: number; event: 'ask' | 'escalation'; message: string;
+  createdAt: number; reply?: string; repliedAt?: number;
+};
 
 export type CollabTask = {
   id: string;
@@ -63,12 +74,20 @@ export type CollabTask = {
   roomCallerName?: string;
   roomCallDepth?: number;
   publicationId?: string;
-  publicationRole?: 'planner' | 'work' | 'review';
+  publicationRole?: 'planner' | 'work' | 'review' | 'delivery';
   publicationStepKey?: string;
   publicationRound?: number;
   allowedPaths?: string[];
   gitBaseline?: string;
   publicationTests?: { command: string; exitCode: number }[];
+  publicationAttachmentIds?: string[];
+  workerAttempt?: number;
+  workerEvents?: PublicationWorkerEvent[];
+  workerHistory?: {
+    attempt: number; deviceId: string | null; worktree?: CollabTask['worktree']; result: string; completedAt: number;
+  }[];
+  deliveryTarget?: PublicationGitHubTarget;
+  deliveryReceipt?: PublicationDeliveryReceipt;
   reviewOfTaskId?: string;
   reviewEvidence?: CollabReviewEvidence;
   reviewDecision?: 'retry' | 'blocked';
@@ -111,6 +130,7 @@ export type CollabAssignment = {
   claimId: string;
   largePatchesSupported?: boolean;
   allowConflictResolution?: true;
+  workerReplies?: true;
   previousResults: string[];
   review?: CollabReviewEvidence & { taskId: string; title: string; instructions: string; scope?: string; expectedOutput?: string; workflowId?: string };
   resumeWorktree?: CollabTask['worktree'];

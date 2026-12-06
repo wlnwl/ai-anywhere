@@ -13,7 +13,9 @@ import { boundedUtf8 } from './turn-diffs.js';
 import { applyPrerequisitePatches, prepareTaskWorktree, registeredGitBase, worktreeHandoff, type TaskWorktree } from './git-worktree.js';
 import { runClaudeCode } from './claude-code.js';
 import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
-import { PublicationBaselines, publicationAccess, runPublicationAgy, type PublicationWorkspace } from './publication-execution.js';
+import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
+import { deliverPublication, refreshPublicationDelivery } from './publication-delivery.js';
+import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
   'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'>;
@@ -190,7 +192,7 @@ export class CollaborationWorker {
     while (!signal.aborted) {
       if (!this.options.isBusy()) {
         const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
-          publicationRead: true, publicationWrite,
+          publicationRead: true, publicationWrite, workerReplies: true, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,
           collaborationPermissionMode: this.options.collaborationPermissionMode }) as { assignment: CollabAssignment | null; publicationWorkspaces?: PublicationWorkspace[] };
@@ -203,6 +205,7 @@ export class CollaborationWorker {
           let worktreePatchHash: string | undefined;
           let worktreePatch: string | undefined;
           let reviewDecision: string | undefined;
+          let deliveryReceipt: PublicationDeliveryReceipt | undefined;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const publicationTests = assignment.task.publicationId ? [] as {command: string; exitCode: number}[] : undefined;
@@ -215,11 +218,15 @@ export class CollaborationWorker {
             if (!(await stat(cwd)).isDirectory()) throw new Error('project_directory_required');
             signal.throwIfAborted();
             const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]);
-            if (access === 'read' && assignment.task.gitBaseline &&
+            const refreshDelivery = assignment.task.publicationRole === 'delivery' && !!assignment.task.deliveryReceipt?.pr;
+            if (access === 'read' && !refreshDelivery && assignment.task.gitBaseline &&
                 (await registeredGitBase(cwd, taskSignal))?.initial !== assignment.task.gitBaseline) {
               throw new Error('collab_publication_baseline_mismatch');
             }
-            if (assignment.task.reviewOfTaskId || assignment.review) {
+            if (refreshDelivery) {
+              deliveryReceipt = await refreshPublicationDelivery(cwd, assignment.task, taskSignal);
+              result = 'Git commit: ' + deliveryReceipt.commit;
+            } else if (assignment.task.reviewOfTaskId || assignment.review) {
               if (this.options.runtimeName !== 'antigravity' || !assignment.review || assignment.review.taskId !== assignment.task.reviewOfTaskId) {
                 throw new Error('collab_agy_review_assignment_invalid');
               }
@@ -268,8 +275,42 @@ export class CollaborationWorker {
               if (access === 'write') {
                 for (const allowed of assignment.task.allowedPaths!) resolveAllowedWorkspace([taskCwd], join(taskCwd, allowed));
               }
-              result = await run();
-              if (tree) {
+              if (assignment.task.publicationRole === 'delivery') {
+                if (!tree) throw new Error('collab_delivery_invalid_assignment');
+                deliveryReceipt = await deliverPublication(tree, assignment.task, taskSignal);
+                result = 'Git commit: ' + deliveryReceipt.commit;
+              } else {
+                const originalPrompt = taskPrompt(assignment, tree);
+                const workerReplies = assignment.workerReplies === true && !!tree;
+                let prompt = workerReplies ? originalPrompt + '\n\n' + workerReplyPrompt : originalPrompt;
+                const answers: { event: string; message: string; reply: string }[] = [];
+                for (;;) {
+                  result = await run(prompt);
+                  const report = workerReplies ? workerReport(result) : undefined;
+                  if (!report) break;
+                  if (report.event === 'worker_done') {
+                    result = report.message;
+                    break;
+                  }
+                  const eventId = randomUUID();
+                  for (;;) {
+                    taskSignal.throwIfAborted();
+                    const response = await this.request('collab.workerEvent', {
+                      projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, eventId, ...report,
+                    });
+                    taskSignal.throwIfAborted();
+                    if (typeof response.reply === 'string') {
+                      answers.push({ ...report, reply: response.reply });
+                      break;
+                    }
+                    await delay(3000, undefined, { signal: taskSignal });
+                  }
+                  prompt = originalPrompt + '\n\n' + workerReplyPrompt + '\n\n' +
+                    'Continue the same assigned task in this worktree. These are the recorded questions and their answers. The original permissions still apply.\n' +
+                    JSON.stringify(answers);
+                }
+              }
+              if (tree && !deliveryReceipt) {
                 const handoff = await worktreeHandoff(tree, result, taskSignal, access === 'write' ? assignment.task.allowedPaths : undefined);
                 result = handoff.result;
                 worktreePatchHash = handoff.worktreePatchHash;
@@ -295,6 +336,7 @@ export class CollaborationWorker {
             projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId,
             status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
             ...(publicationTests && { publicationTests }),
+            ...(deliveryReceipt && { deliveryReceipt }),
             ...(worktreePatchHash ? { worktreePatchHash } : {}),
             ...(worktreePatch ? { worktreePatch } : {}), ...(reviewDecision ? { reviewDecision } : {}),
           });

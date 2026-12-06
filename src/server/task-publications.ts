@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentMentionTarget } from '../shared/agent-mentions.js';
 import type { CollabProject, CollabPublication, CollabTask, PublicationAgent } from '../shared/collaboration.js';
+import type { PublicationGitHubTarget } from '../shared/publication-delivery.js';
 import { parsePublicationPlan, publicationMemberIssue, publicationPlannerBlocker } from '../shared/publication-plan.js';
 
 export type PubMember = AgentMentionTarget & PublicationAgent;
@@ -134,6 +135,7 @@ export function executePublication(project: CollabProject, pub: CollabPublicatio
     task.publicationStepKey = step.key;
     task.publicationRound = pub.round;
     task.expectedOutput = step.deliverable;
+    if (step.attachmentIds?.length) task.publicationAttachmentIds = step.attachmentIds;
     task.scope = step.paths.join('\n');
     task.prerequisiteIds = step.dependsOn.map((k) => ids.get(k)!);
     if (step.permission === 'write') {
@@ -159,4 +161,19 @@ export function queuePublicationReview(project: CollabProject, pub: CollabPublic
   review.prerequisiteIds = taskIds;
   review.publicationRound = pub.round;
   project.tasks.push(review);
+}
+
+export function queuePublicationDelivery(project: CollabProject, pub: CollabPublication, sources: CollabTask[], target?: PublicationGitHubTarget) {
+  const writer = sources[0];
+  const task = taskFor(pub, 'delivery', writer.targetDeviceId!, pub.goal);
+  task.publicationRound = pub.round;
+  task.title = 'Delivery · ' + pub.goal.slice(0, 145);
+  task.allowedPaths = [...new Set(sources.flatMap(source => source.allowedPaths ?? []))];
+  task.gitBaseline = pub.plan!.baseline;
+  task.workspaceEdits = true;
+  task.worktreeMode = 'required';
+  task.prerequisiteIds = sources.map(source => source.id);
+  task.deliveryTarget = target;
+  pub.deliveryTaskId = task.id;
+  project.tasks.push(task);
 }

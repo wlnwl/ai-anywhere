@@ -2,6 +2,12 @@ export const ROOM_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
 export const ROOM_ATTACHMENT_MAX_PROJECT_BYTES = 64 * 1024 * 1024;
 export const ROOM_ATTACHMENT_MAX_FILES = 64;
 export const ROOM_ATTACHMENT_MAX_PER_MESSAGE = 8;
+export const ROOM_ATTACHMENT_MAX_TASK_FILES = 4;
+export const ROOM_ATTACHMENT_MAX_TASK_BYTES = 64 * 1024;
+
+export function isRoomTaskText(attachment: Pick<RoomAttachment, 'name' | 'size'>) {
+  return attachment.size <= 32 * 1024 && /\.(?:txt|md|log|csv|json|ya?ml)$/i.test(attachment.name);
+}
 
 /** This metadata can travel with a room message. The grant and the file bytes stay out of it. */
 export type RoomAttachment = {

@@ -42,10 +42,10 @@ export class PublicationBaselines {
 
 export function publicationAccess(task: CollabTask, canWrite: boolean) {
   if (!task.publicationId && !task.publicationRole) return undefined;
-  if (!task.publicationId || !['work','review','planner'].includes(task.publicationRole ?? '') || task.roomMessageId ||
+  if (!task.publicationId || !['work','review','planner','delivery'].includes(task.publicationRole ?? '') || task.roomMessageId ||
       task.reviewOfTaskId || task.resumeAfterReviewId || task.webSearch) throw new Error('collab_publication_invalid_assignment');
   if (task.workspaceEdits === false && task.worktreeMode === 'off') return 'read';
-  if (!canWrite || task.publicationRole !== 'work' || task.workspaceEdits !== true || task.worktreeMode !== 'required' ||
+  if (!canWrite || (task.publicationRole !== 'work' && task.publicationRole !== 'delivery') || task.workspaceEdits !== true || task.worktreeMode !== 'required' ||
       !gitCommit.test(task.gitBaseline ?? '') || !task.allowedPaths?.length) throw new Error('collab_publication_invalid_assignment');
   for (const p of task.allowedPaths) if (publicationPath(p) !== p) throw new Error('collab_publication_invalid_path');
   return 'write';
@@ -65,6 +65,25 @@ export function observedPublicationTest(raw: unknown, exitCode: unknown) {
 const run = promisify(execFile);
 export function publicationEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('BRIDGE_')));
+}
+
+export const workerReplyPrompt = [
+  'If you need a decision before you can continue, end with a single JSON object {"event":"ask","message":"your specific question"}.',
+  'If the task is blocked by access, permissions, scope, or another dependency, end with {"event":"escalation","message":"what is blocked and the decision needed"}.',
+  'When finished, provide your normal handoff or {"event":"worker_done","message":"your changes and verification"}.',
+].join('\n');
+
+export function workerReport(result: string): { event: 'ask' | 'escalation' | 'worker_done'; message: string } | undefined {
+  const text = result.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text);
+  const raw = fenced?.[1] ?? text;
+  if (!raw.startsWith('{')) return;
+  try {
+    const { event, message } = JSON.parse(raw) ?? {};
+    if ((event === 'ask' || event === 'escalation' || event === 'worker_done') && typeof message === 'string' && message.trim()) {
+      return { event, message: message.trim().slice(0, event === 'worker_done' ? 6000 : 1200) };
+    }
+  } catch { return undefined; }
 }
 
 export function publicationAgyArgs(cwd: string, paths: string[]) {

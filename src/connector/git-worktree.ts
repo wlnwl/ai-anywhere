@@ -11,13 +11,14 @@ const run = promisify(execFile);
 const inlineBudget = 16 * 1024;
 export type TaskWorktree = { path: string; branch: string; base: string; gitDir: string; inheritedTree?: string; integrated?: boolean };
 type GitError = Error & { code?: string | number; stderr?: Buffer; stdout?: Buffer };
-type GitOptions = { maxBuffer?: number; index?: string; input?: string | Buffer };
+type GitOptions = { maxBuffer?: number; index?: string; input?: string | Buffer; commitDate?: string };
 
 // Housekeeping must use this checkout even if the connector was launched from a Git hook.
 export function git(cwd: string, args: string[], signal: AbortSignal, options: GitOptions = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
   Object.assign(env, { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' });
   if (options.index) env.GIT_INDEX_FILE = options.index;
+  if (options.commitDate) Object.assign(env, { GIT_AUTHOR_DATE: options.commitDate, GIT_COMMITTER_DATE: options.commitDate });
   const command = run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], {
     cwd, env, signal, encoding: 'buffer', windowsHide: true, maxBuffer: options.maxBuffer ?? 1024 * 1024,
   });

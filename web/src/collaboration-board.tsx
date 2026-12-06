@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { CollabMember, CollabProject } from '../../src/shared/collaboration';
+import type { CollabMember, CollabProject, PublicationAgent } from '../../src/shared/collaboration';
 import { CollaborationRoom } from './collaboration-room';
 import { publicationIssue } from './room-publication';
+import { PublicationWorkbench } from './publication-workbench';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
 import { BotArkPanel } from './botark-panel';
@@ -17,7 +18,7 @@ import { WorkspaceSuiteControl } from './workbench-suite';
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
-type CatalogEntry = { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
+type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
 type BoardProps = Devices & { view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
 
@@ -40,7 +41,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_mention_ambiguous') return t('多个项目成员使用这个名称。请从 @ 候选列表选择具体成员。', 'Several project members use this name. Choose a member from the @ suggestions.');
   if (code === 'collab_mention_unknown' || code === 'collab_mention_invalid') return t('请从 @ 候选列表选择已启用的项目成员。', 'Choose an enabled project member from the @ suggestions.');
   if (code === 'collab_web_search_unavailable') return t('请选择支持联网搜索的 Agent。', 'Choose an agent that supports web search.');
-  if (code.startsWith('collab_publication_') || code === 'git_baseline_missing' || code === 'workspace_unavailable') return publicationIssue(code);
+  if (/^collab_(publication|delivery|worker)_|^room_attachment_/.test(code) || code === 'git_baseline_missing' || code === 'workspace_unavailable') return publicationIssue(code);
   return code;
 }
 
@@ -67,6 +68,10 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   function selectProject(id: string) {
     setSelectedId(id);
     const url = new URL(window.location.href);
+    if (url.searchParams.get('project') !== id) {
+      url.searchParams.delete('run');
+      url.searchParams.delete('run-view');
+    }
     if (id) url.searchParams.set('project', id);
     else url.searchParams.delete('project');
     window.history.replaceState(window.history.state, '', url);
@@ -79,7 +84,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean }>('collab.list', {}).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean }>('collab.list', { projectId: selectedId }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
@@ -89,7 +94,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
       }
     }).catch(error => { if (current) setReadError(errorLabel(error)); });
     return () => { current = false; };
-  }, [request, revision, refresh, relayOnline]);
+  }, [request, revision, refresh, relayOnline, selectedId]);
 
   const commit: Commit = async (action, payload) => {
     if (mutating.current || !relayOnline) return;
@@ -202,7 +207,9 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
 }) {
-  const [tab, setTab] = useState<'room' | 'tasks' | 'settings'>('room');
+  const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
+  const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
+  const [tab, setTab] = useState<'room' | 'runs' | 'tasks' | 'settings'>(() => runId ? 'runs' : 'room');
   const [taskDraft, setTaskDraft] = useState<{ text: string; target?: string }>();
   const titleField = useRef<HTMLInputElement>(null);
   const [fileIds, setFileIds] = useState<string[]>([]);
@@ -240,6 +247,9 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     if (isBotArkProvider(channel.provider)) return t('已绑定 BotArk 账号', 'BotArk account linked');
     return channel.provider === 'dot' ? t('已配置事件桥', 'Event bridge configured') : t('API 已启用', 'API enabled');
   };
+  const runAgents = catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id))
+    .map(agent => ({ ...agent, name: name(agent.id), online: agent.online ?? onlineIds.includes(agent.id) }));
+  const coordinators = runAgents.filter(agent => agent.online && agent.publicationRead);
   const tasks = project.tasks.filter(task => !task.roomMessageId && !task.publicationId).sort((a, b) => b.createdAt - a.createdAt);
   const loadPatch = async (taskId: string) => (await request<{content: string}>('collab.taskPatch', { projectId: project.id, taskId })).content;
 
@@ -277,21 +287,44 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     setTaskMode('simple');
     setTab('tasks');
   }
+  function openRun(id: string, section?: 'execution') {
+    setRunId(id);
+    setRunExecution(section === 'execution');
+    setTab('runs');
+    if (!window.location?.href) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set('run', id);
+    if (section) url.searchParams.set('run-view', section);
+    else url.searchParams.delete('run-view');
+    window.history.replaceState(window.history.state, '', url);
+  }
+  function selectTab(value: typeof tab) {
+    setTab(value);
+    if (value === 'runs' && runId) openRun(runId, runExecution ? 'execution' : undefined);
+    else if (value !== 'runs' && window.location?.href) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('run');
+      url.searchParams.delete('run-view');
+      window.history.replaceState(window.history.state, '', url);
+    }
+  }
   useEffect(() => {
     if (tab === 'tasks' && taskDraft) titleField.current?.focus();
   }, [taskDraft, tab]);
 
   return <>
     <nav className="workspace-tabs" aria-label={t('项目视图', 'Project views')}>
-      {([['room', t('聊天室', 'Chat room')], ['tasks', t('任务', 'Tasks')], ['settings', t('项目设置', 'Project settings')]] as const)
-        .map(([value, label]) => <button key={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => setTab(value)}>
-          {label}{value === 'tasks' && <span>{tasks.length}</span>}</button>)}
+      {([['room', t('聊天室', 'Chat room')], ['runs', t('运行', 'Runs')], ['tasks', t('任务', 'Tasks')], ['settings', t('项目设置', 'Project settings')]] as const)
+        .map(([value, label]) => <button key={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => selectTab(value)}>
+          {label}{value === 'tasks' && <span>{tasks.length}</span>}{value === 'runs' && <span>{project.publications?.length ?? 0}</span>}</button>)}
     </nav>
     <div hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
-      configure={() => setTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
+      configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
       agents={catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
         ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: onlineIds.includes(agent.id),
       }))} /></div>
+    {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={runAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
+      selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch} />}
     <section hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
       loadPatch={loadPatch}
@@ -352,6 +385,15 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     <section className="collab-section">
       <h3>{t('执行设备', 'Workers')}</h3>
       <button type="button" className="collab-add-agent" onClick={connectAgent}>{t('连接其他 Agent', 'Connect another agent')}</button>
+      <label>{t('项目总指挥', 'Project coordinator')}
+        <select value={project.coordinatorId ?? ''} disabled={busy || !canManageChannels}
+          onChange={event => void commit('collab.configureCoordinator', { projectId: project.id, coordinatorId: event.target.value || null })}>
+          <option value="">{t('由工作台自动选择', 'Select automatically')}</option>
+          {project.coordinatorId && !coordinators.some(agent => agent.id === project.coordinatorId) &&
+            <option value={project.coordinatorId}>{name(project.coordinatorId)} · {availability(project.coordinatorId)}</option>}
+          {coordinators.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        </select>
+      </label>
       <label>{t('失败任务复查节点', 'Reviewer for failed tasks')}
         <select value={project.reviewDeviceId || ''} disabled={busy || (!reviewers.length && !project.reviewDeviceId) ||
           tasks.some(task => task.reviewOfTaskId && task.status === 'running')}

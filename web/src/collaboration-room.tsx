@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { defaultRoomResponders, isAutoRoomResponder, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject } from '../../src/shared/collaboration';
+import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { MessageMarkdown } from './message-markdown';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
+import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 
 export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean };
@@ -20,7 +22,8 @@ type RoomProps = {
   assign(text: string, deviceId?: string): void;
   configure(): void;
   connectPersonal?: () => void;
-  openRun?(id: string): void;
+  openRun?(id: string, section?: 'execution'): void;
+  request?: RoomAttachmentRequest;
 };
 
 const timeFormat = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -30,8 +33,14 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun }: RoomProps) {
+export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, request }: RoomProps) {
   const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const attachmentAccess = useRoomAttachmentAccess(project.id, request);
+  const [browsingFiles, setBrowsingFiles] = useState(false);
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const historyId = useId();
   const [selected, setSelected] = useState<string[]>([]);
   const [webSearch, setWebSearch] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
@@ -51,6 +60,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const activeOption = choices[activeChoice] ?? choices[0];
   const messages = project.roomMessages || [];
   const replies = project.tasks.filter(task => task.roomMessageId);
+  const coordinatorId = project.coordinatorId;
   let mentions: string[] = [];
   let problem = '';
   try {
@@ -65,10 +75,11 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   }
   const invited = [...new Set([...selected, ...mentions])];
   const targets = agents.filter(agent => invited.includes(agent.id));
-  const autoTargets = invited.length ? [] : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS);
+  const filesOnly = attachments.length > 0 && !text.trim();
+  const autoTargets = invited.length || filesOnly ? [] : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS);
   if (invited.length > COLLAB_ROOM_MAX_TARGETS) problem = t(`一条消息最多邀请 ${COLLAB_ROOM_MAX_TARGETS} 个成员。`, `Invite up to ${COLLAB_ROOM_MAX_TARGETS} members per message.`);
   const searchAvailable = !problem && targets.length === invited.length && targets.length > 0 && targets.every(agent => agent.webSearch);
-  const canSend = !busy && !sending && !!text.trim() && !problem && targets.length === invited.length;
+  const canSend = !busy && !sending && !uploading && (!!text.trim() || filesOnly) && !problem && targets.length === invited.length;
   useEffect(() => {
     const pane = timeline.current;
     if (pane && pinned.current) pane.scrollTop = pane.scrollHeight;
@@ -77,14 +88,15 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!canSend) return;
-    const payload = { projectId: project.id, text, targetDeviceIds: invited, ...(webSearch && searchAvailable && { webSearch: true }) };
+    const payload = { projectId: project.id, text, targetDeviceIds: invited, ...(webSearch && searchAvailable && { webSearch: true }),
+      ...(attachments.length > 0 && { attachmentIds: attachments.map(file => file.id) }) };
     const signature = JSON.stringify(payload);
     if (sent.current.signature !== signature) sent.current = { signature, id: crypto.randomUUID() };
     setSending(true);
     const result = await commit('collab.room.send', { ...payload, messageId: sent.current.id });
     setSending(false);
     if (result) {
-      setText(''); setSelected([]); setWebSearch(false); setDraft(null); sent.current.signature = ''; pinned.current = true;
+      setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); sent.current.signature = ''; pinned.current = true;
       if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
       input.current?.focus();
     }
@@ -93,6 +105,18 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   function toggleAgent(id: string) {
     setWebSearch(false);
     setSelected(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
+  }
+
+  function closeHistory(messageId?: string) {
+    setBrowsingFiles(false);
+    if (messageId) pinned.current = false;
+    requestAnimationFrame(() => {
+      const original = messageId && document.getElementById(historyId + '-message-' + messageId);
+      if (original) {
+        original.focus({ preventScroll: true });
+        original.scrollIntoView?.({ block: 'center' });
+      } else historyButton.current?.focus();
+    });
   }
 
   function mentionAtCaret(field: HTMLTextAreaElement) {
@@ -151,14 +175,18 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   }
 
   return <section className="project-room" aria-label={t('项目聊天室', 'Project chat room')}>
-    <div className="room-conversation">
+    <div className={'room-conversation' + (browsingFiles ? ' room-browsing-files' : '')}>
       <header className="room-heading"><div><span className="room-hash" aria-hidden="true">#</span>
         <h3>{t('共同聊天室', 'Shared chat')}</h3></div>
-        <div className="room-header-actions"><button type="button" ref={publishButton} disabled={publishing || busy || sending}
-          aria-expanded={publishing} onClick={() => setPublishing(true)}>{t('发布任务', 'Publish task')}</button>
+        <div className="room-header-actions"><button type="button" ref={publishButton} disabled={publishing || busy || sending || uploading}
+          aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>
+          <button type="button" ref={historyButton} aria-expanded={browsingFiles} aria-controls={browsingFiles ? historyId : undefined}
+            onClick={() => browsingFiles ? closeHistory() : setBrowsingFiles(true)}>{t('附件历史', 'Attachment history')}</button>
           <button type="button" className="room-show-people" aria-expanded={showPeople} onClick={() => setShowPeople(!showPeople)}>
             {t('参与 Agent', 'Agents')} · {agents.length}</button></div>
       </header>
+      {browsingFiles && <RoomAttachmentHistory id={historyId} messages={messages} access={attachmentAccess}
+        jump={closeHistory} close={() => closeHistory()} />}
       <div ref={timeline} className="room-history" role="log" aria-label={t('讨论记录', 'Conversation history')} aria-live="polite"
         onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 54; }}>
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
@@ -166,17 +194,18 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           <p>{t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p></div>}
         {messages.map(message => {
           const publication = message.publicationId && project.publications?.find(item => item.id === message.publicationId);
-          if (publication) return <article key={message.id} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
+          if (publication) return <article key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
             tasks={project.tasks.filter(task => task.publicationId === publication.id)} viewerId={viewerId}
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
-            openRun={openRun ? () => openRun(publication.id) : undefined} /></article>;
-          return <article className="room-thread" key={message.id}>
+            openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
+          return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
           <div className="room-post">
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
             <div className="room-post-body"><div className="room-byline"><strong>{message.authorName}</strong>
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
-              <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button></div>
-              <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>
+              {message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
+              {message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
+              {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} />}
             </div>
           </div>
           {replies.filter(reply => reply.roomMessageId === message.id).map(reply => {
@@ -204,8 +233,12 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
         </article>;
         })}
       </div>
-      {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit} close={published => {
+      {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
+        runOptions={coordinatorId ? { coordinatorId, coordinatorName: memberName?.(coordinatorId) ||
+          agents.find(agent => agent.id === coordinatorId)?.name || coordinatorId } : undefined}
+        close={(published, id) => {
         setPublishing(false);
+        if (published && id && coordinatorId && openRun) { openRun(id); return; }
         if (published) pinned.current = true;
         requestAnimationFrame(() => {
           if (published && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
@@ -279,6 +312,9 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           </div>}
         </div>
         {problem && <p className="collab-error" id={hintId} role="status">{problem}</p>}
+        {attachmentAccess && <RoomAttachmentPicker access={attachmentAccess} files={attachments} busy={busy || sending}
+          uploading={uploading} setUploading={setUploading} add={file => setAttachments(current => [...current, file])}
+          remove={id => setAttachments(current => current.filter(file => file.id !== id))} />}
         <div className="room-actions">
           <button className="room-mention" type="button" aria-haspopup="listbox" aria-expanded={!!draft} aria-controls={draft ? listId : undefined}
             disabled={sending || !agents.length} onMouseDown={event => event.preventDefault()} onClick={openPicker}>{t('@ 提及成员', '@ Mention member')}</button>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { RoomAttachments } from '../src/server/room-attachments.js';
+import { CollaborationBoard } from '../src/server/collaboration-board.js';
 import {
   ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_FILES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, type RoomAttachment,
 } from '../src/shared/room-attachments.js';
@@ -44,6 +45,48 @@ function uploadHeaders(token: string, name: string) {
     'x-attachment-name': encodeURIComponent(name),
   };
 }
+
+test('a confirmed Run sends only a step’s selected UTF-8 room attachments to its assigned worker', async t => {
+  const host = await serve(t);
+  const agents = ['worker', 'reviewer'].map(id => ({ id, name: id, aliases: [], online: true, publicationRead: true }));
+  const identity = (id: string) => 'key-' + id;
+  const board = new CollaborationBoard(null, () => [], { agents: () => agents, identityForRoute: identity,
+    taskAttachments: (projectId, ids) => host.store.taskText(projectId, ids) });
+  const projectId = board.edit('collab.createProject', { name: 'Orca attachments' }, identity).project.id;
+  for (const { id } of agents) board.edit('collab.configureMember', { projectId, deviceId: id, workspace: '/workspace', enabled: true }, identity);
+  const upload = async (id: string, name: string, body: string | Uint8Array<ArrayBuffer>) => {
+    const grant = host.store.grant(id, () => true);
+    const response = await fetch(host.origin + grant.url, { method: 'POST', headers: uploadHeaders(grant.token, name), body });
+    assert.equal(response.status, 201);
+    return (await response.json()).attachment as RoomAttachment;
+  };
+  const first = await upload(projectId, '需求.md', '已核对的数据');
+  const second = await upload(projectId, 'unselected.txt', 'Only the chat can see this');
+  const binary = await upload(projectId, 'fake.txt', Uint8Array.of(255));
+  const unrelated = await upload('other-project', 'other.txt', 'Belongs to another project');
+  const author = { id: 'owner', name: 'Owner' };
+  board.sendRoomMessage({ projectId, messageId: randomUUID(), text: '' }, author, agents, identity, [first, second, binary]);
+  const publicationId = randomUUID();
+  board.publication('collab.publishTask', { projectId, messageId: publicationId, goal: 'Read the project note', manual: true }, author);
+  const step = { key: 'read', title: 'Read the note', assigneeId: 'worker', permission: 'read', paths: [], dependsOn: [], deliverable: 'Summary' };
+  const save = (id: string) => board.publication('collab.updatePublicationPlan', { projectId, publicationId, revision: 1,
+    plan: { reviewerId: 'reviewer', steps: [{ ...step, attachmentIds: [id] }] } }, author);
+  assert.throws(() => save(unrelated.id), /room_attachment_not_found/);
+  assert.throws(() => save(binary.id), /room_attachment_task_text_required/);
+  save(first.id);
+  host.restart();
+  board.publication('collab.confirmPublication', { projectId, publicationId, revision: 2 }, author);
+  const worker = board.claim('worker', identity('worker'), true, { publicationRead: true }).assignment!;
+  assert.deepEqual(worker.task.publicationAttachmentIds, [first.id]);
+  assert.deepEqual(worker.files, [{ id: first.id, name: '需求.md', text: '已核对的数据' }]);
+  board.finish('worker', identity('worker'), { projectId, taskId: worker.task.id, claimId: worker.claimId, status: 'completed', result: 'Summary' });
+  const reviewer = board.claim('reviewer', identity('reviewer'), true, { publicationRead: true }).assignment!;
+  assert.deepEqual(reviewer.files, []);
+  assert.throws(() => board.publication('collab.archivePublication', { projectId, publicationId, revision: 2 }, author), /not_ready/);
+  board.finish('reviewer', identity('reviewer'), { projectId, taskId: reviewer.task.id, claimId: reviewer.claimId,
+    status: 'completed', result: JSON.stringify({ decision: 'pass', evidence: 'Read-only summary verified' }) });
+  assert.ok(board.publication('collab.archivePublication', { projectId, publicationId, revision: 2 }, author).project.publications?.[0].archivedAt);
+});
 
 test('same-name room attachments keep distinct bytes and metadata through a restart', async t => {
   const host = await serve(t);

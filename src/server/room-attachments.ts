@@ -5,8 +5,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { safeUploadName } from '../shared/file-upload.js';
+import type { CollabFile } from '../shared/collaboration.js';
 import {
   ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_FILES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, ROOM_ATTACHMENT_MAX_PROJECT_BYTES,
+  ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText,
   type RoomAttachment, type RoomAttachmentGrant,
 } from '../shared/room-attachments.js';
 
@@ -85,6 +87,26 @@ export class RoomAttachments {
       const file = files.get(id);
       if (!file) throw new Error('room_attachment_not_found');
       return { ...file.metadata };
+    });
+  }
+
+  taskText(projectId: string, ids: string[]): CollabFile[] {
+    const entries = this.resolve(projectId, ids);
+    if (entries.length > ROOM_ATTACHMENT_MAX_TASK_FILES || entries.some(item => !isRoomTaskText(item)) ||
+        entries.reduce((size, item) => size + item.size, 0) > ROOM_ATTACHMENT_MAX_TASK_BYTES) {
+      throw new Error('room_attachment_task_text_required');
+    }
+    const dir = this.projectDir(projectId);
+    return entries.map(item => {
+      const bytes = dir ? readFileSync(join(dir, item.id, 'content')) : this.files(projectId).get(item.id)!.bytes!;
+      if (bytes.length !== item.size || createHash('sha256').update(bytes).digest('hex') !== item.sha256) {
+        throw new Error('room_attachment_task_integrity');
+      }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        if (text.includes('\0')) throw new Error('binary');
+        return { id: item.id, name: item.name, text };
+      } catch { throw new Error('room_attachment_task_text_required'); }
     });
   }
 

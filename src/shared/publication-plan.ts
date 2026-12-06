@@ -1,5 +1,6 @@
 import type { AgentMentionTarget } from './agent-mentions.js';
 import type { PublicationAgent, PublicationPlan, PublicationStep } from './collaboration.js';
+import { ROOM_ATTACHMENT_MAX_TASK_FILES } from './room-attachments.js';
 
 type Member = AgentMentionTarget & PublicationAgent;
 export const gitCommit = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
@@ -83,7 +84,7 @@ export function parsePublicationPlan(text: string, members: readonly Member[], m
   return validatePublicationPlan(publicationResponse(text), members, mode);
 }
 
-export function validatePublicationPlan(input: unknown, members: readonly Member[], mode?: 'compare'): PublicationPlan {
+export function validatePublicationPlan(input: unknown, members: readonly Member[], mode?: 'compare', allowAttachments = false): PublicationPlan {
   const plan = record(input, ['steps', 'reviewerId', 'baseline', 'layout']);
   const reviewerId = line(plan.reviewerId, 128);
   const reviewerIssue = publicationMemberIssue(
@@ -93,7 +94,9 @@ export function validatePublicationPlan(input: unknown, members: readonly Member
   if (reviewerIssue) throw new Error(reviewerIssue);
   let baseline: string | undefined;
   const steps = array(plan.steps, 8).map((input): PublicationStep => {
-    const step = record(input, ['key', 'title', 'assigneeId', 'permission', 'paths', 'dependsOn', 'deliverable']);
+    const fields = ['key', 'title', 'assigneeId', 'permission', 'paths', 'dependsOn', 'deliverable'];
+    if (allowAttachments) fields.push('attachmentIds');
+    const step = record(input, fields);
     const key = line(step.key, 32),
       assigneeId = line(step.assigneeId, 128);
     if (!/^[A-Za-z0-9_-]+$/.test(key) || (step.permission !== 'read' && step.permission !== 'write'))
@@ -109,6 +112,7 @@ export function validatePublicationPlan(input: unknown, members: readonly Member
       if (baseline && base !== baseline) throw new Error('collab_publication_baseline_mismatch');
       baseline = base;
     }
+    const attachmentIds = step.attachmentIds === undefined ? [] : [...new Set(array(step.attachmentIds, ROOM_ATTACHMENT_MAX_TASK_FILES).map(id => line(id, 36)))];
     return {
       key,
       assigneeId,
@@ -116,7 +120,8 @@ export function validatePublicationPlan(input: unknown, members: readonly Member
       title: line(step.title, 160),
       deliverable: line(step.deliverable, 2000),
       paths,
-      dependsOn: [...new Set(array(step.dependsOn, 8).map((v) => line(v, 32)))]
+      dependsOn: [...new Set(array(step.dependsOn, 8).map((v) => line(v, 32)))],
+      ...(attachmentIds.length > 0 && { attachmentIds })
     };
   });
   if (!steps.length || new Set(steps.map((s) => s.key)).size !== steps.length)
@@ -135,9 +140,11 @@ export function validatePublicationPlan(input: unknown, members: readonly Member
   }
   if (mode === 'compare') {
     const scope = [...steps[0].paths].sort();
+    const attachments = JSON.stringify([...(steps[0].attachmentIds ?? [])].sort());
     if (steps.length < 2 || new Set(steps.map(step => step.assigneeId)).size !== steps.length ||
         steps.some(step => step.permission !== 'write' || step.dependsOn.length ||
-          step.paths.length !== scope.length || [...step.paths].sort().some((path, i) => path !== scope[i]))) {
+          step.paths.length !== scope.length || [...step.paths].sort().some((path, i) => path !== scope[i]) ||
+          JSON.stringify([...(step.attachmentIds ?? [])].sort()) !== attachments)) {
       throw new Error('collab_publication_invalid_candidates');
     }
     return { steps, reviewerId, baseline, ...(layout && { layout }) };
