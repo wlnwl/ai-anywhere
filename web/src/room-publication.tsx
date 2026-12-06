@@ -7,42 +7,60 @@ import { dateLocale, t } from './i18n';
 
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
 
-export function PublicationForm({ projectId, busy, commit, close }: {
-  projectId: string; busy: boolean; commit: Commit; close(published: boolean): void;
+export function PublicationForm({ projectId, busy, commit, close, runOptions }: {
+  projectId: string; busy: boolean; commit: Commit; close(published: boolean, id?: string): void;
+  runOptions?: { coordinatorId?: string; coordinatorName?: string };
 }) {
   const [goal, setGoal] = useState('');
   const [constraints, setConstraints] = useState('');
   const [acceptance, setAcceptance] = useState('');
+  const [manual, setManual] = useState(false);
+  const [compare, setCompare] = useState(false);
   const [sending, setSending] = useState(false);
   const submission = useRef({ signature: '', id: '' });
-  const canPublish = !busy && !sending && !!goal.trim() && !!acceptance.trim();
+  const canPublish = !busy && !sending && !!goal.trim() && (Boolean(runOptions) || !!acceptance.trim());
   async function publish(event: FormEvent) {
     event.preventDefault();
     if (!canPublish) return;
-    const task = { projectId, goal: goal.trim(), constraints: constraints.trim(), acceptance: acceptance.trim() };
+    const task = { projectId, goal: goal.trim(),
+      ...((!runOptions || constraints.trim()) && { constraints: constraints.trim() }),
+      ...((!runOptions || acceptance.trim()) && { acceptance: acceptance.trim() }),
+      ...(runOptions?.coordinatorId && { coordinatorId: runOptions.coordinatorId }),
+      ...(runOptions && manual && { manual: true }),
+      ...(runOptions && compare && { mode: 'compare' }),
+    };
     const signature = JSON.stringify(task);
     if (submission.current.signature !== signature) submission.current = { signature, id: crypto.randomUUID() };
     setSending(true);
     try {
-      if (await commit('collab.publishTask', { ...task, messageId: submission.current.id })) close(true);
+      if (await commit('collab.publishTask', { ...task, messageId: submission.current.id })) close(true, submission.current.id);
     } finally { setSending(false); }
   }
   return <form className="publication-form collab-fields" aria-label={t('发布团队任务', 'Publish a team task')} onSubmit={publish}>
+    {runOptions?.coordinatorName && <p className="collab-meta">{t('项目总指挥', 'Project coordinator')} · {runOptions.coordinatorName}</p>}
     <label>{t('目标', 'Goal')}<textarea name="goal" autoFocus required maxLength={4000} rows={2} value={goal}
       disabled={sending} onChange={event => setGoal(event.target.value)} /></label>
     <label>{t('限制（可选）', 'Constraints (optional)')}<textarea name="constraints" maxLength={2000} rows={2} value={constraints}
       disabled={sending} onChange={event => setConstraints(event.target.value)} /></label>
-    <label>{t('验收标准', 'Acceptance criteria')}<textarea name="acceptance" required maxLength={2000} rows={2} value={acceptance}
+    <label>{runOptions ? t('验收标准（可选）', 'Acceptance criteria (optional)') : t('验收标准', 'Acceptance criteria')}
+      <textarea name="acceptance" required={!runOptions} maxLength={2000} rows={2} value={acceptance}
       disabled={sending} onChange={event => setAcceptance(event.target.value)} /></label>
+    {runOptions && <div className="run-launch-modes">
+      <label className="collab-check"><input type="checkbox" checked={manual} disabled={sending}
+        onChange={event => setManual(event.target.checked)} />{t('手动画分工方案', 'Build the plan manually')}</label>
+      <label className="collab-check"><input type="checkbox" checked={compare} disabled={sending}
+        onChange={event => setCompare(event.target.checked)} />{t('并行对比候选方案', 'Compare parallel candidates')}</label>
+    </div>}
     <div className="publication-actions"><button type="button" disabled={sending} onClick={() => close(false)}>{t('取消', 'Cancel')}</button>
-      <button className="collab-primary" disabled={!canPublish}>{sending ? t('发布中…', 'Publishing…') : t('发布并生成方案', 'Publish and plan')}</button></div>
+      <button className="collab-primary" disabled={!canPublish}>{sending ? t('发布中…', 'Publishing…')
+        : manual ? t('创建方案草稿', 'Create plan draft') : t('发布并生成方案', 'Publish and plan')}</button></div>
   </form>;
 }
 
-const stages = {
+export const publicationStages: Record<string, string> = {
   planning: t('规划中', 'Planning'), proposed: t('待确认方案', 'Awaiting confirmation'), blocked: t('规划受阻', 'Planning blocked'),
   executing: t('执行中', 'Executing'), completed: t('已完成', 'Completed'),
-} satisfies Record<CollabPublication['status'], string>;
+};
 
 export function publicationIssue(code: string) {
   const labels: Record<string, string> = {
@@ -76,9 +94,11 @@ export function publicationIssue(code: string) {
 type CardProps = {
   projectId: string; publication: CollabPublication; tasks: CollabTask[]; viewerId?: string;
   name: (id: string) => string; busy: boolean; commit: Commit; loadPatch?: (taskId: string) => Promise<string>;
+  openRun?(): void;
+  hidePlanActions?: boolean;
 };
 
-export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch }: CardProps) {
+export function PublicationCard({ projectId, publication, tasks, viewerId, name, busy, commit, loadPatch, openRun, hidePlanActions }: CardProps) {
   const heading = useId();
   const { goal, constraints, acceptance, plan, status, revision } = publication;
   const author = !!viewerId && viewerId === publication.authorId;
@@ -120,7 +140,9 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
 
   return <section className="publication-card" aria-labelledby={heading}>
     <header className="publication-heading"><strong>{t('团队任务', 'Team task')}</strong>
-      <span className={'publication-stage ' + status}>{stages[status]}{round > 1 && t(` · 第 ${round} 轮`, ` · Round ${round}`)}</span></header>
+      <span className={'publication-stage ' + status}>{publicationStages[status] ?? status}{round > 1 && t(` · 第 ${round} 轮`, ` · Round ${round}`)}</span>
+      {openRun && <button type="button" onClick={openRun}>{t('打开作业', 'Open run')}</button>}
+    </header>
     <h4 id={heading}>{goal}</h4>
     <p className="collab-meta">{publication.authorName} · <time dateTime={new Date(publication.createdAt).toISOString()}>
       {new Date(publication.createdAt).toLocaleString(dateLocale)}</time></p>
@@ -158,7 +180,7 @@ export function PublicationCard({ projectId, publication, tasks, viewerId, name,
       {tasks.filter(task => task.publicationRole !== 'planner' && (task.publicationRound ?? 1) === previous).map(task => <div key={task.id}>
         <h6>{task.publicationRole === 'review' ? t('独立复查', 'Independent review') : task.title}</h6>{delivery(task)}</div>)}</details>)}
     {status === 'proposed' && !author && <p className="collab-help">{t('等待发布者确认方案。', 'Waiting for the publisher to confirm the plan.')}</p>}
-    {author && (status === 'proposed' || publication.canReplan) && <div className="publication-actions">
+    {!hidePlanActions && author && (status === 'proposed' || publication.canReplan) && <div className="publication-actions">
       {publication.canReplan && <button type="button" disabled={busy} onClick={() => void commit('collab.replanPublication', address)}>{t('重新规划', 'Replan')}</button>}
       {status === 'proposed' && plan && <button type="button" className="collab-primary" disabled={busy || !!publication.blocker}
         onClick={() => void commit('collab.confirmPublication', address)}>{t('确认方案并开工', 'Confirm plan and start')}</button>}

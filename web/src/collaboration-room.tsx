@@ -20,6 +20,7 @@ type RoomProps = {
   assign(text: string, deviceId?: string): void;
   configure(): void;
   connectPersonal?: () => void;
+  openRun?(id: string): void;
 };
 
 const timeFormat = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -29,7 +30,7 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal }: RoomProps) {
+export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun }: RoomProps) {
   const [text, setText] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [webSearch, setWebSearch] = useState(false);
@@ -167,7 +168,8 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           const publication = message.publicationId && project.publications?.find(item => item.id === message.publicationId);
           if (publication) return <article key={message.id} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
             tasks={project.tasks.filter(task => task.publicationId === publication.id)} viewerId={viewerId}
-            name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch} /></article>;
+            name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
+            openRun={openRun ? () => openRun(publication.id) : undefined} /></article>;
           return <article className="room-thread" key={message.id}>
           <div className="room-post">
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
