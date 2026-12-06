@@ -102,7 +102,9 @@ test('candidate review opens both annotated baseline and two-candidate code with
   const { createRoot } = await import('react-dom/client');
   const { PublicationCandidateReview } = await import('../web/src/publication-candidate-review.js');
   const root = createRoot(document.getElementById('root')!);
-  const aHash = createHash('sha256').update(leftPatch).digest('hex');
+  const extraFile = 'diff --git a/notes/context.md b/notes/context.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes/context.md\n@@ -0,0 +1 @@\n+Candidate context\n';
+  const leftReviewPatch = leftPatch + extraFile;
+  const aHash = createHash('sha256').update(leftReviewPatch).digest('hex');
   const bHash = createHash('sha256').update(rightPatch).digest('hex');
   const base = 'a'.repeat(40);
   const run: CollabPublication = { id: 'run', authorId: 'owner', authorName: 'Owner', goal: 'Compare', constraints: '', acceptance: '',
@@ -120,12 +122,19 @@ test('candidate review opens both annotated baseline and two-candidate code with
   };
   try {
     await act(async () => root.render(createElement(PublicationCandidateReview, { projectId: project.id, candidates, run,
-      viewerId: 'owner', busy: false, loadPatch: async id => id === 'a' ? leftPatch : rightPatch,
+      viewerId: 'owner', busy: false, loadPatch: async id => id === 'a' ? leftReviewPatch : rightPatch,
       commit: async (action, payload) => { messages.push({ action, payload }); return project; },
     })));
     await click('.candidate-diff-modes button:first-child');
     assert.match(document.querySelector('.candidate-diff-code')?.textContent ?? '', /Option A/);
+    assert.deepEqual([...document.querySelectorAll('.candidate-file-marker')].map(file => file.getAttribute('data-change')), ['M', 'A']);
+    await click('.candidate-files button:nth-child(2)');
+    assert.equal(document.querySelector('.candidate-files button[aria-current=true] strong')?.textContent, 'context.md');
+    assert.equal(document.querySelector('.candidate-file-heading')?.textContent, 'notes/context.md');
+    assert.match(document.querySelector('.candidate-diff-code')?.textContent ?? '', /Candidate context/);
+    await click('.candidate-files button:first-child');
     await click('button[aria-label="批注修改后第2行"]');
+    assert.ok(document.querySelector('.candidate-diff-code .candidate-note-form'));
     const field = document.querySelector<HTMLTextAreaElement>('.candidate-note-form textarea')!;
     Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Cover the original flow');
     await act(async () => { field.dispatchEvent(new window.Event('input', { bubbles: true })); });
