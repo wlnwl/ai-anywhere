@@ -1,0 +1,31 @@
+.candidate-diff { display: grid; min-width: 0; gap: 12px; }
+.candidate-diff h5, .candidate-diff p { margin: 0; }
+.candidate-diff-options, .candidate-diff-modes { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.candidate-diff-options label { flex: 1 1 185px; min-width: 0; }
+.candidate-diff label { display: grid; gap: 4px; }
+.candidate-diff select { min-width: 0; width: 100%; }
+.candidate-diff-modes button { min-height: 34px; }
+.candidate-diff button[aria-pressed='true'] { border-color: var(--accent, #8aa6ee); }
+.candidate-diff-code { min-width: 0; overflow-x: auto; border: 1px solid var(--border, #737684); border-radius: 6px; }
+.candidate-code-row { display: flex; align-items: baseline; width: max-content; min-width: 100%; font-size: .8rem; }
+.candidate-code-row code { white-space: pre; padding-inline: .5rem; }
+.candidate-line-number { display: inline-flex; justify-content: end; min-width: 4.5ch; padding-inline: .25rem; opacity: .85; flex: none; }
+.candidate-line-number button { min-height: 1.55rem; border: 1px solid transparent; background: none; padding: 0 .15rem; font: inherit; cursor: pointer; }
+.candidate-line-number button:hover, .candidate-line-number button:focus-visible { text-decoration: underline; opacity: 1; }
+.candidate-code-row[data-change='add'] { background: color-mix(in srgb, #18875c 18%, transparent); }
+.candidate-code-row[data-change='remove'] { background: color-mix(in srgb, #cb5562 18%, transparent); }
+.candidate-hunk { display: block; padding: .25rem .5rem; background: color-mix(in srgb, var(--accent, #8aa6ee) 14%, transparent); font-size: .8rem; }
+.candidate-file-meta { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.candidate-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.candidate-pair-heading { word-break: break-word; }
+.candidate-note-form { display: grid; gap: 6px; }
+.candidate-note-form textarea { width: 100%; }
+.candidate-notes { display: grid; gap: 8px; margin: 0; padding-inline-start: 1.5rem; }
+.candidate-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.candidate-notes-history summary { cursor: pointer; }
+
+@media (max-width: 480px) {
+  .candidate-diff-options label, .candidate-diff-modes { flex-basis: 100%; }
+  .candidate-diff select, .candidate-note-form textarea { font-size: max(16px, 1rem); }
+  .candidate-line-number button { min-height: 1.9rem; }
+}

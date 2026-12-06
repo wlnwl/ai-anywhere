@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { CollaborationBoard } from '../src/server/collaboration-board.js';
+import { comparePublicationFile, parsePublicationPatch } from '../src/shared/publication-review.js';
+
+const header = 'diff --git a/feature.txt b/feature.txt\n--- a/feature.txt\n+++ b/feature.txt\n';
+const leftPatch = header + '@@ -1,3 +1,4 @@\n One\n-Two\n+Option A\n+One more line\n Three\n';
+const rightPatch = header + '@@ -1,3 +1,2 @@\n One\n-Two\n-Three\n+Option B\n\\ No newline at end of file\n';
+
+test('candidate comparison reconstructs overlapping edits from the common source and maintains line numbers', () => {
+  const [left] = parsePublicationPatch(leftPatch);
+  const [right] = parsePublicationPatch(rightPatch);
+  assert.deepEqual(left.hunks[0].rows[1], { before: 2, text: 'Two' });
+  assert.deepEqual(right.hunks[0].rows.at(-1), { after: 2, text: 'Option B', noNewline: true });
+  assert.deepEqual(comparePublicationFile(left, right), [{ leftStart: 2, rightStart: 2,
+    left: [{ text: 'Option A' }, { text: 'One more line' }, { text: 'Three' }], right: [{ text: 'Option B', noNewline: true }] }]);
+  assert.deepEqual(comparePublicationFile(left, left), []);
+  const [addition] = parsePublicationPatch('diff --git a/add b/add\n--- /dev/null\n+++ b/add\n@@ -0,0 +1,2 @@\n+intro\n+last\n');
+  assert.deepEqual(comparePublicationFile(addition), [{ leftStart: 1, rightStart: 1,
+    left: [{ text: 'intro' }, { text: 'last' }], right: [] }]);
+  assert.equal(parsePublicationPatch('diff --git "a/\u00e9.txt" "b/\\303\\251.txt"\n--- "a/\\303\\251.txt"\n+++ "b/\\303\\251.txt"\n@@ -1 +1 @@\n-a\n+b\n')[0].path, 'é.txt');
+});
+
+test('line notes are publisher-only, version-bound, idempotent, and carried to the matching review and rework', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'aianywhere-review-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const db = join(directory, 'board.json');
+  const baseline = '1'.repeat(40);
+  const agents = ['a', 'b', 'reviewer'].map(id => ({ id, name: id, aliases: [], runtime: 'codex', online: true,
+    publicationRead: true, publicationWrite: id !== 'reviewer', publicationBaseline: baseline }));
+  const directoryService = { agents: () => agents, identityForRoute: (id: string) => 'fixture-' + id };
+  const { identityForRoute: identity } = directoryService;
+  const board = new CollaborationBoard(db, () => [], directoryService);
+  const projectId = board.edit('collab.createProject', { name: 'Notes' }, identity).project.id;
+  for (const { id } of agents) board.edit('collab.configureMember', { projectId, deviceId: id, enabled: true, workspace: directory }, identity);
+  const author = { id: 'author', name: 'The author' }, publicationId = randomUUID();
+  board.publication('collab.publishTask', { projectId, messageId: publicationId, goal: 'Improve feature', manual: true, mode: 'compare' }, author);
+  const req = { projectId, publicationId, revision: 2 };
+  board.publication('collab.updatePublicationPlan', { ...req, revision: 1, plan: { reviewerId: 'reviewer', steps: ['a', 'b'].map(id => ({
+    key: id, title: id, assigneeId: id, permission: 'write', paths: ['feature.txt'], dependsOn: [], deliverable: 'Patch',
+  })) } }, author);
+  board.publication('collab.confirmPublication', req, author);
+  const capabilities = { publicationRead: true, publicationWrite: true };
+  const worker = board.claim('a', identity('a'), true, capabilities).assignment!;
+  const candidateReq = { ...req, taskId: worker.task.id, claimId: worker.claimId };
+  board.recordWorktree('a', identity('a'), { ...candidateReq, path: directory, branch: 'work-a', base: baseline });
+  const hash = createHash('sha256').update(leftPatch).digest('hex');
+  board.finish('a', identity('a'), { ...candidateReq, status: 'completed', result: 'Proposed', worktreePatch: leftPatch, worktreePatchHash: hash });
+  const line = { ...req, taskId: worker.task.id, patchHash: hash, annotationId: randomUUID(), path: 'feature.txt',
+    side: 'after', line: 2, message: 'Keep the public API compatible here' };
+  const annotate = (patch: typeof line, by = author) => board.publication('collab.annotatePublicationCandidate', patch, by);
+  assert.throws(() => annotate(line, { id: 'other', name: 'other' }), /author_required/);
+  assert.throws(() => annotate({ ...line, patchHash: '2'.repeat(64) }), /invalid_candidate/);
+  assert.throws(() => annotate({ ...line, path: 'other.txt' }), /invalid_annotation/);
+  assert.throws(() => annotate({ ...line, line: 10 }), /invalid_annotation/);
+  annotate(line);
+  annotate(line);
+  assert.throws(() => annotate({ ...line, message: 'changed duplicate' }), /annotation_conflict/);
+  const project = () => board.list().projects[0];
+  assert.equal(project().publications![0].candidateAnnotations!.length, 1);
+  board.publication('collab.choosePublicationCandidate', { ...req, taskId: worker.task.id, patchHash: hash }, author);
+  const reviewer = board.claim('reviewer', identity('reviewer'), true, capabilities).assignment!;
+  assert.ok(reviewer.previousResults.some(item => item.includes(line.message) && item.includes(hash)));
+  board.finish('reviewer', identity('reviewer'), { projectId, taskId: reviewer.task.id, claimId: reviewer.claimId, status: 'completed',
+    result: JSON.stringify({ decision: 'changes_requested', evidence: 'Public API compatibility needs a test.' }) });
+  board.publication('collab.revisePublication', { ...req, reviewTaskId: reviewer.task.id }, author);
+  assert.throws(() => annotate({ ...line, annotationId: randomUUID() }), /invalid_candidate/);
+  const revised = board.claim('a', identity('a'), true, capabilities).assignment!;
+  assert.notEqual(revised.task.id, worker.task.id);
+  assert.ok(revised.previousResults.some(item => item.includes(line.message) && item.includes(hash)));
+  const replacement = board.claim('b', identity('b'), true, capabilities).assignment!;
+  assert.ok(replacement.previousResults.every(item => !item.includes(line.message)));
+  const restored = new CollaborationBoard(db, () => [], directoryService).list().projects[0];
+  assert.deepEqual(restored.publications![0].candidateAnnotations, project().publications![0].candidateAnnotations);
+});

@@ -5,6 +5,7 @@ import { COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_
 import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
 import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
+import { parsePublicationPatch } from '../shared/publication-review.js';
 import { executePublication, frozenSources, planPublication, proposePublication, publicationRouteIssue, queuePublicationDelivery, queuePublicationReview, type PubMember, type PublicationSources } from './task-publications.js';
 import { publicationGitHubTarget, type PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 import type { RoomAttachment } from '../shared/room-attachments.js';
@@ -521,6 +522,35 @@ export class CollaborationBoard {
     } else {
       if (!pub) throw new Error('collab_publication_not_found');
       if (payload.revision !== pub.revision) throw new Error('collab_publication_stale');
+      if (action === 'collab.annotatePublicationCandidate') {
+        const task = project.tasks.find(t => t.id === payload.taskId);
+        if (pub.mode !== 'compare' || pub.archivedAt || !task || task.publicationId !== pub.id ||
+            task.publicationRole !== 'work' || task.publicationRound !== pub.round || task.status !== 'completed' ||
+            !task.worktreePatchHash || task.worktreePatchHash !== payload.patchHash || task.worktree?.base !== pub.plan?.baseline) {
+          throw new Error('collab_publication_invalid_candidate');
+        }
+        const { annotationId, path, side, line } = payload;
+        if (typeof annotationId !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(annotationId) ||
+            typeof path !== 'string' || !path || path.length > 1024 || (side !== 'before' && side !== 'after') ||
+            typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1) throw new Error('collab_publication_invalid_annotation');
+        const message = textField(payload.message, 600);
+        const annotations = (pub.candidateAnnotations ??= []);
+        const existing = annotations.find(note => note.id === annotationId);
+        if (existing) {
+          if (existing.taskId !== task.id || existing.patchHash !== task.worktreePatchHash || existing.path !== path ||
+              existing.side !== side || existing.line !== line || existing.message !== message) throw new Error('collab_publication_annotation_conflict');
+          return { project };
+        }
+        if (annotations.length >= 50) throw new Error('collab_publication_annotation_limit');
+        const file = parsePublicationPatch(this.taskPatch(project.id, task.id).content).find(entry => entry.path === path);
+        if (!file || file.binary || !file.hunks.some(hunk => hunk.rows.some(row => row[side] === line))) {
+          throw new Error('collab_publication_invalid_annotation');
+        }
+        annotations.push({ id: annotationId, taskId: task.id, patchHash: task.worktreePatchHash, round: pub.round ?? 1,
+          path, side, line, message, authorName: author.name, createdAt: Date.now() });
+        this.commit(state);
+        return { project };
+      }
       if (action === 'collab.deliverPublication') {
         if (pub.status !== 'completed' || !pub.plan?.baseline || pub.archivedAt) throw new Error('collab_delivery_not_ready');
         const target = payload.github === undefined ? undefined : publicationGitHubTarget(payload.github);
@@ -1046,6 +1076,7 @@ export class CollaborationBoard {
     const reviewed = task.resumeAfterReviewId ? getTask(project, task.resumeAfterReviewId) : undefined;
     const previous = review ? [] : previousResults(project, task, materializesPatches);
     if (task.publicationId) {
+      const publication = project.publications?.find(item => item.id === task.publicationId);
       if (task.publicationRole === 'work' && (task.publicationRound ?? 1) > 1) {
         const previousStep = project.tasks.find(
           (t) =>
@@ -1059,7 +1090,9 @@ export class CollaborationBoard {
               priorDelivery: previousStep.result.slice(0, 16000),
               priorPatchHash: previousStep.worktreePatchHash,
               priorGitBase: previousStep.worktree?.base,
-              observedTests: previousStep.publicationTests ?? []
+              observedTests: previousStep.publicationTests ?? [],
+              publisherAnnotations: publication?.candidateAnnotations?.filter(note => note.taskId === previousStep.id &&
+                note.patchHash === previousStep.worktreePatchHash),
             })
           );
       }
@@ -1071,7 +1104,9 @@ export class CollaborationBoard {
             deliverable: source.expectedOutput,
             baseline: source.worktree?.base,
             patch: source.worktreePatchHash,
-            observedTests: source.publicationTests ?? []
+            observedTests: source.publicationTests ?? [],
+            ...(task.publicationRole === 'review' && { publisherAnnotations: publication?.candidateAnnotations?.filter(note =>
+              note.taskId === source.id && note.patchHash === source.worktreePatchHash) }),
           })
         );
       }

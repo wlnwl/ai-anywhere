@@ -1,4 +1,5 @@
 import type { PublicationDeliveryReceipt, PublicationGitHubTarget } from './publication-delivery.js';
+import type { PublicationAnnotation } from './publication-review.js';
 import type { RoomAttachment } from './room-attachments.js';
 
 export type CollabFile = {
@@ -51,6 +52,7 @@ export type CollabPublication = {
   round?: number;
   deliveryTaskId?: string;
   archivedAt?: number;
+  candidateAnnotations?: PublicationAnnotation[];
 };
 export type CollabReviewEvidence = { deviceId: string | null; reason: string; worktree?: CollabTask['worktree'] };
 export type PublicationWorkerEvent = {

@@ -539,7 +539,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (typeof projectId !== 'string' || !board.projectExists(projectId)) throw new Error('collab_project_not_found');
               data = roomAttachments.grant(projectId, () =>
                 socket.readyState === WebSocket.OPEN && clientAuthorized(socket) && board.projectExists(projectId));
-            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate', 'collab.deliverPublication', 'collab.refreshPublicationDelivery', 'collab.archivePublication'].includes(action)) {
+            } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate', 'collab.annotatePublicationCandidate', 'collab.deliverPublication', 'collab.refreshPublicationDelivery', 'collab.archivePublication'].includes(action)) {
               const author = meta.account ? { id: meta.account.accountId, name: meta.account.username } :
                 { id: meta.device.id, name: deviceRegistry.listApproved().find(device => device.role === 'client' && device.id === meta.device.id)?.label || 'Web browser' };
               data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(), approvedIdentityForRoute,
