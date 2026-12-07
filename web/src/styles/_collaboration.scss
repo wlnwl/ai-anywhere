@@ -144,3 +144,99 @@
 
 .collab-patch { margin-block: 10px; }
 .collab-patch .code-preview { max-height: 58dvh; overflow: auto; margin-top: 8px; }
+
+.workspace-layout-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.workspace-page .workspace-layout-switch button {
+  min-height: 28px;
+  padding: 3px 9px;
+  color: var(--workspace-muted);
+  border-color: transparent;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workspace-page .workspace-layout-switch button[aria-pressed='true'] {
+  color: var(--appearance-text);
+  background: var(--workspace-hover);
+}
+.workspace-page [hidden].workspace-native-main,
+.workspace-page [hidden].workspace-project-nav-slot,
+.workspace-page [hidden].collab-body {
+  display: none;
+}
+
+body .workspace-page[data-workspace-layout='desktop'] > .collab-head {
+  color: #efefef;
+  background: #252525;
+  border-bottom: 1px solid rgba(255, 255, 255, .13);
+  padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+}
+.workspace-page[data-workspace-layout='desktop'] {
+  --workspace-muted: #b2b2b2;
+  --appearance-text: #efefef;
+  --workspace-hover: #373737;
+}
+.workspace-page[data-workspace-layout='desktop'] .workspace-head-inner {
+  min-height: 34px;
+  gap: 8px;
+}
+.workspace-page[data-workspace-layout='desktop'] .workspace-brand-mark { width: 18px; height: 18px; }
+.workspace-page[data-workspace-layout='desktop'] .workspace-project-switch { flex-basis: auto; }
+.workspace-native-main {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #171717;
+  color: #efefef;
+}
+.workspace-native-main .orca-native-tools[data-full-workspace='true'] {
+  height: 100%;
+  align-items: stretch;
+  gap: 0;
+}
+.workspace-native-main .orca-native-tools:not(:has(iframe)) {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.workspace-native-main .orca-native-tools iframe {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.workspace-native-main .orca-native-toolbar {
+  order: 1;
+  flex: none;
+  padding: 2px 8px;
+  gap: 9px;
+  border-top: 1px solid #343434;
+  background: #252525;
+  color: #b2b2b2;
+  font-size: 11px;
+}
+.workspace-native-main .orca-native-toolbar p {
+  flex: 1;
+  min-width: 120px;
+}
+.workspace-native-main .orca-native-toolbar button {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+@media (max-width: 880px) {
+  .workspace-page:not([data-workspace-layout='desktop']) .workspace-layout-switch { order: 2; flex: 1 0 100%; }
+  .workspace-page[data-workspace-layout='desktop'] .workspace-head-inner { flex-wrap: wrap; }
+}

@@ -121,6 +121,12 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
   assert.equal(signedOwner.teamAuth.account.role, 'owner');
   assert.equal(signedMember.teamAuth.account.role, 'member');
 
+  const ownerDirectory = await rpc(ownerSocket, 'collab.list', { projectId: request.projectId });
+  const memberDirectory = await rpc(memberSocket, 'collab.list', { projectId: request.projectId });
+  assert.deepEqual((ownerDirectory.data as {nativeWorkspace?: unknown}).nativeWorkspace,
+    { projectId: request.projectId, taskId: request.taskId });
+  assert.equal((memberDirectory.data as {nativeWorkspace?: unknown}).nativeWorkspace, undefined);
+  assert.ok(!JSON.stringify(ownerDirectory).includes(pairingMarker));
   const action = 'collab.openOrcaWorktree';
   const denied = await rpc(memberSocket, action, request);
   assert.equal(denied.error, 'account_forbidden');

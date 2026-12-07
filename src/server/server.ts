@@ -27,7 +27,7 @@ import {
 import { DeviceRegistry } from './device-registry.js';
 import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
-import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces } from './orca-native-workspaces.js';
+import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces, matchNativeOrcaWorkspace } from './orca-native-workspaces.js';
 import { AgentChannels } from './agent-channels.js';
 import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
@@ -494,7 +494,17 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               }
             } else if (action === 'collab.list') {
               const projectId = typeof payload.projectId === 'string' && board.projectExists(payload.projectId) ? payload.projectId : undefined;
-              data = { ...board.list(), viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              const directory = board.list();
+              const project = directory.projects.find(item => item.id === projectId);
+              const eligibleTask = meta.account?.role === 'owner' && nativeOrca.length ? project?.tasks
+                .filter(task => task.worktree).sort((a, b) => b.createdAt - a.createdAt).find(task => {
+                  try {
+                    return matchNativeOrcaWorkspace(nativeOrca,
+                      board.orcaWorktreeTarget({ projectId, taskId: task.id }, approvedIdentityForRoute));
+                  } catch { return false; }
+                }) : undefined;
+              const nativeWorkspace = eligibleTask ? { projectId, taskId: eligibleTask.id } : undefined;
+              data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');

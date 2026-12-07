@@ -8,6 +8,7 @@ import { publicationIssue } from './room-publication';
 import { PublicationWorkbench } from './publication-workbench';
 import { OrcaWorkspaceDock } from './orca-workspace-dock';
 import { OrcaWorktreeInspector } from './orca-worktree-inspector';
+import { OrcaNativeTools } from './orca-native-tools';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
 import { BotArkPanel } from './botark-panel';
@@ -25,6 +26,8 @@ type Commit = (action: string, payload: Record<string, unknown>) => Promise<Coll
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
 type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
+type WorkspaceLayout = 'desktop' | 'team';
+type NativeWorkspace = { projectId: string; taskId: string };
 type ProjectSection = 'runs' | 'room' | 'tasks' | 'settings';
 type BoardProps = Devices & { view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
 
@@ -60,6 +63,13 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location?.search).get('project') || '');
+  const [nativeWorkspace, setNativeWorkspace] = useState<NativeWorkspace>();
+  const [layout, setLayout] = useState<WorkspaceLayout>(() => {
+    const params = new URLSearchParams(window.location?.search);
+    const requested = params.get('layout');
+    if (requested === 'desktop' || requested === 'team') return requested;
+    return params.has('run') || params.has('section') || window.innerWidth < 920 ? 'team' : 'desktop';
+  });
   const [selectedWorker, setSelectedWorker] = useState('');
   const [projectNavSlot, setProjectNavSlot] = useState<HTMLDivElement | null>(null);
   const [creating, setCreating] = useState(false);
@@ -71,6 +81,16 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   const mutating = useRef(false);
   const project = selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
   const missingProject = Boolean(selectedId && projects !== null && !project);
+
+  const desktopTarget = isOwner && nativeWorkspace?.projectId === project?.id ? nativeWorkspace : undefined;
+  const showDesktop = view === 'board' && !creating && layout === 'desktop' && !!desktopTarget;
+
+  function switchLayout(value: WorkspaceLayout) {
+    setLayout(value);
+    const url = new URL(window.location.href);
+    url.searchParams.set('layout', value);
+    window.history.replaceState(window.history.state, '', url);
+  }
 
   function selectProject(id: string) {
     setSelectedId(id);
@@ -92,12 +112,13 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean }>('collab.list', { projectId: selectedId }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
         setBotArkNodes(response.botArkNodes);
         setCatalog(response.agentCatalog ?? []);
+        setNativeWorkspace(response.nativeWorkspace);
         setCanManageChannels(response.canManageChannels === true); setReadError('');
       }
     }).catch(error => { if (current) setReadError(errorLabel(error)); });
@@ -140,7 +161,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
     if (created) { selectProject(created.id); setCreating(false); }
   }
 
-  return <main className="collab-board workspace-page" data-workspace-view={view} aria-labelledby="collab-title">
+  return <main className="collab-board workspace-page" data-workspace-view={view} data-workspace-layout={showDesktop ? 'desktop' : 'team'} aria-labelledby="collab-title">
     <header className="collab-head"><div className="workspace-head-inner">
       <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={24} />
         <span className="workspace-brand-name">AI Anywhere</span>
@@ -156,14 +177,18 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
           title={creating ? t('取消', 'Cancel') : t('新建项目', 'New project')} disabled={busy}
           onClick={() => { setCreating(value => !value); setWriteError(''); }}><span aria-hidden="true">{creating ? '×' : '+'}</span></button>
       </div>}
-      <div className="workspace-project-nav-slot" ref={setProjectNavSlot} />
+      {view === 'board' && desktopTarget && <nav className="workspace-layout-switch" aria-label={t('工作台布局', 'Workspace layout')}>
+        <button type="button" aria-pressed={showDesktop} onClick={() => switchLayout('desktop')}>{t('桌面工作区', 'Desktop workspace')}</button>
+        <button type="button" aria-pressed={!showDesktop} onClick={() => switchLayout('team')}>{t('协作工作台', 'Team workspace')}</button>
+      </nav>}
+      <div className="workspace-project-nav-slot" hidden={showDesktop} ref={setProjectNavSlot} />
       <div className="workspace-head-actions">
-        <WorkspaceSuiteControl
+        {!showDesktop && <WorkspaceSuiteControl
           project={project}
           agents={catalog
             .filter(agent => project?.members.some(member => member.deviceId === agent.id && member.enabled))
             .map(agent => ({ id: agent.id, name: agent.roomName || agent.name, runtime: agent.runtime, online: agent.online ?? onlineIds.includes(agent.id) }))}
-        />
+        />}
         <a className="workspace-back" href="/" onClick={event => {
           if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onClose(); }
         }} aria-label={t('返回直聊', 'Direct chat')} title={t('返回直聊', 'Direct chat')}>
@@ -171,7 +196,11 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
         </a>
       </div>
     </div></header>
-    <div className="collab-body">
+    {desktopTarget && view === 'board' && <div className="workspace-native-main" hidden={!showDesktop}>
+      <OrcaNativeTools key={desktopTarget.projectId + '/' + desktopTarget.taskId}
+        projectId={desktopTarget.projectId} taskId={desktopTarget.taskId} fullWorkspace request={request} />
+    </div>}
+    <div className="collab-body" hidden={showDesktop}>
       {!relayOnline && <p role="status">{t('正在重新连接中继…', 'Reconnecting to the relay…')}</p>}
       {readError && <div role="alert" className="collab-error">{readError} <button type="button" disabled={!relayOnline} onClick={() => setRefresh(value => value + 1)}>{t('重新加载', 'Reload')}</button></div>}
       {writeError && <p role="alert" className="collab-error">{writeError}</p>}

@@ -38,15 +38,22 @@ export function decodeNativeOrcaWorkspaces(raw: unknown) {
   return z.array(nativeWorkspace).max(50).parse(raw).map(row => ({ ...row, url: nativeWebUrl(row.webUrl) }));
 }
 
+export function matchNativeOrcaWorkspace(
+  workspaces: ReturnType<typeof decodeNativeOrcaWorkspaces>,
+  target: OrcaWorktreeTarget,
+) {
+  const paths = target.platform === 'win32' ? win32 : posix;
+  return workspaces.find(row => row.deviceIdentity === target.deviceIdentity
+    && paths.isAbsolute(row.workspace)
+    && paths.relative(row.workspace, target.workspace) === '');
+}
+
 export function findNativeOrcaWorkspace(
   workspaces: ReturnType<typeof decodeNativeOrcaWorkspaces>,
   target: OrcaWorktreeTarget,
   relayOrigin: string,
 ) {
-  const paths = target.platform === 'win32' ? win32 : posix;
-  const runtime = workspaces.find(row => row.deviceIdentity === target.deviceIdentity
-    && paths.isAbsolute(row.workspace)
-    && paths.relative(row.workspace, target.workspace) === '');
+  const runtime = matchNativeOrcaWorkspace(workspaces, target);
   if (!runtime) throw new Error('orca_runtime_not_configured');
   // Orca's independent credentials and the AI Anywhere login must have separate browser origins.
   if (runtime.url.origin === new URL(relayOrigin).origin) throw new Error('orca_runtime_same_origin');

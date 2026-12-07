@@ -4,8 +4,8 @@ import type { RoomAttachmentRequest } from './room-attachments';
 
 type NativeLaunch = { webUrl: string; path: string; branch: string };
 
-export function OrcaNativeTools({ projectId, taskId, attempt, request }: {
-  projectId: string; taskId: string; attempt?: number; request: RoomAttachmentRequest;
+export function OrcaNativeTools({ projectId, taskId, attempt, request, fullWorkspace = false }: {
+  projectId: string; taskId: string; attempt?: number; request: RoomAttachmentRequest; fullWorkspace?: boolean;
 }) {
   const [launch, setLaunch] = useState<NativeLaunch>();
   const [pending, setPending] = useState(false);
@@ -27,7 +27,7 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request }: {
     }
   }
 
-  return <section className="orca-native-tools" aria-label={t('Orca 原生工具', 'Native Orca tools')}>
+  return <section className="orca-native-tools" data-full-workspace={fullWorkspace} aria-label={fullWorkspace ? t('AI Anywhere 桌面工作区', 'AI Anywhere desktop workspace') : t('Orca 原生工具', 'Native Orca tools')}>
     {launch ? <>
       <div className="orca-native-toolbar">
         <p className="collab-meta" title={launch.path}>
@@ -41,7 +41,7 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request }: {
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" />
     </> : <>
       <button type="button" disabled={pending} onClick={() => void open()}>
-        {pending ? t('正在连接…', 'Connecting…') : t('连接 Orca', 'Connect to Orca')}</button>
+        {pending ? t('正在连接…', 'Connecting…') : fullWorkspace ? t('打开桌面工作区', 'Open desktop workspace') : t('连接 Orca', 'Connect to Orca')}</button>
       {error && <p role="alert" className="collab-error">{error}</p>}
     </>}
   </section>;
