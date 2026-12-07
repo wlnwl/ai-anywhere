@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { loadDotBridge } from '../src/connector/dot-bridge.js';
+import { DotBridge, loadDotBridge } from '../src/connector/dot-bridge.js';
 
 const apiKey = 'fake-dot-key';
 const callerId = 'client-request-1234';
@@ -79,4 +79,52 @@ test('Dot stays opt-in and refuses to send a bridge key over non-loopback HTTP',
       { message: 'dot_configuration_invalid' });
   }
   assert.ok(loadDotBridge({ DOTS_BRIDGE_URL: 'https://example.org/dot/', DOTS_BRIDGE_API_KEY: apiKey }));
+});
+
+test('a lost Dot submission response and an interrupted poll recover without another delivery', async () => {
+  const delivered = new Map<string, string>();
+  const submissionBodies: string[] = [];
+  let polls = 0;
+  const bridge = new DotBridge(new URL('https://example.org/bridge/'), apiKey, 'phone', async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://example.org');
+    if (init?.method === 'POST') {
+      const body = String(init.body);
+      submissionBodies.push(body);
+      const key: string = JSON.parse(body).idempotency_key;
+      if (!delivered.has(key)) {
+        delivered.set(key, upstreamId);
+        throw new TypeError('connection dropped after the bridge accepted the message');
+      }
+      return Response.json({ request_id: delivered.get(key) });
+    }
+    if (String(url).includes('/responses')) return Response.json({ messages: [] });
+    if (++polls === 1) throw new TypeError('connection reset while polling');
+    return Response.json({ request_id: upstreamId, reply_status: 'replied', reply: 'Recovered reply' });
+  });
+
+  assert.equal(await bridge.waitForReply('device-a', 'Hello', callerId, new AbortController().signal), 'Recovered reply');
+  assert.equal(submissionBodies.length, 2);
+  assert.equal(submissionBodies[0], submissionBodies[1]);
+  assert.equal(delivered.size, 1);
+  assert.equal(polls, 2);
+});
+
+test('Dot rejects redirects without following them and does not retry authorization errors or cancellation', async () => {
+  const base = new URL('https://example.org/bridge/');
+  const cancelled = new AbortController();
+  const failures: Array<[() => Response, string]> = [
+    [() => Response.redirect('https://other.example/api/messages', 307), 'dot_bridge_redirect'],
+    [() => new Response(null, { status: 401 }), 'dot_not_authorized'],
+    [() => { cancelled.abort(); throw new TypeError('aborted'); }, 'dot_unreachable'],
+  ];
+  for (const [response, error] of failures) {
+    let attempts = 0;
+    const bridge = new DotBridge(base, apiKey, 'phone', async (_, init) => {
+      attempts++;
+      assert.equal(init?.redirect, 'manual');
+      return response();
+    });
+    await assert.rejects(bridge.send('device-a', 'Hello', callerId, cancelled.signal), { message: error });
+    assert.equal(attempts, 1);
+  }
 });

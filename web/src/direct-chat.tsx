@@ -11,6 +11,8 @@ import { t } from './i18n';
 const errors: Record<string, string> = {
   direct_channel_unavailable: t('这个助手已停用或已移出项目。', 'This assistant was disabled or removed from the project.'),
   direct_delivery_unknown: t('未能确认助手是否收到消息。请先核对助手的会话，再决定是否重发。', 'Delivery is uncertain. Check the assistant’s conversation before sending again.'),
+  dot_unreachable: t('暂时无法连接 Dot 桥接服务。请先查看 Dot 会话，再决定是否重发。', 'The Dot bridge is temporarily unreachable. Check the Dot conversation before sending again.'),
+  dot_bridge_redirect: t('Dot 桥接地址发生了跳转。请在频道设置中填写可直接访问的桥接 API 地址。', 'The Dot bridge redirected the request. Set the channel to the bridge API’s direct address.'),
   dot_no_subscription: t('等待这个 Dot 完成消息订阅。', 'This Dot needs a message subscription.'),
   dot_invalid_text: t('Dot 的消息长度上限为 8,000 字符。', 'Dot messages can contain up to 8,000 characters.'),
   dot_delivery_failed: t('桥接服务未能把消息交给这个 Dot。', 'The bridge could not deliver the message to this Dot.'),

@@ -114,21 +114,33 @@ export class DotBridge {
   }
 
   private async request(path: string, payload?: Record<string, string>, signal?: AbortSignal) {
+    const url = new URL(path, this.base);
+    const request: RequestInit = {
+      method: payload ? 'POST' : 'GET',
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        Accept: 'application/json',
+        ...(payload ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: payload ? JSON.stringify(payload) : undefined,
+      redirect: 'manual',
+    };
     let response: Response;
-    try {
-      response = await this.fetcher(new URL(path, this.base), {
-        method: payload ? 'POST' : 'GET',
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          Accept: 'application/json',
-          ...(payload ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: payload ? JSON.stringify(payload) : undefined,
-        redirect: 'error',
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch {
-      throw new Error('dot_unreachable');
+    for (let attempt = 0; ; attempt++) {
+      const timeout = AbortSignal.timeout(TIMEOUT_MS);
+      try {
+        response = await this.fetcher(url, {
+          ...request, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        break;
+      } catch {
+        if (attempt > 0 || signal?.aborted) throw new Error('dot_unreachable');
+        // Reuse the original request body and idempotency key after a lost response.
+      }
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('dot_bridge_redirect');
     }
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel().catch(() => {});
