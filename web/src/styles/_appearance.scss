@@ -261,7 +261,6 @@ $day-colors: ();
       @supports (backdrop-filter: blur(1px)) {
         :is(.collab-head, .fusion-project-rail, .orca-dock-pane) {
           backdrop-filter: blur(20px) saturate(112%);
-          -webkit-backdrop-filter: blur(20px) saturate(112%);
         }
       }
 
