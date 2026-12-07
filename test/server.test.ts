@@ -9,7 +9,7 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
 import { AgentChannels } from '../src/server/agent-channels.js';
 import { createBridgeServer, internals as serverInternals } from '../src/server/server.js';
-import { createConnectorAuthProof } from '../src/shared/auth.js';
+import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof } from '../src/shared/auth.js';
 import { createDeviceAuthProof, createDeviceIdentity, type DeviceIdentity } from '../src/shared/device-auth.js';
 import type { DeviceRegistry } from '../src/server/device-registry.js';
 import { requireCurrentProtocol } from '../src/shared/protocol-contract.js';
@@ -76,6 +76,12 @@ test('owner-managed API workers run selected jobs and dependent plan steps throu
   assert.equal((await rpc(member, 'collab.configureMember', bind)).error, 'account_forbidden');
   for (const deviceId of [a.id, b.id]) assert.equal((await rpc(owner, 'collab.configureMember', {...bind, deviceId})).ok, true);
   const roomSettings = { projectId, roomResponderIds: [b.id, a.id] };
+  const botInput = { projectId, name: 'Review partner', instructions: 'Cite affected tests.', routeId: a.id };
+  assert.equal((await rpc(member, 'collab.saveBot', botInput)).error, 'account_forbidden');
+  const bot = (await rpc(owner, 'collab.saveBot', botInput)).data.project.bots[0];
+  assert.equal((await rpc(member, 'collab.list', { projectId })).data.projects[0].bots[0].routeId, a.id);
+  assert.equal((await rpc(member, 'collab.removeBot', { projectId, id: bot.id })).error, 'account_forbidden');
+  assert.equal((await rpc(owner, 'collab.removeBot', { projectId, id: bot.id })).ok, true);
   assert.equal((await rpc(member, 'collab.configureRoomResponders', roomSettings)).error, 'account_forbidden');
   assert.equal((await rpc(owner, 'collab.configureRoomResponders', roomSettings)).ok, true);
   assert.deepEqual((await rpc(member, 'collab.list')).data.projects[0].roomResponderIds, roomSettings.roomResponderIds);
@@ -715,6 +721,30 @@ test('only owners can approve pending signed connectors and reconnect them under
   const stale = registry.requestPairing({ role: 'connector', routeDeviceId: 'expired', device: { ...createDeviceIdentity(),
     signature: '' }, address: 'fixture', now: Date.now() - 16 * 60_000 });
   assert.equal((await rpc(owner, 'connector.approve', { requestId: stale.requestId })).error, 'connector_request_not_found');
+
+  const cloud = createDeviceIdentity();
+  const host = { routeDeviceId: 'cloud-worker', publicKey: cloud.publicKey, label: 'Codex VPS' };
+  assert.equal((await rpc(member, 'connector.authorizeKey', host)).error, 'account_forbidden');
+  assert.deepEqual((await rpc(owner, 'connector.authorizeKey', host)).data, { id: cloud.id, routeDeviceId: host.routeDeviceId, label: host.label });
+  assert.equal((await rpc(owner, 'connector.authorizeKey', { ...host, publicKey: createDeviceIdentity().publicKey })).error, 'device_route_conflict');
+  async function keySignIn(identity: DeviceIdentity, deviceId: string, expected: 'connector-key' | 4403 | 4407, useCurrentChallenge = true) {
+    const ws = new WebSocket(url);
+    const [raw] = await once(ws, 'message');
+    const frame = JSON.parse(String(raw));
+    const response = once(ws, expected === 'connector-key' ? 'message' : 'close');
+    ws.send(JSON.stringify({ role: 'connector', deviceId, type: 'auth.connector-key', protocol: requireCurrentProtocol(frame.protocol),
+      device: createDeviceAuthProof(identity, { challenge: useCurrentChallenge ? frame.challenge : '0'.repeat(64), role: 'connector', routeDeviceId: deviceId, authProof: CONNECTOR_KEY_AUTH_CONTEXT }) }));
+    const [result] = await response;
+    if (expected === 'connector-key') assert.equal(JSON.parse(String(result)).authMode, expected);
+    else assert.equal(result, expected);
+    ws.close();
+  }
+  await keySignIn(cloud, 'cloud-worker', 'connector-key');
+  await keySignIn(cloud, 'cloud-worker', 4407, false);
+  await keySignIn(cloud, 'other-route', 4403);
+  await keySignIn(other.identity, 'remote-pc', 4403);
+  assert.equal(registry.remove('connector', cloud.id), true);
+  await keySignIn(cloud, 'cloud-worker', 4403);
 });
 
 test('required team login gates inventory, direct routes and team administration across device sessions', {timeout: 20000}, async t => {

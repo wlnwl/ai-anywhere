@@ -146,10 +146,29 @@
 .collab-patch .code-preview { max-height: 58dvh; overflow: auto; margin-top: 8px; }
 
 .workspace-run-empty {
-  padding: 18px;
-}
-.workspace-run-empty > div {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-direction: column;
+  justify-content: safe center;
+  width: min(calc(100% - 32px), 340px);
+  align-self: center;
+  padding: 12px 0;
+}
+.workspace-run-empty > :is(h3, p, div) { background: var(--workspace-menu, var(--appearance-card)); }
+.workspace-run-empty > h3 {
+  padding: 14px 15px 2px; border: 1px solid var(--workspace-border); border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  font-size: 14px; font-weight: 600;
+}
+.workspace-run-empty > p { margin: 0; padding: 0 15px 11px; border-inline: 1px solid var(--workspace-border); }
+.workspace-run-empty > div {
+  display: grid; gap: 1px; padding: 5px;
+  border: 1px solid var(--workspace-border); border-radius: 0 0 10px 10px;
+}
+.workspace-page .workspace-run-empty > div > button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 5px 10px; min-height: 33px;
+  text-align: start; border: 0; border-radius: 5px; background: transparent; font-size: 13px; font-weight: 500;
+}
+.workspace-run-empty > div > button::after { content: '›' / ''; font-size: 16px; color: var(--workspace-muted); }
+@media (hover: hover) and (pointer: fine) {
+  .workspace-page .workspace-run-empty > div > button:hover:not(:disabled) { background: var(--workspace-hover); }
 }

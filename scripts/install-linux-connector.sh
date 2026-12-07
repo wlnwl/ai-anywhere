@@ -4,6 +4,7 @@ set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 AGENT=codex
+AGENT_BIN=
 SERVICE_NAME=aianywhere-connector.service
 DEVICE_ID=
 DEVICE_LABEL=
@@ -12,6 +13,8 @@ SERVICE_USER=${SUDO_USER:-$(id -un)}
 NETWORK_ACCESS=0
 ALLOW_FULL_ACCESS=0
 ALLOWED_ROOTS=
+COLLABORATION_ROOTS=
+KEY_LOGIN=0
 NO_START=0
 
 die() {
@@ -23,18 +26,21 @@ show_help() {
   cat <<'EOF'
 Usage: sudo ./scripts/install-linux-connector.sh [options]
 
-  --agent <name>         Agent backend: codex or antigravity (default: codex)
+  --agent <name>         Agent backend: codex, antigravity or claude-code (default: codex)
+  --agent-bin <path>     Absolute path to the selected CLI, including user installations
   --device-id <id>       Stable relay route (default: reuse existing or generate unique ID)
   --label <name>         Human-readable connector label
   --bridge-url <url>     Relay WebSocket URL (default: ws://127.0.0.1:3300/ws)
-  --user <name>          Linux account that owns Codex login and workspaces
+  --user <name>          Linux account that owns the Agent login and workspaces
   --allowed-root <path>  Allowed workspace root; repeat for multiple roots
+  --collaboration-root <path>  Existing project directory for workspace access and team tasks (repeatable)
+  --device-key           Authenticate with this host's own key, registered by a team owner
   --enable-network       Allow connector-owned Codex turns to request network access
   --allow-full-access    Let approved Web clients select unrestricted Codex execution
   --no-start             Install without enabling or starting the service
   -h, --help             Show this help
 
-When the relay .env exists in this checkout, its connector token is reused
+Without --device-key, when the relay .env exists in this checkout, its connector token is reused
 without printing it. Otherwise BRIDGE_CONNECTOR_TOKEN must be set in the
 installer environment.
 EOF
@@ -74,11 +80,20 @@ run_as_service_user() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --agent) [ "$#" -ge 2 ] || die '--agent requires a value.'; AGENT=$2; shift 2 ;;
+    --agent-bin) [ "$#" -ge 2 ] || die '--agent-bin requires an absolute executable path.'; AGENT_BIN=$2; shift 2 ;;
     --device-id) [ "$#" -ge 2 ] || die '--device-id requires a value.'; DEVICE_ID=$2; shift 2 ;;
     --label) [ "$#" -ge 2 ] || die '--label requires a value.'; DEVICE_LABEL=$2; shift 2 ;;
     --bridge-url) [ "$#" -ge 2 ] || die '--bridge-url requires a value.'; BRIDGE_URL=$2; shift 2 ;;
     --user) [ "$#" -ge 2 ] || die '--user requires a value.'; SERVICE_USER=$2; shift 2 ;;
     --allowed-root) [ "$#" -ge 2 ] || die '--allowed-root requires a value.'; append_root "$2"; shift 2 ;;
+    --collaboration-root)
+      [ "$#" -ge 2 ] || die '--collaboration-root requires an existing absolute directory.'
+      case "$2" in /*) ;; *) die '--collaboration-root requires an absolute directory.' ;; esac
+      [ -d "$2" ] || die 'The collaboration directory does not exist.'
+      append_root "$2"
+      COLLABORATION_ROOTS=${COLLABORATION_ROOTS:+$COLLABORATION_ROOTS:}$2
+      shift 2 ;;
+    --device-key) KEY_LOGIN=1; shift ;;
     --enable-network) NETWORK_ACCESS=1; shift ;;
     --allow-full-access) ALLOW_FULL_ACCESS=1; shift ;;
     --no-start) NO_START=1; shift ;;
@@ -87,15 +102,16 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+CONFIG_DIR=/etc/aianywhere
 case "$AGENT" in
-  codex|antigravity) ;;
-  *) die '--agent must be codex or antigravity.' ;;
+  codex) CLI_NAME=codex ;;
+  antigravity) CLI_NAME=agy ;;
+  claude-code) CLI_NAME=claude ;;
+  *) die '--agent must be codex, antigravity or claude-code.' ;;
 esac
-if [ "$AGENT" = "antigravity" ]; then
-  SERVICE_NAME=aianywhere-antigravity-connector.service
-  CONFIG_DIR=/etc/aianywhere/antigravity
-else
-  CONFIG_DIR=/etc/aianywhere
+if [ "$AGENT" != codex ]; then
+  SERVICE_NAME=aianywhere-$AGENT-connector.service
+  CONFIG_DIR=$CONFIG_DIR/$AGENT
 fi
 ENV_FILE="$CONFIG_DIR/connector.env"
 
@@ -105,11 +121,9 @@ command -v systemd-analyze >/dev/null 2>&1 || die 'systemd-analyze is required.'
 command -v getent >/dev/null 2>&1 || die 'getent is required.'
 command -v node >/dev/null 2>&1 || die 'Node.js 22.12 or newer is required.'
 command -v npm >/dev/null 2>&1 || die 'npm is required.'
-if [ "$AGENT" = "antigravity" ]; then
-  command -v agy >/dev/null 2>&1 || die 'Antigravity CLI (agy) is required.'
-else
-  command -v codex >/dev/null 2>&1 || die 'Codex CLI is required.'
-fi
+AGENT_BIN=${AGENT_BIN:-$(command -v "$CLI_NAME")} || die "$CLI_NAME CLI is required."
+case "$AGENT_BIN" in /*) ;; *) die 'Agent CLI path must be absolute.' ;; esac
+has_line_break "$AGENT_BIN" && die 'Agent CLI path must stay on one line.'
 REGISTRATION=$(node "$ROOT_DIR/scripts/connector-registration.mjs" "$ENV_FILE" "$DEVICE_ID" "$DEVICE_LABEL")
 DEVICE_ID=$(printf '%s\n' "$REGISTRATION" | sed -n '1p')
 DEVICE_LABEL=$(printf '%s\n' "$REGISTRATION" | sed -n '2p')
@@ -138,25 +152,27 @@ fi
 
 OLD_IFS=$IFS
 IFS=:
+set -f
 for root in $ALLOWED_ROOTS; do
-  mkdir -p "$root"
-  chown "$SERVICE_USER" "$root"
+  if [ ! -d "$root" ]; then
+    mkdir -p "$root"
+    chown "$SERVICE_USER" "$root"
+  fi
+  run_as_service_user test -x "$root" || die "Workspace must be accessible by $SERVICE_USER: $root"
 done
+set +f
 IFS=$OLD_IFS
 
-TOKEN=${BRIDGE_CONNECTOR_TOKEN:-}
-if [ -z "$TOKEN" ] && [ -f "$ROOT_DIR/.env" ]; then
-  TOKEN=$(sed -n 's/^BRIDGE_CONNECTOR_TOKEN=//p' "$ROOT_DIR/.env" | tail -n 1)
+if [ "$KEY_LOGIN" -eq 0 ]; then
+  TOKEN=${BRIDGE_CONNECTOR_TOKEN:-}
+  if [ -z "$TOKEN" ] && [ -f "$ROOT_DIR/.env" ]; then
+    TOKEN=$(sed -n 's/^BRIDGE_CONNECTOR_TOKEN=//p' "$ROOT_DIR/.env" | tail -n 1)
+  fi
+  [ "${#TOKEN}" -ge 32 ] || die 'A connector token of at least 32 characters is required.'
 fi
-[ "${#TOKEN}" -ge 32 ] || die 'A connector token of at least 32 characters is required.'
 
 NODE_BIN=$(command -v node)
 NPM_BIN=$(command -v npm)
-if [ "$AGENT" = "antigravity" ]; then
-  AGENT_BIN=$(command -v agy)
-else
-  AGENT_BIN=$(command -v codex)
-fi
 "$NODE_BIN" -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)' || die 'Node.js 22.12 or newer is required.'
 run_as_service_user test -x "$NODE_BIN" || die "Node.js is not executable by $SERVICE_USER."
 run_as_service_user test -x "$NPM_BIN" || die "npm is not executable by $SERVICE_USER."
@@ -167,11 +183,8 @@ if [ "$AGENT" = "codex" ]; then
 fi
 run_as_service_user test -w "$ROOT_DIR" \
   || die "The checkout must be writable by $SERVICE_USER so connector updates can rebuild it."
-if [ "$AGENT" = "antigravity" ]; then
-  STATE_DIR="$USER_HOME/.aianywhere/antigravity"
-else
-  STATE_DIR="$USER_HOME/.aianywhere"
-fi
+STATE_DIR="$USER_HOME/.aianywhere"
+if [ "$AGENT" != codex ]; then STATE_DIR="$STATE_DIR/$AGENT"; fi
 IDENTITY_FILE="$STATE_DIR/connector-$DEVICE_ID-identity.json"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
 
@@ -185,19 +198,29 @@ escape_environment_value() {
 }
 
 {
-  printf 'BRIDGE_CONNECTOR_TOKEN="%s"\n' "$(escape_environment_value "$TOKEN")"
+  if [ "$KEY_LOGIN" -eq 1 ]; then
+    printf 'BRIDGE_CONNECTOR_AUTH="device-key"\n'
+  else
+    printf 'BRIDGE_CONNECTOR_TOKEN="%s"\n' "$(escape_environment_value "$TOKEN")"
+  fi
   printf 'BRIDGE_URL="%s"\n' "$(escape_environment_value "$BRIDGE_URL")"
   printf 'BRIDGE_DEVICE_ID="%s"\n' "$(escape_environment_value "$DEVICE_ID")"
   printf 'BRIDGE_DEVICE_LABEL="%s"\n' "$(escape_environment_value "$DEVICE_LABEL")"
   printf 'BRIDGE_DEVICE_IDENTITY_FILE="%s"\n' "$(escape_environment_value "$IDENTITY_FILE")"
-  printf 'BRIDGE_AGENT="%s"\n' "$(escape_environment_value "$AGENT")"
-  printf 'BRIDGE_STATE_DIR="%s"\n' "$(escape_environment_value "$STATE_DIR")"
-  if [ "$AGENT" = "antigravity" ]; then
-    printf 'ANTIGRAVITY_BIN="%s"\n' "$(escape_environment_value "$AGENT_BIN")"
+  if [ "$AGENT" = claude-code ]; then
+    printf 'BRIDGE_AGENT="codex"\nBRIDGE_COLLAB_AGENT="claude-code"\n'
   else
-    printf 'CODEX_BIN="%s"\n' "$(escape_environment_value "$AGENT_BIN")"
+    printf 'BRIDGE_AGENT="%s"\n' "$AGENT"
   fi
+  printf 'BRIDGE_STATE_DIR="%s"\n' "$(escape_environment_value "$STATE_DIR")"
+  case "$AGENT" in
+    antigravity) bin_key=ANTIGRAVITY_BIN ;;
+    claude-code) bin_key=CLAUDE_BIN ;;
+    codex) bin_key=CODEX_BIN ;;
+  esac
+  printf '%s="%s"\n' "$bin_key" "$(escape_environment_value "$AGENT_BIN")"
   printf 'CODEX_ALLOWED_ROOTS="%s"\n' "$(escape_environment_value "$ALLOWED_ROOTS")"
+  printf 'BRIDGE_COLLAB_ROOTS="%s"\n' "$(escape_environment_value "$COLLABORATION_ROOTS")"
   printf 'CODEX_CONNECTOR_MODE="headless"\n'
   printf 'CODEX_NETWORK_ACCESS="%s"\n' "$NETWORK_ACCESS"
   printf 'CODEX_ALLOW_FULL_ACCESS="%s"\n' "$ALLOW_FULL_ACCESS"
@@ -218,7 +241,7 @@ WorkingDirectory=$ROOT_DIR
 Environment="HOME=$USER_HOME"
 Environment="PATH=$(dirname "$NODE_BIN"):$(dirname "$NPM_BIN"):$(dirname "$AGENT_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=$ENV_FILE
-ExecStart=$ROOT_DIR/scripts/start-connector.sh
+ExecStart=/bin/sh "$ROOT_DIR/scripts/start-connector.sh"
 Restart=always
 RestartSec=3
 TimeoutStopSec=20
@@ -250,7 +273,11 @@ if [ "$NO_START" -eq 0 ]; then
     die 'Connector service did not become active.'
   }
   printf 'Connector service is active as %s with route %s.\n' "$SERVICE_USER" "$DEVICE_ID"
-  printf 'Approve the pending connector with ./scripts/relay.sh approve.\n'
+  if [ "$KEY_LOGIN" -eq 1 ]; then
+    printf 'Copy the public registration from journalctl -u %s -o cat -g "^Connector (registration|fingerprint):" to the project owner.\n' "$SERVICE_NAME"
+  else
+    printf 'Approve the pending connector with ./scripts/relay.sh approve.\n'
+  fi
 else
   printf 'Connector service installed but not started.\n'
 fi

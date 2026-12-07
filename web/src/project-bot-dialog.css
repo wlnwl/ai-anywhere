@@ -1,0 +1,30 @@
+.project-bot-dialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(90dvh, 740px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: 11px;
+  background: var(--workspace-pane, var(--appearance-card));
+  color: var(--appearance-text);
+  box-shadow: 0 16px 64px #0006;
+}
+.project-bot-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.project-bot-dialog > header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 18px; border-bottom:1px solid var(--workspace-border); }
+.project-bot-dialog > header h2 { margin:0; font-size:15px; font-weight:600; }
+.project-bot-dialog .project-bot-close { font-size:18px; background:transparent; border:0; }
+.project-bot-form, .project-bot-source { display:grid; gap:15px; padding:18px; min-width:0; }
+.project-bot-form label { display:grid; gap:6px; font-size:13px; }
+.project-bot-form :is(input,select,textarea) { box-sizing:border-box; width:100%; min-width:0; }
+.project-bot-form textarea { resize:vertical; }
+.project-bot-dialog .project-bot-connect, .project-bot-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.project-bot-connect span { width:100%; font-size:12px; color:var(--workspace-muted); }
+.project-bot-actions { justify-content:flex-end; margin-top:4px; }
+.project-bot-actions .project-bot-remove { margin-inline-end:auto; }
+.project-bot-source > button { justify-self:start; }
+.project-bot-source pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.project-bot-source > * { min-width:0; }
+.fusion-bot-row { display:flex; align-items:center; }
+.fusion-bot-row > button:first-child { flex:1; min-width:0; }
+.fusion-bot-row .fusion-bot-edit { width:28px; flex:none; }

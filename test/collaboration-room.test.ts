@@ -109,6 +109,57 @@ function createRoom(members: Member[], path: string | null = null) {
   return { board, projectId, send, finish, identities, resolve, directory };
 }
 
+test('project bots persist as distinct speakers on a single worker and hand results back to their caller', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'anywhere-bot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const { board, projectId, finish, send, resolve, directory } = createRoom(agents, path);
+  const save = (name: string, instructions: string, routeId = 'codex') =>
+    board.edit('collab.saveBot', { projectId, name, instructions, routeId }, resolve, agents).project.bots!.at(-1)!;
+  const writer = save('Writer', 'Draft the report.');
+  const editor = save('Editor', 'Review the evidence.');
+  assert.notEqual(writer.id, editor.id);
+  assert.throws(() => save('editor', ''), /name_taken/);
+  assert.throws(() => save('Author', '', 'unapproved'), /route_unavailable/);
+  assert.throws(() => save('AGY', ''), /name_taken/);
+  const message = send('请 @Writer 起草').roomMessages!.at(-1)!;
+  assert.deepEqual(message.targetDeviceIds, [writer.id]);
+  const remove = (id: string) => board.edit('collab.removeBot', { projectId, id }, resolve);
+  assert.throws(() => remove(writer.id), /bot_busy/);
+  const original = finish('codex', '@Editor review this report').assignment;
+  assert.match(original.task.instructions, /Draft the report/);
+  assert.equal(original.task.workspaceEdits, false);
+  const review = finish('codex', '@Writer evidence checked').assignment;
+  assert.equal(review.task.roomParentTaskId, original.task.id);
+  assert.equal(review.task.roomBotId, editor.id);
+  assert.match(review.task.instructions, /Review the evidence/);
+  const handoff = finish('codex', 'Release ready').assignment;
+  assert.equal(handoff.task.roomReturnForTaskId, original.task.id);
+  assert.equal(handoff.task.roomBotId, writer.id);
+  assert.equal(handoff.task.roomMessageId, message.id);
+  board.edit('collab.configureRoomResponders', { projectId, roomResponderIds: [writer.id] }, resolve, agents);
+  assert.deepEqual(new CollaborationBoard(path, () => [], directory).list().projects[0].bots, [writer, editor]);
+  remove(writer.id);
+  const project = board.list().projects[0];
+  assert.deepEqual(project.roomResponderIds, []);
+  assert.equal(project.tasks[0].roomAgentName, 'Writer');
+  assert.throws(() => send('请 @Writer 回复'), /mention_unknown/);
+});
+
+test('a replacement connector cannot claim a project bot turn created for the original identity', () => {
+  const { board, projectId, send, identities, resolve } = createRoom(agents);
+  const bot = board.edit('collab.saveBot', { projectId, name: 'Reviewer', routeId: 'codex' }, resolve, agents).project.bots![0];
+  send('@Reviewer check this');
+  identities.set('codex', 'replacement');
+  assert.equal(board.claim('codex', 'replacement').assignment, null);
+  assert.throws(() => send('Next', { targetDeviceIds: [bot.id] }), /unknown_target/);
+  const { project } = board.edit('collab.configureMember', { projectId, deviceId: 'codex', workspace: '/repo', enabled: true }, resolve);
+  assert.deepEqual(project.bots, []);
+  assert.equal(project.tasks[0].status, 'failed');
+  assert.equal(board.claim('codex', 'replacement').assignment, null);
+  assert.throws(() => board.edit('collab.retryTask', { projectId, taskId: project.tasks[0].id }, resolve), /bot_not_found/);
+});
+
 test('room resolves human mentions on the relay and preserves the original request for replay after membership changes', () => {
   const { board, send, identities } = createRoom(agents);
   const messageId = randomUUID();

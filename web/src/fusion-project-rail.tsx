@@ -1,16 +1,18 @@
-import { useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { t } from './i18n';
 import { PaneDivider, RunSidebar } from './publication-workbench';
 import './fusion-project-rail.css';
+import { FusionActivityRail, WorkspaceSearch, searchLabel, type SearchItem } from './fusion-activity-rail';
 
 export type FusionRailAgent = {
   id: string;
   name: string;
-  group: 'assistant' | 'device' | 'api';
+  group: 'bot' | 'assistant' | 'device' | 'api';
   online: boolean;
   availability?: string;
   workspace?: string;
+  disabled?: boolean;
 };
 
 type ProjectTool = 'tasks' | 'files' | 'settings';
@@ -27,6 +29,8 @@ type RailProps = {
   createRun(): void;
   selectWorktree(task: CollabTask): void;
   selectAgent(id: string): void;
+  createBot?(): void;
+  editBot?(id: string): void;
   selectTool(tool: ProjectTool): void;
   name(id: string): string;
   children: ReactNode;
@@ -35,9 +39,20 @@ type RailProps = {
 const narrow = () => typeof window !== 'undefined' && window.innerWidth <= 760;
 
 export function FusionProjectRail({ project, agents, currentRunId, currentWorktreeId, creatingRun, busy, activeTool,
-  openChat, selectRun, createRun, selectWorktree, selectAgent, selectTool, name, children }: RailProps) {
+  openChat, selectRun, createRun, selectWorktree, selectAgent, createBot, editBot, selectTool, name, children }: RailProps) {
   const [expanded, setExpanded] = useState(() => !narrow());
   const [width, setWidth] = useState(240);
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      setSearchOpen(true);
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, []);
   const railId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
@@ -57,14 +72,24 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
     if (narrow()) setExpanded(false);
   }
 
+  const searchItems: SearchItem[] = searchOpen ? [
+    ...agents.map(agent => ({ id: 'agent-' + agent.id, label: agent.name, detail: agent.group === 'api' ? 'API' : agent.group === 'device' ? t('设备', 'Device') : 'Bot', run: () => navigate(() => selectAgent(agent.id)) })),
+    ...runs.map(run => ({ id: 'run-' + run.id, label: run.goal, detail: t('作业', 'Run'), run: () => navigate(() => selectRun(run.id)) })),
+    ...project.tasks.filter(task => task.worktree).map(task => ({ id: 'tree-' + task.id, label: task.worktree!.branch, detail: t('工作树', 'Worktree'), run: () => navigate(() => selectWorktree(task)) })),
+  ] : [];
+
   return <div className="fusion-project-grid" data-expanded={expanded} style={{ '--fusion-rail-width': width + 'px' } as CSSProperties}>
     <aside className="fusion-project-rail" aria-label={t('项目导航', 'Project navigation')}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || !expanded || !narrow()) return;
+        if (event.key !== 'Escape' || !expanded || !narrow() || (event.target as Element).closest('dialog')) return;
         event.preventDefault();
         setExpanded(false);
         toggle.current?.focus();
       }}>
+      <FusionActivityRail active={activeTool} onSelect={action => {
+        if (action === 'search') setSearchOpen(true);
+        else navigate(action === 'room' ? openChat : () => selectTool(action));
+      }} />
       <header>
         <button type="button" ref={toggle} aria-expanded={expanded} aria-controls={railId}
           aria-label={expanded ? t('收起项目导航', 'Collapse project navigation') : t('展开项目导航', 'Expand project navigation')}
@@ -72,27 +97,33 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
           onClick={() => setExpanded(value => !value)}>
           <span className="fusion-rail-toggle" aria-hidden="true" />
         </button>
-        <span className="fusion-rail-heading">{t('项目导航', 'Project navigation')}</span>
+        <button type="button" className="fusion-rail-find" title={searchLabel()} aria-label={searchLabel()}
+          onClick={() => setSearchOpen(true)}>{t('搜索', 'Search')}<kbd>Ctrl K</kbd></button>
       </header>
       <div id={railId} className="fusion-rail-scroll" hidden={!expanded}>
         <button type="button" className="fusion-rail-chat" aria-current={activeTool === 'room' ? 'page' : undefined}
           onClick={() => navigate(openChat)}>{t('协作聊天室', 'Team chat')}</button>
-        <RunSidebar project={project} runs={runs} currentId={currentRunId} currentWorktreeId={currentWorktreeId}
-          creating={creatingRun} busy={busy} name={name}
-          onCreate={() => navigate(createRun)} select={id => navigate(() => selectRun(id))}
-          selectWorktree={task => navigate(() => selectWorktree(task))} />
-
-        {agents.length > 0 && <nav className="fusion-rail-agents" aria-label={t('AI 协作团队', 'AI team')}>
-          <h3>{t('AI 协作团队', 'AI team')}</h3>
+        <nav className="fusion-rail-agents" aria-label="Bots">
+          <div className="fusion-bots-heading"><h3>Bots</h3>
+            {createBot && <button type="button" className="fusion-bots-create" disabled={busy} onClick={createBot}
+              title={t('新建 Bot', 'New bot')}><span aria-hidden="true">＋</span> {t('新建 Bot', 'New bot')}</button>}
+          </div>
+          <ul>{agents.filter(agent => agent.group === 'bot').map(bot => <li key={bot.id} className="fusion-bot-row">
+            <button type="button" title={bot.availability} disabled={bot.disabled} onClick={() => navigate(() => selectAgent(bot.id))}>
+              <span className="fusion-member-avatar" data-online={bot.online} aria-hidden="true">{bot.name.slice(0, 1)}</span><strong>{bot.name}</strong>
+            </button>
+            {editBot && <button type="button" className="fusion-bot-edit" aria-label={t('编辑 ', 'Edit ') + bot.name}
+              title={t('编辑 Bot', 'Edit bot')} onClick={() => editBot(bot.id)}>···</button>}
+          </li>)}</ul>
           {agentGroups.map(([group, label]) => {
             const members = agents.filter(agent => agent.group === group);
             if (!members.length) return null;
-            return <details key={group} open>
+            return <details key={group} open={group === 'assistant'}>
               <summary>{label}<span>{members.length}</span></summary>
               <ul>{members.map(agent => <li key={agent.id}>
                 <button type="button" title={[agent.name, agent.availability, agent.workspace].filter(Boolean).join(' · ')}
                   onClick={() => navigate(() => selectAgent(agent.id))}>
-                  <span data-online={agent.online} className="fusion-agent-status" aria-hidden="true" />
+                  <span className="fusion-member-avatar" data-group={group} data-online={agent.online} aria-hidden="true">{agent.name.slice(0, 1)}</span>
                   <span className="fusion-agent-label">
                     <strong>{agent.name}</strong>
                     <small>{agent.availability ?? (agent.online ? t('在线', 'Online') : t('离线', 'Offline'))}</small>
@@ -101,13 +132,18 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
               </li>)}</ul>
             </details>;
           })}
-        </nav>}
+        </nav>
+        <RunSidebar project={project} runs={runs} currentId={currentRunId} currentWorktreeId={currentWorktreeId}
+          creating={creatingRun} busy={busy} name={name}
+          onCreate={() => navigate(createRun)} select={id => navigate(() => selectRun(id))}
+          selectWorktree={task => navigate(() => selectWorktree(task))} />
 
         <nav className="fusion-rail-tools" aria-label={t('项目工具', 'Project tools')}>
           {tools.map(([tool, label]) => <button type="button" key={tool}
             aria-current={activeTool === tool ? 'page' : undefined} onClick={() => navigate(() => selectTool(tool))}>{label}</button>)}
         </nav>
       </div>
+      {searchOpen && <WorkspaceSearch items={searchItems} close={() => setSearchOpen(false)} />}
     </aside>
     {expanded && <PaneDivider railId={railId} width={width} resize={setWidth} />}
     <div className="fusion-project-content">{children}</div>

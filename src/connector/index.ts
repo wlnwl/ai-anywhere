@@ -27,7 +27,7 @@ import { connectorSessionModelSettingsPath } from './session-model-settings.js';
 import { ManagedSessions, connectorManagedSessionsPath } from './managed-sessions.js';
 import { PhoneShell } from './phone-shell.js';
 import { startPhoneShellEndpoint } from './phone-shell-endpoint.js';
-import { createConnectorAuthProof } from '../shared/auth.js';
+import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof } from '../shared/auth.js';
 import { createDeviceAuthProof } from '../shared/device-auth.js';
 import {
   requireCurrentProtocol,
@@ -68,6 +68,10 @@ const deviceIdentity = loadOrCreateConnectorDeviceIdentity(
     ? { filePath: join(stateDir, `connector-${deviceId}-identity.json`) }
     : {},
 );
+if (!token) {
+  console.log('Connector fingerprint: ' + deviceIdentity.id);
+  console.log('Connector registration: ' + JSON.stringify({ routeDeviceId: deviceId, publicKey: deviceIdentity.publicKey, label: deviceLabel }));
+}
 // Agent and shell subprocesses have no use for the connector's signing credentials.
 delete process.env.BRIDGE_CONNECTOR_TOKEN;
 delete process.env.BRIDGE_DEVICE_PRIVATE_KEY;
@@ -249,6 +253,7 @@ function connect() {
   if (stopped) return;
   const current = new WebSocket(url, {
     maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 15_000,
+    ...(!token && { rejectUnauthorized: true }),
   });
   socket = current;
   monitorConnectorSocket(current, {
@@ -261,15 +266,17 @@ function connect() {
     if (message.type === 'auth.challenge') {
       try {
         const protocol = requireCurrentProtocol(message.protocol);
-        const proof = createConnectorAuthProof(token, String(message.challenge || ''), deviceId);
+        const challenge = String(message.challenge || '');
+        if (!/^[a-f0-9]{64}$/.test(challenge)) throw new Error('invalid_auth_challenge');
+        const proof = token ? createConnectorAuthProof(token, challenge, deviceId) : CONNECTOR_KEY_AUTH_CONTEXT;
         const device = createDeviceAuthProof(deviceIdentity, {
-          challenge: String(message.challenge || ''),
+          challenge,
           role: 'connector',
           routeDeviceId: deviceId,
           authProof: proof,
         }, deviceLabel);
         safeSend(current, {
-          type: 'auth.connector', role: 'connector', proof, deviceId, device, protocol,
+          type: token ? 'auth.connector' : 'auth.connector-key', role: 'connector', ...(token && { proof }), deviceId, device, protocol,
         });
       } catch {
         current.close(4003, 'invalid authentication challenge');

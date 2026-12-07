@@ -34,8 +34,8 @@ function applyAppearance(appearance: Appearance, palette = currentPalette, densi
     ?.setAttribute('content', paletteMeta(palette)!.color);
 }
 
-export function initializeAppearance() {
-  preferredPalettes = { ...defaultPalettes };
+export function initializeAppearance(workspace = false) {
+  preferredPalettes = { ...defaultPalettes, night: workspace ? 'obsidian' : defaultPalettes.night };
   current = 'night';
   currentDensity = 'comfortable';
   try {

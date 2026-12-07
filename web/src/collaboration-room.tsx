@@ -9,7 +9,7 @@ import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 
-export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean; publicationRead?: boolean };
+export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean; publicationRead?: boolean; bot?: { routeId: string } };
 
 type RoomProps = {
   project: CollabProject;
@@ -86,10 +86,11 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const defaults = defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
   const autoTargets = invited.length || filesOnly || problem ? [] : defaults;
   const autoNames = autoTargets.map(agent => agent.name).join(t('、', ', '));
-  const usesApi = (invited.length ? targets : autoTargets).some(agent => agent.id.startsWith('api:'));
-  const devices = agents.filter(agent => !agent.id.startsWith('api:'));
+  const usesApi = (invited.length ? targets : autoTargets).some(agent => (agent.bot?.routeId ?? agent.id).startsWith('api:'));
+  const devices = agents.filter(agent => !agent.bot && !agent.id.startsWith('api:'));
   const channels = agents.filter(agent => agent.id.startsWith('api:'));
   const rosterGroups = [
+    { id: 'bots', label: 'Bots', agents: agents.filter(agent => agent.bot) },
     { id: 'devices', label: t('设备', 'Devices'), agents: devices },
     { id: 'channels', label: t('API 与 BotArk', 'API and BotArk'), agents: channels },
   ];
@@ -254,8 +255,8 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
             </div>
           </div>
           {replies.filter(reply => reply.roomMessageId === message.id).map(reply => {
-            const agent = agents.find(item => item.id === reply.targetDeviceId);
-            const name = agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
+            const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
+            const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
             return <div key={reply.id} className="room-post room-response">
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>

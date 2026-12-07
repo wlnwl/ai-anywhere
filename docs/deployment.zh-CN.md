@@ -180,6 +180,12 @@ systemctl status aianywhere-connector --no-pager
 journalctl -u aianywhere-connector -n 50 --no-pager
 ```
 
+### 将其他 Linux 服务器的 Agent 加入项目
+
+在「工作台 → Bots → 新建 Bot」中打开服务器接入。选择 Linux 和运行时，复制命令，在已登录 CLI 的服务器账号下执行。服务器需要 Git、systemd、sudo 及 Node.js 22.12+（含 npm）。使用已有的项目目录。安装器的 `--collaboration-root` 同时将该目录加入允许访问和允许协作的范围，可重复指定。Claude Code 节点使用 2.1.248+，支持团队聊天室和协作任务。
+
+`--device-key` 模式会在服务器上生成 Ed25519 身份，使用 WSS 验证公网中继。管理员通过自己的 SSH 会话读取安装页面所示的日志，将 `Connector registration` 的 JSON 粘贴到「登记服务器公钥」，核对 SHA-256 指纹后批准，再将同一项目绝对路径绑定到节点。此流程无需分发团队连接器令牌。设备密钥只可登录已登记的路由。需要停用时，在中继已批准设备中撤销该设备。
+
 ## 3. 批准连接器并配对浏览器
 
 已有团队管理员可以在网页「连接其他 Agent → 本地 Agent → 刷新申请」核对 SHA-256 设备指纹并批准新节点。指纹可在执行设备上的连接器日志或 Windows 连接器设置目录的 `connector-fingerprint.txt` 中查看。也可以在中继主机上批准连接器。首次部署时在中继主机创建管理员。

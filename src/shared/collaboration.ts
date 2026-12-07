@@ -15,6 +15,8 @@ export type CollabMember = {
   enabled: boolean;
 };
 
+export type ProjectBot = { id: string; name: string; routeId: string; instructions: string };
+
 export const COLLAB_ROOM_MAX_TEXT = 4000;
 export const COLLAB_ROOM_MAX_TARGETS = 4;
 export const COLLAB_ROOM_MAX_MESSAGES = 120;
@@ -75,6 +77,7 @@ export type CollabTask = {
   webSearch?: boolean;
   roomMessageId?: string;
   roomAgentName?: string;
+  roomBotId?: string;
   roomParentTaskId?: string;
   roomReturnForTaskId?: string;
   roomCallerName?: string;
@@ -123,6 +126,7 @@ export type CollabProject = {
   name: string;
   context: string;
   members: CollabMember[];
+  bots?: ProjectBot[];
   roomResponderIds?: string[];
   roomMessages?: CollabRoomMessage[];
   publications?: CollabPublication[];

@@ -70,6 +70,12 @@ test('connector configuration rejects short connector secrets', () => {
   );
 });
 
+test('explicit device-key registration uses only the connector identity', () => {
+  assert.equal(loadConnectorConfig({ BRIDGE_CONNECTOR_AUTH: 'device-key' }).token, '');
+  assert.equal(loadConnectorConfig({ BRIDGE_CONNECTOR_AUTH: 'device-key', BRIDGE_CONNECTOR_TOKEN: token }).token, '');
+  assert.throws(() => loadConnectorConfig({ BRIDGE_CONNECTOR_AUTH: 'device-key', BRIDGE_URL: 'ws://relay.example/ws' }), /wss:/);
+});
+
 test('connector configuration defaults Linux nodes to headless mode', () => {
   const config = loadConnectorConfig({ BRIDGE_CONNECTOR_TOKEN: token }, '/srv/workspace', 'linux');
   assert.equal(config.mode, 'headless');

@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { LRUCache } from 'lru-cache';
 import sirv from 'sirv';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createConnectorAuthProof, normalizeAuthDeviceId } from '../shared/auth.js';
+import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof, normalizeAuthDeviceId } from '../shared/auth.js';
 import { verifyDeviceAuthProof, type DeviceAuthProof } from '../shared/device-auth.js';
 import { browserLinkContext } from '../shared/browser-link.js';
 import {
@@ -494,13 +494,15 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (action === 'device.rename') {
               if (accounts && meta.account?.role !== 'owner') throw new Error('account_forbidden');
               data = deviceRegistry.renameConnector(String(payload.deviceId || ''), payload.label);
-            } else if (action === 'connector.pending' || action === 'connector.approve') {
+            } else if (action === 'connector.pending' || action === 'connector.approve' || action === 'connector.authorizeKey') {
               if (meta.account?.role !== 'owner') throw new Error('account_forbidden');
               if (action === 'connector.pending') {
                 data = { pending: deviceRegistry.list().pending.filter(row => row.role === 'connector')
                   .map(({ requestId, id, routeDeviceId, label, requestedAt }) => ({ requestId, id, routeDeviceId, label, requestedAt })) };
               } else {
-                const approved = deviceRegistry.approve(payload.requestId, 'connector');
+                const approved = action === 'connector.authorizeKey'
+                  ? deviceRegistry.authorizeConnectorKey(payload.routeDeviceId, payload.publicKey, payload.label)
+                  : deviceRegistry.approve(payload.requestId, 'connector');
                 if (!approved) throw new Error('connector_request_not_found');
                 data = { id: approved.id, routeDeviceId: approved.routeDeviceId, label: approved.label };
                 changed = true;
@@ -612,18 +614,18 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (action === 'collab.files.remove' && board.fileInUse(payload.projectId, payload.fileId)) throw new Error('collab_file_in_use');
               data = sharedFiles.handle(action, payload);
               changed = action !== 'collab.files.list';
-            } else if (['collab.createProject', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
-              if (meta.account?.role !== 'owner' && (action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
+            } else if (['collab.createProject', 'collab.saveBot', 'collab.removeBot', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
+              if (meta.account?.role !== 'owner' && (action === 'collab.saveBot' || action === 'collab.removeBot' || action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
                   (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
               data = board.edit(action, payload, approvedIdentityForRoute,
-                action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog() : [],
+                action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog() : [],
                 meta.account?.accountId ?? meta.device.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');
             safeSend(socket, { type: 'relay.response', requestId, ok: true, data });
-            if (action === 'device.rename' || action === 'connector.approve') publishPresence();
+            if (action === 'device.rename' || action === 'connector.approve' || action === 'connector.authorizeKey') publishPresence();
             if (accounts && typeof action === 'string' && action.startsWith('team.') && action !== 'team.overview') closeInvalidClients();
             if (changed) {
               notifyCollaborators();
@@ -771,7 +773,7 @@ function authenticateSocket({
   }
   let deviceAuthContext = '';
   let browserPairing: { id: string; verifier: string } | null = null;
-  let authMode: 'connector-token' | 'device' | 'pairing' | 'linked';
+  let authMode: 'connector-token' | 'connector-key' | 'device' | 'pairing' | 'linked';
   let sponsor: DeviceAuthProof | null = null;
   if (authType === 'auth.connector' && role === 'connector') {
     if (deviceId.startsWith('api:')) {
@@ -796,6 +798,9 @@ function authenticateSocket({
   } else if (!device) {
     socket.close(4406, 'device authentication required');
     return false;
+  } else if (authType === 'auth.connector-key' && role === 'connector') {
+    deviceAuthContext = CONNECTOR_KEY_AUTH_CONTEXT;
+    authMode = 'connector-key';
   } else if (authType === 'auth.device' && role === 'client') {
     deviceAuthContext = DEVICE_KEY_AUTH_CONTEXT;
     authMode = 'device';
@@ -853,6 +858,12 @@ function authenticateSocket({
   }
   if (!deviceProofValid) {
     return rejectAuthentication(socket, authLimiter, clientAddress, 4407, 'device authentication failed');
+  }
+  if (authMode === 'connector-key' && !deviceRegistry.listApproved().some(row =>
+    row.role === 'connector' && row.connectorKeyLogin && row.routeDeviceId === message.deviceId
+    && row.id === device.id && row.publicKey === device.publicKey)) {
+    socket.close(4403, 'registered connector key required');
+    return false;
   }
   let provisionalLabel: string | undefined;
   if (sponsor) {

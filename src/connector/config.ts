@@ -33,9 +33,17 @@ export function loadConnectorConfig(
   workingDirectory = process.cwd(),
   platform = process.platform,
 ): ConnectorConfig {
-  const token = String(environment.BRIDGE_CONNECTOR_TOKEN || '');
-  if (token.length < 32) {
+  const keyLogin = environment.BRIDGE_CONNECTOR_AUTH === 'device-key';
+  const token = keyLogin ? '' : String(environment.BRIDGE_CONNECTOR_TOKEN || '');
+  if (!keyLogin && token.length < 32) {
     throw new Error('BRIDGE_CONNECTOR_TOKEN must contain at least 32 characters');
+  }
+  const url = normalizeBridgeUrl(environment.BRIDGE_URL || 'ws://127.0.0.1:3300/ws');
+  if (keyLogin) {
+    const relay = new URL(url);
+    if (relay.protocol !== 'wss:' && !['localhost', '127.0.0.1', '[::1]'].includes(relay.hostname)) {
+      throw new Error('Remote device-key connections require a wss:// relay URL');
+    }
   }
 
   const configuredAllowedRoots = String(environment.CODEX_ALLOWED_ROOTS || '')
@@ -78,7 +86,7 @@ export function loadConnectorConfig(
 
   return {
     token,
-    url: normalizeBridgeUrl(environment.BRIDGE_URL || 'ws://127.0.0.1:3300/ws'),
+    url,
     deviceId,
     deviceLabel,
     agent,

@@ -9,6 +9,8 @@ import { OrcaWorkspaceDock } from './orca-workspace-dock';
 import { OrcaWorktreeInspector } from './orca-worktree-inspector';
 import { OrcaNativeTools } from './orca-native-tools';
 import { FusionProjectRail, type FusionRailAgent } from './fusion-project-rail';
+import { ProjectBotDialog } from './project-bot-dialog';
+import { projectRoomBots } from '../../src/shared/project-bots';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
 import { BotArkPanel } from './botark-panel';
@@ -22,7 +24,7 @@ import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
-type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
+type Commit = (action: string, payload: Record<string, unknown>, onError?: (message: string) => void) => Promise<CollabProject | undefined>;
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
 type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
@@ -33,6 +35,11 @@ type BoardProps = Devices & { view: BoardView; setView: (view: BoardView) => voi
 
 function errorLabel(err: unknown) {
   const code = err instanceof Error ? err.message : String(err);
+  if (code === 'collab_bot_route_unavailable') return t('请先将运行节点加入此项目并启用。', 'Add the runtime to this project and enable it first.');
+  if (code === 'collab_bot_name_taken') return t('此名称已被项目成员使用，请换一个。', 'Another project member uses this name. Choose a different name.');
+  if (code === 'collab_bot_invalid_name') return t('名称中不能含有 @、方括号或换行。', 'Use a name without @, square brackets or line breaks.');
+  if (code === 'collab_bot_not_found') return t('这个 Bot 已被移除。', 'This bot has been removed.');
+  if (code === 'collab_bot_busy') return t('这个 Bot 还有待处理的回复，完成后可移除。', 'Wait for this bot’s pending replies before removing it.');
   if (code === 'collab_workspace_absolute_required') return t('请输入执行设备上的绝对路径。', 'Enter an absolute path on the worker.');
   if (code === 'collab_member_busy') return t('设备正在执行任务。完成后可更改它的设置。', 'Wait for the current task to finish before changing this worker.');
   if (code === 'collab_project_busy') return t('项目有正在执行的任务。完成后可删除项目。', 'Wait for running tasks to finish before deleting the project.');
@@ -108,7 +115,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
     return () => { current = false; };
   }, [request, revision, refresh, relayOnline, selectedId]);
 
-  const commit: Commit = async (action, payload) => {
+  const commit: Commit = async (action, payload, onError = setWriteError) => {
     if (mutating.current || !relayOnline) return;
     mutating.current = true;
     setSaving(true);
@@ -128,7 +135,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
       });
       return updated;
     } catch (error) {
-      setWriteError(errorLabel(error));
+      onError(errorLabel(error));
     } finally {
       setSaving(false);
       mutating.current = false;
@@ -288,6 +295,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     const channel = channels.find(c => c.id === member.deviceId);
     return !channel || (channel.enabled && !historicalChannel(channel, botArkMode));
   });
+  const [botEditor, setBotEditor] = useState<string>();
   const enabledMembers = availableMembers.filter(item => item.enabled);
   const searchAgents = catalog.filter(agent => agent.webSearch && enabledMembers.some(member => member.deviceId === agent.id));
   const canSearch = (targetId ? searchAgents.some(agent => agent.id === targetId) : searchAgents.some(agent => !agent.id.startsWith('api:'))) &&
@@ -295,6 +303,8 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   const reviewers = catalog.filter(agent => !agent.id.startsWith('api:') && agent.runtime === 'antigravity' &&
     enabledMembers.some(member => member.deviceId === agent.id));
   const name = (id: string) => {
+    const bot = project.bots?.find(item => item.id === id);
+    if (bot) return bot.name;
     const entry = catalog.find(agent => agent.id === id);
     if (entry?.roomName) return entry.roomName;
     const channel = channels.find(c => c.id === id);
@@ -314,6 +324,8 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   const projectAgents = catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
     ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
   }));
+  const chatBots = projectRoomBots(project.bots, projectAgents);
+  const roomAgents = [...projectAgents, ...chatBots];
   const railAgents: FusionRailAgent[] = projectAgents.map(agent => {
     const channel = channels.find(item => item.id === agent.id);
     const assistant = isBotArkProvider(channel?.provider ?? agent.runtime) || agent.runtime === 'dot' || channel?.provider === 'dot';
@@ -321,6 +333,11 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
       online: agent.online, availability: agent.availability,
       workspace: enabledMembers.find(member => member.deviceId === agent.id)?.workspace };
   });
+  for (const bot of project.bots ?? []) {
+    const route = projectAgents.find(agent => agent.id === bot.routeId);
+    railAgents.push({ id: bot.id, name: bot.name, online: !!route?.online, group: 'bot',
+      availability: route ? route.name + ' · ' + route.availability : t('节点未启用', 'Runtime disabled'), disabled: !route });
+  }
   const coordinators = projectAgents.filter(agent => agent.online && agent.publicationRead);
   const tasks = project.tasks.filter(task => !task.roomMessageId && !task.publicationId).sort((a, b) => b.createdAt - a.createdAt);
   const loadPatch = async (taskId: string) => (await request<{content: string}>('collab.taskPatch', { projectId: project.id, taskId })).content;
@@ -418,7 +435,20 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   const tool = tab === 'tasks' || tab === 'files' || tab === 'settings' ? tab : undefined;
   return <FusionProjectRail project={project} agents={railAgents} currentRunId={runId} currentWorktreeId={inspection?.id} creatingRun={runCreating}
     busy={busy} activeTool={tool ?? (tab === 'room' ? 'room' : undefined)} selectRun={openRun} createRun={createRun}
-    selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}>
+    selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}
+    createBot={canManageChannels ? () => setBotEditor('new') : undefined} editBot={canManageChannels ? setBotEditor : undefined}>
+    {botEditor && <ProjectBotDialog key={botEditor} bot={project.bots?.find(bot => bot.id === botEditor)} project={project}
+      busy={busy} commit={commit} routes={projectAgents} close={() => setBotEditor(undefined)} connect={(source, onError) => {
+        if (source === 'api') return <AgentChannelsPanel channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} project={project}
+          request={request} online={!busy} refresh={refresh} initialOpen />;
+        if (source === 'assistant') return <BotArkPanel mode={botArkMode} nodes={botArkNodes} project={project} channels={channels} request={request} online={!busy} refresh={refresh} />;
+        const workerIds = catalog.filter(agent => !agent.id.startsWith('api:')).map(agent => agent.id);
+        return <><LocalAgentPanel request={request} online={!busy} isOwner={canManageChannels} onApproved={id => { setSelectedWorker(id); refresh(); }} />
+          <section className="collab-section collab-fields"><h3>{t('将节点加入项目', 'Add a runtime to this project')}</h3>
+            <WorkerForm project={project} deviceIds={selectedWorker && !workerIds.includes(selectedWorker) ? [] : workerIds} onlineIds={onlineIds}
+              labels={{ ...labels, ...Object.fromEntries(catalog.map(agent => [agent.id, agent.name])) }} selected={selectedWorker} onSelect={setSelectedWorker}
+              busy={busy} commit={(action, payload) => commit(action, payload, onError)} /></section></>;
+      }} />}
     <div className="workspace-dock-region" hidden={!!tool}>
       <OrcaWorkspaceDock projectId={project.id} primary={dock.primary} focusRequest={dock.focusRequest}
         openNative={legacyNative} closeNativeRequest={closeNativeRequest}
@@ -438,7 +468,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
         room={<div className="workspace-room-pane">
           <CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
-            openRun={openRun} request={request} agents={projectAgents} requestedMention={requestedMention}
+            openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />
         </div>}
         inspect={<OrcaWorktreeInspector key={inspection?.request} project={project} request={request}
@@ -508,7 +538,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     </section>
     <section className="workspace-form-pane" hidden={tab !== 'settings'} aria-label={t('项目设置', 'Project settings')}>
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
-    <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={projectAgents}
+    <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={roomAgents}
       busy={busy} canManage={canManageChannels} commit={commit} />
     <section className="collab-section">
       <h3>{t('执行设备', 'Workers')}</h3>

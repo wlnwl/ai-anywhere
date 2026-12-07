@@ -27,6 +27,17 @@ type DockProps = {
 const paneKind = 'application/x-ai-anywhere-workspace-pane';
 const narrowQuery = '(width < 760px)';
 
+const paneGlyph: Record<Pane, string> = {
+  room: 'M2.5 3.5h11v7.8H6.3l-3.8 2.2z',
+  runs: 'M2.5 4h2m2.5 0h6.5m-11 4h2m2.5 0h6.5m-11 4h2m2.5 0h6.5',
+  inspect: 'M4 2.8v8.6m.6-3.1c3.9-.2 6.5-.8 6.5-3.1M5.5 2.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm0 11a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Zm7-10a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z',
+  native: 'M1.5 2.5h13v11h-13zM4 5.5 6.5 8 4 10.5m4-1h3',
+};
+
+function PaneGlyph({ pane }: { pane: Pane }) {
+  return <svg viewBox="0 0 16 16" aria-hidden="true" className="orca-pane-glyph"><path d={paneGlyph[pane]} /></svg>;
+}
+
 function subscribeViewport(change: () => void) {
   const media = window.matchMedia?.(narrowQuery);
   media?.addEventListener('change', change);
@@ -154,6 +165,9 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   const [tree, setTree] = useState(initial.tree);
   const [active, setActive] = useState(initial.active);
   const [mobileActive, setMobileActive] = useState<Pane>();
+  const [menu, setMenu] = useState<{ pane: Pane; kind: 'open' | 'layout' }>();
+  const menuHeader = useRef<HTMLElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
   const lastFocusRequest = useRef({ primary, focusRequest });
   const lastCloseRequest = useRef(closeNativeRequest);
   const legacyOpened = useRef(false);
@@ -166,6 +180,25 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   const focused = narrow ? mobileFocus : desktopFocus;
   const next = items.find(item => !groups.includes(item.id));
   const geometry = measureTree(narrow ? leaf(focused) : usableTree);
+
+  useEffect(() => {
+    if (!menu) return;
+    if (narrow || !groups.includes(menu.pane)) { setMenu(undefined); return; }
+    const dismissOutside = (event: PointerEvent) => {
+      if (!menuHeader.current?.contains(event.target as Node)) setMenu(undefined);
+    };
+    const dismissEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setMenu(undefined);
+      menuTrigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissEscape);
+    };
+  }, [menu, narrow, tree, hasInspect, hasNative]);
 
   useEffect(() => {
     if (lastFocusRequest.current.primary === primary && lastFocusRequest.current.focusRequest === focusRequest) return;
@@ -197,12 +230,14 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   }, [active, key, tree]);
 
   function focus(id: Pane) {
+    setMenu(undefined);
     if (narrow) { setMobileActive(id); return; }
     if (!groups.includes(id)) setTree(openPane(usableTree, id));
     setActive(id);
   }
 
   function preset(value: 'runs' | 'inspect' | 'engineering') {
+    setMenu(undefined);
     const next = conversationLayout(value === 'inspect' ? 'inspect' : 'runs');
     setTree(value === 'engineering'
       ? replaceLeaf(updateSplitRatio(next, [], .4), 'runs', buildSplitNode('runs', 'inspect', 'horizontal', 'second'))
@@ -210,9 +245,10 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
     setActive('room');
   }
 
-  function split(direction: 'horizontal' | 'vertical') {
+  function split(id: Pane, direction: 'horizontal' | 'vertical') {
     if (!next) return;
-    setTree(replaceLeaf(usableTree, focused, buildSplitNode(focused, next.id, direction, 'second')));
+    setMenu(undefined);
+    setTree(replaceLeaf(usableTree, id, buildSplitNode(id, next.id, direction, 'second')));
     setActive(next.id);
   }
 
@@ -237,51 +273,59 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   }
 
   return <section className="orca-dock" aria-label={t('Orca 工作区', 'Orca workspace')}>
-    <div className="orca-dock-tabs">
+    {narrow && <div className="orca-dock-tabs">
       <div className="orca-dock-panes" role="group" aria-label={t('工作区面板', 'Workspace panes')}>
-        {items.map(({ id, title }) => <button key={id} type="button" draggable={!narrow} aria-pressed={focused === id}
-          aria-controls={`orca-pane-${projectId}-${id}`} onClick={() => focus(id)}
-          onDragStart={event => { event.dataTransfer.setData(paneKind, id); event.dataTransfer.effectAllowed = 'move'; }}>
-          {title}
+        {items.map(({ id, title }) => <button key={id} type="button" aria-pressed={focused === id}
+          aria-controls={`orca-pane-${projectId}-${id}`} onClick={() => focus(id)}>
+          <PaneGlyph pane={id} />{title}
         </button>)}
       </div>
-      {!narrow && <div className="orca-dock-tools">
-        <select className="orca-dock-presets" aria-label={t('布局预设', 'Layout presets')} value="" onChange={event => {
-          const value = event.currentTarget.value;
-          if (value === 'runs' || value === 'inspect' || value === 'engineering') preset(value);
-        }}>
-          <option value="" disabled>{t('布局', 'Layout')}</option>
-          <option value="runs">{t('对话 + 作业', 'Chat + Runs')}</option>
-          {hasInspect && <>
-            <option value="inspect">{t('对话 + Diff', 'Chat + Diff')}</option>
-            <option value="engineering">{t('三栏工程', 'Three-column workspace')}</option>
-          </>}
-        </select>
-        <button type="button" disabled={!next} onClick={() => split('horizontal')}
-          aria-label={t('向右分屏', 'Split right')} title={next ? t(`右侧打开${next.title}`, `Open ${next.title} to the right`) : t('向右分屏', 'Split right')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /><path d="M8 3v10" /></svg>
-        </button>
-        <button type="button" disabled={!next} onClick={() => split('vertical')}
-          aria-label={t('向下分屏', 'Split down')} title={next ? t(`下方打开${next.title}`, `Open ${next.title} below`) : t('向下分屏', 'Split down')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /><path d="M2 8h12" /></svg>
-        </button>
-        <button type="button" disabled={groups.length < 2 || focused === 'native'} onClick={() => setTree(leaf(focused))}
-          aria-label={t('只显示当前面板', 'Show only this pane')} title={t('只显示当前面板', 'Show only this pane')}>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /></svg>
-        </button>
-      </div>}
-    </div>
+    </div>}
     <div ref={viewport} className="orca-dock-viewport">
       {items.map(({ id, title, content }) => <section key={id} id={`orca-pane-${projectId}-${id}`} className="orca-dock-pane"
         data-focused={focused === id} hidden={!geometry.panels[id]} style={geometry.panels[id] && rectStyle(geometry.panels[id])}
-        aria-label={title} onFocusCapture={() => (narrow ? setMobileActive(id) : setActive(id))}
+        aria-label={title} tabIndex={-1} onFocusCapture={() => (narrow ? setMobileActive(id) : setActive(id))}
         onPointerDown={() => (narrow ? setMobileActive(id) : setActive(id))}
         onDragOver={event => { if (event.dataTransfer.types.includes(paneKind)) event.preventDefault(); }}
         onDrop={event => drop(event, id)}>
-        <header className="orca-dock-pane-title"><span>{title}</span>
-          {!narrow && groups.length > 1 && <button type="button" aria-label={t(`关闭${title}面板`, `Close ${title} pane`)}
-            onClick={() => setTree(removeGroupLayoutLeaf(usableTree, id) ?? usableTree)}>×</button>}
-        </header>
+        {!narrow && geometry.panels[id] && <header className="orca-dock-pane-title" ref={menu?.pane === id ? menuHeader : undefined}>
+          <div className="orca-pane-tab" draggable onDragStart={event => {
+            event.dataTransfer.setData(paneKind, id); event.dataTransfer.effectAllowed = 'move';
+          }}>
+            <PaneGlyph pane={id} /><span>{title}</span>
+            {groups.length > 1 && <button type="button" className="orca-tab-close" aria-label={t(`关闭${title}面板`, `Close ${title} pane`)}
+              onClick={() => setTree(removeGroupLayoutLeaf(usableTree, id) ?? usableTree)}>×</button>}
+          </div>
+          {(['open', 'layout'] as const).map(kind => {
+            const label = kind === 'open' ? t('打开面板', 'Open pane') : t('窗格操作', 'Pane actions');
+            const expanded = menu?.pane === id && menu.kind === kind;
+            return <button type="button" className={`orca-pane-${kind}`} key={kind} aria-label={label} title={label}
+              aria-expanded={expanded} onClick={event => {
+                menuTrigger.current = event.currentTarget;
+                setMenu(expanded ? undefined : { pane: id, kind });
+              }}>{kind === 'open' ? '+' : '⋯'}</button>;
+          })}
+          {menu?.pane === id && (menu.kind === 'open' ?
+            <div className="orca-pane-menu" role="group" aria-label={t('打开面板', 'Open pane')}>
+              {items.map(item => <button key={item.id} type="button" onClick={() => {
+                focus(item.id);
+                window.requestAnimationFrame?.(() => document.getElementById(`orca-pane-${projectId}-${item.id}`)?.focus());
+              }}><PaneGlyph pane={item.id} />{item.title}</button>)}
+            </div> :
+            <div className="orca-pane-menu orca-pane-layout-menu" role="group" aria-label={t('窗格操作', 'Pane actions')}>
+              <button type="button" disabled={!next} onClick={() => split(id, 'horizontal')}>{t('向右分屏', 'Split right')}</button>
+              <button type="button" disabled={!next} onClick={() => split(id, 'vertical')}>{t('向下分屏', 'Split down')}</button>
+              <button type="button" disabled={groups.length < 2 || id === 'native'} onClick={() => {
+                setMenu(undefined); setTree(leaf(id));
+              }}>{t('只显示当前面板', 'Show only this pane')}</button>
+              <hr />
+              <button type="button" onClick={() => preset('runs')}>{t('对话 + 作业', 'Chat + Runs')}</button>
+              {hasInspect && <>
+                <button type="button" onClick={() => preset('inspect')}>{t('对话 + Diff', 'Chat + Diff')}</button>
+                <button type="button" onClick={() => preset('engineering')}>{t('三栏工程', 'Three-column workspace')}</button>
+              </>}
+            </div>)}
+        </header>}
         <div className="orca-dock-pane-content">{(id !== 'native' || geometry.panels.native) && content}</div>
       </section>)}
       {geometry.dividers.map(divider => {

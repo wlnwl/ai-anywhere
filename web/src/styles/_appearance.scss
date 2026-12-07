@@ -221,129 +221,61 @@ $day-colors: ();
     }
 
     .workspace-page.collab-board {
-      --appearance-text: #f5f7ff;
-      --appearance-muted: #d3dbf3;
-      --appearance-border: rgb(226 236 255 / .25);
-      --appearance-surface: #0b1026;
-      --appearance-card: #222b4d;
-      --appearance-field: rgb(11 16 38 / .6);
-      --appearance-control: rgb(236 240 255 / .13);
-      --appearance-control-hover: rgb(236 240 255 / .21);
-      --appearance-accent: #a3dfff;
-      --workspace-chrome: rgb(10 14 37 / .24);
-      --workspace-hover: rgb(214 225 255 / .15);
-      --workspace-glass: rgb(255 255 255 / .12);
-      --workspace-glass-shadow: 0 12px 36px rgb(2 7 24 / .28), inset 0 1px rgb(255 255 255 / .07);
-      --workspace-purple: #7c5cff;
-      --workspace-cyan: #22d3ee;
-      --orca-pane-gutter: 3px;
-      color: var(--appearance-text);
-      font-family: Inter, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-      background:
-        radial-gradient(ellipse at 9% 6%, rgb(124 92 255 / .49), rgb(124 92 255 / .16) 33%, transparent 64%),
-        radial-gradient(ellipse at 97% 15%, rgb(34 211 238 / .28), rgb(34 211 238 / .1) 35%, transparent 62%),
-        radial-gradient(ellipse at 62% 108%, rgb(100 80 242 / .27), transparent 55%),
-        var(--appearance-surface);
+      --workspace-chrome: #201d33;
+      --workspace-rail: #211e36;
+      --workspace-tabstrip: #100f1e;
+      --workspace-menu: #29263e;
+      --workspace-pane: #1a182b;
+      --workspace-surface: #171525;
+      --workspace-border: rgb(220 217 250 / .16);
+      --workspace-muted: #b1acc9;
+      --appearance-text: #eeeaf7;
+      --appearance-control: #302d45;
+      --appearance-accent: #b7a8ff;
+      --appearance-field: #211e33;
+      --appearance-card: #1a182b;
+      background: var(--workspace-pane);
 
-      .collab-head {
-        margin: 8px 10px 7px;
-        padding-inline: 11px;
-        border: 1px solid var(--appearance-border);
-        border-radius: 17px;
-      }
-
-      :is(.collab-head, .fusion-project-rail, .orca-dock-pane) {
-        background: var(--workspace-glass);
-        border-color: var(--appearance-border);
-        box-shadow: var(--workspace-glass-shadow);
-      }
-
-      @supports (backdrop-filter: blur(1px)) {
-        :is(.collab-head, .fusion-project-rail, .orca-dock-pane) {
-          backdrop-filter: blur(20px) saturate(112%);
-        }
-      }
-
-      .fusion-project-rail {
-        margin: 0 0 9px 10px;
-        border: 1px solid var(--appearance-border);
-        border-radius: 17px;
-      }
-      .fusion-rail-divider { --rail-divider-background: transparent; }
-
-      :is(.orca-dock, .run-workbench, .project-room, .orca-inspector, .run-sidebar) { background: transparent; }
-      .orca-dock-tabs {
-        margin: 0 10px 5px;
-        border: 1px solid var(--appearance-border);
-        border-radius: 12px;
-        background: var(--workspace-glass);
-      }
-      .orca-dock-viewport { margin: 0 7px 7px; }
-      .orca-dock-pane {
-        border: 1px solid var(--appearance-border);
-        border-radius: 16px;
-      }
-      .orca-dock-pane[data-focused='true'] { border-color: rgb(168 213 255 / .46); }
-      :is(.orca-dock-pane-title, .room-heading, .room-people, .orca-inspector-head,
-          .orca-inspector-views, .run-overview, .run-view-tabs, .run-worker-tabs) {
-        background: var(--workspace-chrome);
-      }
-
+      .collab-head { background: var(--workspace-chrome); backdrop-filter: none; }
       .room-composer {
-        border-radius: 14px;
-        background: var(--appearance-field);
-        box-shadow: inset 0 1px rgb(255 255 255 / .06);
+        background: linear-gradient(110deg, rgb(124 92 255 / .07), rgb(34 211 238 / .035)), var(--appearance-field);
+        box-shadow: none;
       }
-      :is(.collab-section, .publication-form, .publication-card, .run-worker-report,
-          .run-worker-event, .orca-inspector-events li, .orca-inspector-tests li) {
-        border-radius: 14px;
-        background: var(--appearance-field);
-      }
-      :is(.suite-popover, .room-mention-list, .fusion-rail-scroll) {
-        scrollbar-color: var(--appearance-border) transparent;
-      }
-      :is(.suite-popover, .room-mention-list) { background: var(--appearance-card); }
+      :is(.room-mention-list, .suite-popover) { background: var(--workspace-menu); }
 
-      :is(.room-send, .collab-primary):not(:disabled) {
-        color: #050818;
-        border-color: rgb(225 236 255 / .3);
-        background: linear-gradient(120deg, var(--workspace-purple), #9ca3ff 52%, var(--workspace-cyan));
+      @media (prefers-contrast: more) {
+        --workspace-muted: #e0dcf0;
+        --workspace-border: #847b99;
       }
-      :is(.orca-dock-tabs button[aria-pressed='true'], .fusion-project-rail button[aria-current],
-          .run-workbench .run-view-tabs button[aria-current], .orca-inspector-views button[aria-pressed='true']) {
-        color: var(--appearance-text);
-        background: rgb(150 142 255 / .24);
-        border-color: rgb(202 214 255 / .3);
-      }
+    }
+  }
 
-      @media (max-width: 760px) {
-        --orca-pane-gutter: 0px;
-        .collab-head { margin: 3px 5px 4px; border-radius: 13px; }
-        .fusion-project-rail {
-          margin: 0 5px 4px;
-          border-radius: 12px;
-          backdrop-filter: none;
-          -webkit-backdrop-filter: none;
-        }
-        .fusion-rail-scroll:not([hidden]) { background: var(--appearance-card); }
-        .orca-dock-tabs { margin: 0 5px 3px; border-radius: 10px; }
-        .orca-dock-viewport { margin: 0 5px 4px; }
-        .orca-dock-pane { border-radius: 12px; }
-      }
+  :root[data-palette='obsidian'] .workspace-page.collab-board {
+    --appearance-text: #ebebea;
+    --appearance-muted: #aaa9a6;
+    --appearance-accent: #9ec8e9;
+    --appearance-positive: #7bbf98;
+    --appearance-card: #171717;
+    --appearance-control: #30302f;
+    --appearance-control-hover: #383837;
+    --appearance-field: #202020;
+    --workspace-border: #393938;
+    --workspace-surface: #151515;
+    --workspace-chrome: #282827;
+    --workspace-rail: #292928;
+    --workspace-tabstrip: #101010;
+    --workspace-menu: #262625;
+    --workspace-pane: #171717;
+    background: var(--workspace-surface);
 
-      @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-        --workspace-glass: #202a49;
-        --workspace-chrome: #18213d;
-        --appearance-field: #141c38;
-        --appearance-border: #8694b6;
-        --workspace-glass-shadow: none;
-        background: var(--appearance-surface);
-
-        :is(.collab-head, .fusion-project-rail, .orca-dock-pane, .suite-popover) {
-          backdrop-filter: none;
-          -webkit-backdrop-filter: none;
-        }
-      }
+    .room-send:not(:disabled), .collab-primary:not(:disabled) {
+      background: #e3e3e0;
+      border-color: transparent;
+      color: #171717;
+    }
+    @media (prefers-contrast: more) {
+      --appearance-muted: #d2d2cf;
+      --workspace-border: #70706e;
     }
   }
 

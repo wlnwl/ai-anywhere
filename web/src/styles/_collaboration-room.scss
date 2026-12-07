@@ -392,3 +392,63 @@ html[data-keyboard-open='true'] .workspace-page :is(.room-shortcuts, .room-compo
 .workspace-page .workspace-room-pane .room-show-people {
   display: inline-flex;
 }
+
+/* Keep project switching, the pane strip and the content on separate visual levels. */
+.workspace-page.collab-board {
+  font-family: "Segoe UI", Inter, "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  scrollbar-color: var(--appearance-control-hover) transparent;
+  .collab-head { position: relative; z-index: 3; border-bottom: 1px solid var(--workspace-border); }
+  .workspace-brand { gap: 7px; font-weight: 600; }
+  .workspace-brand-mark { width: 20px; height: 20px; }
+  .workspace-project-switch select { font-weight: 500; }
+  .workspace-head-actions .suite-workspace-trigger {
+    min-height: 27px;
+    padding: 2px 7px;
+    border: 0;
+    border-radius: 5px;
+    box-shadow: none;
+    background: transparent;
+    color: var(--workspace-muted);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .suite-workspace-trigger[aria-expanded='true'] {
+    color: var(--appearance-text);
+    background: var(--workspace-hover);
+  }
+  .collab-body:has(> .fusion-project-grid) { overflow: hidden; scrollbar-gutter: auto; }
+  .project-room { background: var(--workspace-pane); }
+  .room-heading { min-height: 35px; background: transparent; padding-block: 3px; }
+  .room-hash, .room-heading h3 { color: var(--workspace-muted); font-weight: 500; }
+  .room-header-actions { gap: 2px; }
+  .room-header-actions button {
+    background: transparent; border-color: transparent; color: var(--workspace-muted); font-weight: 500;
+  }
+  .room-header-actions button[aria-expanded='true'] { color: var(--appearance-text); background: var(--workspace-hover); }
+  .room-empty { gap: 8px; }
+  .room-empty > span { width: 46px; height: 46px; margin-block-end: 4px; border-radius: 50%; color: var(--appearance-text); }
+  .room-empty h4 { font-size: 15px; font-weight: 600; }
+  .room-empty-shortcuts { justify-self: center; }
+  .room-composer { border-radius: 12px; background: var(--workspace-field); box-shadow: none; }
+  .room-composer:focus-within { border-color: color-mix(in srgb, var(--appearance-text) 45%, var(--workspace-border)); }
+  .room-composer textarea:focus-visible { outline: none; }
+  .room-actions button:not(.room-send) { background: transparent; border-color: transparent; color: var(--workspace-muted); font-weight: 500; }
+  .room-actions button:not(.room-send)[aria-expanded='true'] { background: var(--workspace-hover); color: var(--appearance-text); }
+  @media (hover: hover) and (pointer: fine) {
+    .suite-workspace-trigger:hover, .workspace-back:hover,
+    .room-header-actions button:hover, .room-actions button:not(.room-send):hover {
+      background: var(--workspace-hover);
+      color: var(--appearance-text);
+    }
+  }
+  .room-actions .room-send { border-radius: 7px; padding-inline: 10px; }
+  .run-home-head h2 { font-size: clamp(18px, 1.45vw, 23px); font-weight: 600; letter-spacing: -.02em; }
+  .run-home-head, .run-home-panel > header { flex-wrap: wrap; gap: 4px 10px; }
+  .run-home { padding: clamp(16px, 2.1vw, 28px); gap: 12px; }
+}
+@media (min-width: 761px) {
+  .workspace-page .collab-head .workspace-head-inner { min-height: 35px; }
+  .workspace-page .collab-head { padding-inline: 12px; }
+  .workspace-page .room-composer { width: min(calc(100% - 28px), 920px); margin: 4px auto 14px; padding: 8px 10px; }
+  .workspace-page .room-composer textarea { min-height: 43px; }
+}

@@ -197,6 +197,12 @@ systemctl status aianywhere-connector --no-pager
 journalctl -u aianywhere-connector -n 50 --no-pager
 ```
 
+### Join a project from a remote Linux agent
+
+In **Workspace → Bots → New bot**, open server setup, select Linux and the runtime, and copy the commands. Run them in Bash as the account already signed in to the CLI. The server needs Git, systemd, sudo and Node.js 22.12+ with npm. Use an existing project directory. Each `--collaboration-root` grants both workspace access and collaboration for that directory. Claude Code workers use version 2.1.248+ for team room messages and tasks.
+
+With `--device-key`, the worker generates an Ed25519 identity and verifies the public relay over WSS. A team owner reads the service log over their trusted SSH session, pastes the public `Connector registration` JSON into **Register a server key**, compares the SHA-256 fingerprint and approves the device. Bind the same absolute project path to the registered worker. The team connector token stays on the relay. The device key signs in only to its registered route and can be revoked from the relay's approved devices.
+
 ## 3. Approve the connector and pair a browser
 
 An existing team owner can open **Connect another agent → Local agent → Refresh requests** and approve the new node after matching its SHA-256 fingerprint. Read the fingerprint from the worker log or `connector-fingerprint.txt` in its Windows connector settings directory. Operators can also approve connectors from the relay host. Initialize the owner account on the host during first setup.

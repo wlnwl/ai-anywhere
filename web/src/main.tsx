@@ -7,7 +7,8 @@ import { initializeAppearance } from './appearance';
 import { installViewportMetrics } from './viewport';
 import './styles.scss';
 
-initializeAppearance();
+const workspacePage = /^\/workspace\/?$/.test(location.pathname);
+initializeAppearance(workspacePage);
 installViewportMetrics();
 void removeObsoleteWorkers().catch(() => undefined);
 
@@ -15,7 +16,6 @@ let pairingStorage: Storage | undefined;
 try { pairingStorage = sessionStorage; } catch { /* blocked store */ }
 const initialPairingInput = takePairingInput(location, history, pairingStorage);
 
-const workspacePage = /^\/workspace\/?$/.test(location.pathname);
 if (workspacePage) document.title = 'AI Anywhere · ' + t('协作工作台', 'Team workspace');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

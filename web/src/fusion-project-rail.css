@@ -15,8 +15,8 @@
 .fusion-project-rail {
   --run-accent: var(--appearance-accent);
   --run-border: var(--workspace-border);
-  --run-chrome: var(--workspace-pane, var(--appearance-card));
-  --run-selected: color-mix(in srgb, var(--run-accent) 13%, var(--run-chrome));
+  --run-chrome: var(--workspace-rail, var(--workspace-chrome));
+  --run-selected: color-mix(in srgb, var(--appearance-text) 9%, var(--run-chrome));
   --run-hover: color-mix(in srgb, var(--appearance-text) 6%, transparent);
   display: flex;
   flex-direction: column;
@@ -35,13 +35,14 @@
 
 .fusion-project-rail > header {
   flex: none;
-  padding-inline: 6px;
+  padding-inline: 10px;
   border-bottom: 1px solid var(--workspace-border);
 }
 
 .fusion-project-rail .fusion-rail-heading {
   color: var(--workspace-muted);
   font-size: 12px;
+  font-weight: 550;
   white-space: nowrap;
 }
 
@@ -51,13 +52,14 @@
   min-height: 28px;
   padding: 4px 6px;
   border-color: transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   font-size: 12px;
+  font-weight: 450;
 }
 
 .collab-board .fusion-project-rail button:hover:not(:disabled) { background: var(--run-hover); }
-.collab-board .fusion-project-rail button[aria-current] { background: var(--run-selected); color: var(--run-accent); }
+.collab-board .fusion-project-rail button[aria-current] { background: var(--run-selected); color: var(--appearance-text); }
 .collab-board .fusion-project-rail > header button { width: 26px; padding: 0; display: grid; place-items: center; }
 .collab-board .fusion-project-rail .run-create { padding-inline: 6px; }
 
@@ -83,12 +85,16 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  padding-block-end: 6px;
+  padding-block: 5px 12px;
+  scrollbar-color: var(--appearance-control-hover) transparent;
 }
 
 .fusion-rail-scroll[hidden] { display: none; }
 .fusion-project-rail .run-sidebar { border: 0; background: transparent; }
-.fusion-project-rail .run-sidebar-header { padding: 4px 9px; gap: 4px; }
+.fusion-project-rail .run-sidebar-header { padding: 5px 10px; gap: 4px; border-top: 1px solid var(--workspace-border); border-bottom: 0; }
+.fusion-project-rail .run-sidebar-header h3 { font-size: 12px; font-weight: 550; color: var(--workspace-muted); }
+.fusion-project-rail .run-filter { margin: 6px 10px; font-size: 11px; font-weight: 450; color: var(--workspace-muted); }
+.collab-board .fusion-project-rail .run-filter input[type=search] { border-color: transparent; border-radius: 6px; background: var(--run-hover); font-size: 12px; }
 .fusion-project-rail .run-mobile-toggle { display: none; }
 .fusion-project-rail .run-sidebar-content { overflow: visible; }
 .fusion-project-rail .run-nav-group h4 { margin: 0; }
@@ -96,7 +102,8 @@
 .fusion-project-rail .run-tree-nav ul { margin-block: 3px; }
 .fusion-project-rail .run-tree-nav li { margin: 0; }
 .collab-board .fusion-project-rail .run-home-link { width: calc(100% - 12px); margin: 4px 6px; }
-.collab-board .fusion-project-rail .fusion-rail-chat { margin: 4px 6px; width: calc(100% - 12px); text-align: start; }
+.collab-board .fusion-project-rail .fusion-rail-chat { margin: 2px 6px 5px; width: calc(100% - 12px); text-align: start; }
+.fusion-rail-chat::before { content: '#'; margin-inline-end: 8px; color: var(--workspace-muted); }
 
 .collab-board .fusion-worktree-link,
 .collab-board .fusion-rail-agents button {
@@ -116,22 +123,40 @@
 
 .fusion-project-rail small { color: var(--workspace-muted); font-size: 11px; }
 .fusion-rail-agents, .fusion-rail-tools { border-top: 1px solid var(--workspace-border); padding: 7px 6px; }
-.fusion-rail-agents h3 { font-size: 12px; padding: 2px 4px 5px; }
-.fusion-rail-agents summary { cursor: pointer; padding: 4px; color: var(--workspace-muted); font-size: 12px; }
-.fusion-rail-agents summary span { float: right; }
+.fusion-bots-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 3px 3px; }
+.fusion-bots-heading h3 { font-size: 12px; font-weight: 550; color: var(--workspace-muted); }
+.collab-board .fusion-project-rail .fusion-bots-create { width: auto; min-height: 24px; color: var(--appearance-text); font-size: 12px; }
+.fusion-rail-agents summary { cursor: pointer; padding: 6px 5px; color: var(--workspace-muted); font-size: 12px; }
+.fusion-rail-agents summary span { float: right; font-variant-numeric: tabular-nums; }
 .fusion-rail-agents ul { margin: 0; padding: 0; list-style: none; }
 .collab-board .fusion-rail-agents button { display: flex; align-items: center; gap: 7px; }
-.fusion-agent-label { min-width: 0; }
-
-.fusion-agent-status {
+.fusion-agent-label { min-width: 0; flex: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.fusion-agent-label strong, .fusion-bot-row strong { font-size: 12px; font-weight: 550; }
+.fusion-agent-label small { max-width: 45%; font-size: 10px; }
+.fusion-member-avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--workspace-muted);
+  width: 21px;
+  height: 21px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #b2a3dc 20%, var(--run-chrome));
+  color: var(--appearance-text);
+  font: 600 10px/1 system-ui, sans-serif;
+  text-transform: uppercase;
 }
-
-.fusion-agent-status[data-online='true'] { background: var(--appearance-positive); }
+.fusion-member-avatar[data-group='device'] { background: color-mix(in srgb, #8ab1c6 22%, var(--run-chrome)); }
+.fusion-member-avatar[data-group='api'] { background: color-mix(in srgb, #9ebda6 22%, var(--run-chrome)); }
+.fusion-member-avatar::after {
+  position: absolute; right: -2px; bottom: -1px; content: '';
+  width: 5px; height: 5px; border: 1px solid var(--run-chrome); border-radius: 50%; background: var(--workspace-muted);
+}
+.fusion-member-avatar[data-online='true']::after { background: var(--appearance-positive); }
+.fusion-bot-row { display: flex; min-width: 0; }
+.fusion-bot-row > :first-child { min-width: 0; }
+.fusion-bot-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collab-board .fusion-project-rail .fusion-bot-edit { width: 26px; flex: none; justify-content: center; color: var(--workspace-muted); }
 .fusion-rail-tools { display: flex; flex-direction: column; gap: 1px; }
 .collab-board .fusion-rail-tools button { text-align: start; width: 100%; }
 

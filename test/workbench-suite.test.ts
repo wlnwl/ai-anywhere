@@ -58,7 +58,10 @@ test('appearance defaults to Neon Prism and remembers separate light and dark pa
     assert.equal(getPalette(), 'prism');
     assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0d0b1e');
 
+    initializeAppearance(true);
+    assert.equal(getPalette(), 'obsidian');
     setPalette('warm');
+    initializeAppearance(true);
     assert.equal(getPalette(), 'warm');
     assert.equal(getAppearance(), 'night');
     assert.equal(env.document.documentElement.dataset.theme, 'night');

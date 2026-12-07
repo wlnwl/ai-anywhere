@@ -45,6 +45,12 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
   };
   const visible = () => [...container.querySelectorAll('.orca-dock-pane:not([hidden])')].map(node => node.getAttribute('aria-label'));
   const focused = () => container.querySelector('.orca-dock-pane[data-focused="true"]')?.getAttribute('aria-label');
+  const openMenu = async (kind: 'open' | 'layout') => {
+    const trigger = container.querySelector<HTMLButtonElement>(`.orca-dock-pane[data-focused="true"] .orca-pane-${kind}`);
+    assert.ok(trigger);
+    await act(async () => trigger.click());
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  };
   try {
     await render();
     assert.deepEqual(visible(), ['协作聊天', '作业']);
@@ -53,6 +59,7 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     const draft = document.querySelector<HTMLTextAreaElement>('#run-draft')!;
     draft.value = 'Unsaved plan';
 
+    await openMenu('layout');
     await click('向下分屏');
     assert.deepEqual(visible(), ['协作聊天', '作业', '工作树']);
     assert.equal(focused(), '工作树');
@@ -64,6 +71,7 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     });
     assert.equal(separator.getAttribute('aria-valuenow'), '54');
 
+    await openMenu('layout');
     await click('只显示当前面板');
     assert.deepEqual(visible(), ['工作树']);
     assert.equal(document.querySelector('#run-draft'), draft);
@@ -91,6 +99,7 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     assert.equal(focused(), '本地终端与预览');
     const nativePane = container.querySelector<HTMLElement>('#orca-pane-legacy-native')!;
     assert.equal(percentage(nativePane.style.height), 50);
+    await openMenu('open');
     await click('工作树');
     assert.deepEqual(visible(), ['协作聊天', '作业', '工作树', '本地终端与预览']);
     assert.equal(percentage(nativePane.style.height), 50);
@@ -99,16 +108,14 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     assert.deepEqual(visible(), ['协作聊天', '作业']);
     assert.equal(container.textContent?.includes('PTY session'), false);
 
-    const presets = container.querySelector<HTMLSelectElement>('select[aria-label="布局预设"]')!;
-    const choose = async (value: string) => act(async () => {
-      Object.defineProperty(presets, 'value', { value, configurable: true });
-      presets.dispatchEvent(new window.Event('change', { bubbles: true }));
-    });
-    await choose('inspect');
+    await openMenu('layout');
+    await click('对话 + Diff');
     assert.deepEqual(visible(), ['协作聊天', '工作树']);
-    await choose('engineering');
+    await openMenu('layout');
+    await click('三栏工程');
     assert.deepEqual(visible(), ['协作聊天', '作业', '工作树']);
     assert.equal(container.querySelectorAll('[role="separator"][aria-orientation="vertical"]').length, 2);
+    await openMenu('open');
     await click('本地终端与预览');
     assert.deepEqual(visible(), ['协作聊天', '作业', '工作树', '本地终端与预览']);
 

@@ -8,7 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { replaceFileSync } from './replace-file.js';
 import type { AuthRole } from '../shared/auth.js';
-import type { DeviceAuthProof } from '../shared/device-auth.js';
+import { deviceIdFromPublicKey, type DeviceAuthProof } from '../shared/device-auth.js';
 import {
   BROWSER_PAIRING_ID_PATTERN,
   BROWSER_PAIRING_VERIFIER_PATTERN,
@@ -35,6 +35,7 @@ export type PendingDevice = {
 export type ApprovedDevice = Omit<PendingDevice, 'requestId' | 'address' | 'requestedAt'> & {
   approvedAt: number;
   accountEnrolled?: true;
+  connectorKeyLogin?: true;
   linkedFrom?: Pick<DeviceAuthProof, 'id' | 'publicKey'>;
 };
 
@@ -197,6 +198,24 @@ export class DeviceRegistry {
   listApproved() {
     this.refresh();
     return this.state.approved.map((entry) => ({ ...entry }));
+  }
+
+  authorizeConnectorKey(routeDeviceId: string, publicKey: string, label: string): ApprovedDevice {
+    if (typeof routeDeviceId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(routeDeviceId)) throw new Error('invalid_device_id');
+    if (typeof publicKey !== 'string') throw new Error('invalid_device_public_key');
+    if (typeof label !== 'string' || !label.trim() || label.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(label)) throw new Error('invalid_device_label');
+    const id = deviceIdFromPublicKey(publicKey);
+    this.refresh();
+    const existing = this.state.approved.find(row => row.role === 'connector' && (row.routeDeviceId === routeDeviceId || row.id === id));
+    if (existing) {
+      if (existing.id !== id || existing.routeDeviceId !== routeDeviceId || !existing.connectorKeyLogin) throw new Error('device_route_conflict');
+      return existing;
+    }
+    const row: ApprovedDevice = { role: 'connector', id, publicKey, routeDeviceId, label: label.trim(), connectorKeyLogin: true, approvedAt: Date.now() };
+    this.state.approved.push(row);
+    this.state.pending = this.state.pending.filter(p => p.role !== 'connector' || p.id !== id);
+    this.persist();
+    return row;
   }
 
   assertConnectorRoute(device: Pick<DeviceAuthProof, 'id' | 'publicKey'>, routeDeviceId: string) {

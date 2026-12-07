@@ -31,7 +31,7 @@ export type DeviceAuthProof = {
 
 export type DevicePublicIdentity = Pick<DeviceIdentity, 'id' | 'publicKey'>;
 
-function deviceIdFromPublicKey(publicKey: string) {
+export function deviceIdFromPublicKey(publicKey: string) {
   if (!DEVICE_PUBLIC_KEY_PATTERN.test(publicKey)) throw new Error('invalid_device_public_key');
   return bytesToHex(sha256(hexToBytes(publicKey)));
 }
