@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { BotModelOption } from '../../src/shared/collaboration';
 import { t } from './i18n';
+import { ReasoningSlider } from './reasoning-slider';
 import { reasoningEffortLabel } from './model-reasoning';
 import { useWorkspacePickerPosition } from './workspace-picker-position';
 
@@ -84,12 +85,11 @@ export function BotAgentPicker({ routes, current, model, effort, disabled, choos
         {!groups.length && <p role="status">{term ? t('没有匹配的智能体或模型', 'No matching agents or models') : t('此节点使用默认模型', 'This runtime uses its default model')}</p>}
       </div>
       <div className="bot-agent-options">
-        <label className="bot-effort"><span>{t('推理强度', 'Reasoning')}</span>
-          <input name="reasoningEffort" type="range" min={0} max={efforts.length || 1} step={1}
-            aria-label={t('推理强度', 'Reasoning effort')} aria-valuetext={effortText}
-            value={Math.max(0, efforts.indexOf(effort) + 1)} disabled={!efforts.length}
-            onChange={event => setEffort(efforts[Number(event.target.value) - 1] ?? '')} />
-          <output>{effortText}</output></label>
+        <div className="bot-effort" data-effort={effort}>
+          <div className="bot-effort-caption"><span>{t('推理强度', 'Reasoning effort')}</span>
+            <output className="reasoning-level-label">{effortText}</output></div>
+          <ReasoningSlider name="reasoningEffort" levels={['', ...efforts]} value={effort} onChange={setEffort} disabled={disabled} />
+        </div>
         {effort && !efforts.includes(effort) && <button type="button" onClick={() => setEffort('')}>
           {t('原推理档位当前不可选，恢复默认', 'Saved effort unavailable. Use default')}</button>}
         <div className="bot-agent-permission"><span>{t('权限', 'Permissions')}</span><strong>

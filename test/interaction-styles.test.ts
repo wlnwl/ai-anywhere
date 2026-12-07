@@ -34,8 +34,11 @@ test('fast mode and permission selections remain visible independently of hover'
 test('range sliders do not inherit text-field focus halos but retain keyboard focus', () => {
   assert.match(css, /input:not\(\[type=range\]\):focus, textarea:focus/);
   assert.doesNotMatch(css, /(?:^|\n)input:focus, textarea:focus/);
-  assert.match(css, /input:focus-visible::-webkit-slider-thumb/);
-  assert.match(css, /input:focus-visible::-moz-range-thumb/);
+  assert.match(css, /\.reasoning-slider:has\(input:focus-visible\)\s*\{\s*--thumb-shadow: 0 0 0 2px/);
+  for (const thumb of ['::-webkit-slider-thumb', '::-moz-range-thumb']) {
+    const rules = css.match(new RegExp('\\.reasoning-slider input' + thumb + '\\s*\\{([^}]+)\\}'))?.[1];
+    assert.match(rules ?? '', /box-shadow: var\(--thumb-shadow\)/);
+  }
 });
 
 test('touch scrolling and pointer drags do not change the hovered menu option', async () => {

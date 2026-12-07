@@ -1,8 +1,9 @@
 import {
-  useEffect, useRef, useState, type CSSProperties,
+  useEffect, useRef, useState,
 } from 'react';
 import { friendlyError } from './app-utils';
 import { t } from './i18n';
+import { ReasoningSlider } from './reasoning-slider';
 import { CustomSelect } from './ui-components';
 import type { ModelConfigDraft, ModelOption, SessionModelConfig } from './app-types';
 import { reasoningEffortLabel, reasoningSliderOptions, reasoningSliderValue } from './model-reasoning';
@@ -33,25 +34,21 @@ export function ModelConfigControl({
   );
   const selectedModel = config?.models.find((model) => model.model === config.model);
   const draftModel = config?.models.find((model) => model.model === draft?.model);
-  const effortOptions = reasoningSliderOptions(draftModel);
-  const effortIndex = Math.max(0, effortOptions
-    .findIndex((option) => option.reasoningEffort === draft?.reasoningEffort));
-  const effortProgress = effortOptions.length > 1 ? (effortIndex / (effortOptions.length - 1)) * 100 : 100;
+  const levels = reasoningSliderOptions(draftModel).map(option => option.reasoningEffort);
+  const defaultEffort = reasoningSliderValue(draftModel, draftModel?.defaultReasoningEffort ?? '');
 
-  useEffect(() => {
-    setOpen(false);
+  useEffect(() => { setOpen(false); }, [config]);
+
+  function openSettings() {
+    if (!config) return;
     setError('');
-    if (!config) {
-      setDraft(null);
-      return;
-    }
-    const model = config.models.find((candidate) => candidate.model === config.model);
     setDraft({
       model: config.model,
-      reasoningEffort: reasoningSliderValue(model, config.reasoningEffort),
-      fastMode: config.source !== 'desktop_tool' && config.fastMode,
+      reasoningEffort: reasoningSliderValue(selectedModel, config.reasoningEffort),
+      fastMode: !usesDesktopTool && config.fastMode,
     });
-  }, [config]);
+    setOpen(true);
+  }
 
   useEffect(() => {
     if (!open) return undefined;
@@ -88,7 +85,7 @@ export function ModelConfigControl({
         className="model-config-summary"
         type="button"
         disabled={loading || Boolean(config?.readOnly) || (!config && !(unavailable && onRefresh))}
-        onClick={() => unavailable ? onRefresh?.() : setOpen((current) => !current)}
+        onClick={() => unavailable ? onRefresh?.() : open ? setOpen(false) : openSettings()}
         aria-expanded={open}
         aria-busy={pending}
         aria-label={pending ? t('正在读取模型和思考强度', 'Loading model and reasoning effort') : undefined}
@@ -113,7 +110,7 @@ export function ModelConfigControl({
       </button>
       {open && draft && config && (
         <div className="model-config-popover">
-          <div className="model-config-toolbar">
+          <div className="model-config-toolbar" data-effort={draft.reasoningEffort}>
             {!usesDesktopTool && <button
               className={`model-fast-button${draft.fastMode ? ' active' : ''}`}
               type="button"
@@ -134,8 +131,8 @@ export function ModelConfigControl({
               ariaLabel={t('选择模型', 'Select model')}
               triggerContent={(
                 <>
+                  <em className="reasoning-level-label">{reasoningEffortLabel(draft.reasoningEffort) || t('默认', 'Default')}</em>
                   <strong>{draftModel?.displayName || draft.model}</strong>
-                  <em>{reasoningEffortLabel(draft.reasoningEffort)}</em>
                 </>
               )}
               options={config.models.map((model) => ({
@@ -153,33 +150,14 @@ export function ModelConfigControl({
                 });
               }}
             />
+            <button className="model-effort-reset" type="button" disabled={saving || !levels.length || draft.reasoningEffort === defaultEffort}
+              aria-label={t('恢复模型默认推理强度', 'Reset to the model’s default effort')} title={t('恢复模型默认推理强度', 'Reset to the model’s default effort')}
+              onClick={() => setDraft({ ...draft, reasoningEffort: defaultEffort })}>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a6 6 0 1 1-.3 5M4 3.5v4h4" /></svg>
+            </button>
           </div>
-          <label className="model-reasoning-slider" data-effort={draft.reasoningEffort}>
-            <span className="visually-hidden">{t('思考强度', 'Reasoning effort')}</span>
-            <input
-              type="range"
-              min="0"
-              max={Math.max(0, effortOptions.length - 1)}
-              step="1"
-              value={effortIndex}
-              disabled={saving || effortOptions.length < 2}
-              aria-label={t('思考强度', 'Reasoning effort')}
-              aria-valuetext={reasoningEffortLabel(draft.reasoningEffort)}
-              style={{ '--reasoning-progress': `${effortProgress}%` } as CSSProperties}
-              onChange={(event) => {
-                const nextEffort = effortOptions[Number(event.target.value)];
-                if (nextEffort) setDraft({ ...draft, reasoningEffort: nextEffort.reasoningEffort });
-              }}
-            />
-            <span className="model-reasoning-dots" aria-hidden="true">
-              {effortOptions.map((option, index) => (
-                <i
-                  className={`${index <= effortIndex ? 'active' : ''}${index === effortIndex ? ' current' : ''}`}
-                  key={option.reasoningEffort}
-                />
-              ))}
-            </span>
-          </label>
+          <ReasoningSlider levels={levels} value={draft.reasoningEffort} disabled={saving}
+            onChange={reasoningEffort => setDraft({ ...draft, reasoningEffort })} />
           {usesDesktopTool && <p className="model-config-hint">{desktopToolHint}</p>}
           {disabled && <p className="model-config-hint">{t(
             '当前正在执行，可预选并在结束后保存',

@@ -30,7 +30,7 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
       reads++;
       return { projects: [project], canManageChannels: true, agentCatalog: [
         { id: 'server', name: 'Server', host: 'build-server', runtime: 'codex', aliases: [], botModels: [
-          { id: 'reasoner', label: 'Reasoner', efforts: ['low', 'high'] }, { id: 'quick', efforts: ['low'] },
+          { id: 'reasoner', label: 'Reasoner', efforts: ['low', 'high', 'xhigh', 'ultra'] }, { id: 'quick', efforts: ['low'] },
         ] },
         { id: 'second', name: 'Second CLI', host: 'build-server', runtime: 'antigravity', aliases: [], botModels: [{ id: 'solo', efforts: [] }] },
         { id: 'fixed', name: 'Fixed', host: 'assistant-host', runtime: 'dot', aliases: [] },
@@ -98,7 +98,13 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     await editField('.bot-agent-search input', 'asoner');
     assert.deepEqual(visibleModels(), ['reasoner']);
     await click('[data-model=reasoner]');
-    assert.equal(slider().getAttribute('max'), '2');
+    assert.equal(slider().getAttribute('max'), '4');
+    assert.equal(slider().getAttribute('aria-valuetext'), '默认');
+    await editField('input[name=reasoningEffort]', '3');
+    assert.equal(slider().closest('.reasoning-slider')?.getAttribute('data-effort'), 'xhigh');
+    assert.equal(slider().getAttribute('aria-valuetext'), '极高');
+    await editField('input[name=reasoningEffort]', '4');
+    assert.equal(slider().closest('.reasoning-slider')?.getAttribute('data-effort'), 'ultra');
     await editField('input[name=reasoningEffort]', '2');
     assert.equal(slider().getAttribute('aria-valuetext'), '高');
     await editField('.bot-agent-search input', '');

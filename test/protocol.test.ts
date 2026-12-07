@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { ReasoningSlider } from '../web/src/reasoning-slider.js';
 import { createConnectorAuthProof } from '../src/shared/auth.js';
 import {
   createDeviceAuthProof,
@@ -2769,9 +2770,15 @@ test('Desktop-owned sessions remember an explicit model choice without taking th
 
 test('model configuration uses a discrete reasoning slider and a compact speed button', async () => {
   const source = await readFile(resolve('web/src/model-config-control.tsx'), 'utf8');
-  assert.match(source, /className="model-reasoning-slider"/);
-  assert.match(source, /type="range"/);
-  assert.match(source, /aria-valuetext=\{reasoningEffortLabel\(draft\.reasoningEffort\)\}/);
+  assert.match(source, /<ReasoningSlider\b/);
+  const range = renderToStaticMarkup(createElement(ReasoningSlider, {
+    levels: ['low', 'high', 'xhigh', 'ultra'], value: 'xhigh', onChange() {},
+  }));
+  assert.match(range, /type="range"/);
+  assert.match(range, /max="3"/);
+  assert.match(range, /step="1"/);
+  assert.match(range, /value="2"/);
+  assert.match(range, /aria-valuetext="(?:极高|X-high)"/);
   assert.match(source, /className=\{`model-fast-button\$\{draft\.fastMode \? ' active' : ''\}`\}/);
   assert.match(source, /aria-pressed=\{draft\.fastMode\}/);
   assert.match(source, /<CustomSelect/);
