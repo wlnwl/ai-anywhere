@@ -107,10 +107,10 @@ test('the room advertises direct replies for muse and dot without @ and submits 
   const { CollaborationRoom } = await import('../web/src/collaboration-room.js');
   const root = createRoot(document.getElementById('root')!);
   const routes = [
-    { id: 'api:botark-muse:1', name: 'Muse · muse · transit-host', aliases: ['muse'], runtime: 'botark-muse', webSearch: false },
-    { id: 'api:botark-dot:1', name: 'Dot · one · transit-host', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
-    { id: 'api:botark-dot:2', name: 'Dot · transit-host', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
-    { id: 'api:botark-cue:1', name: 'Cue · cue · transit-host', aliases: ['cue'], runtime: 'botark-cue', webSearch: false },
+    { id: 'api:botark-muse:1', name: 'Muse · muse · test-transit', aliases: ['muse'], runtime: 'botark-muse', webSearch: false },
+    { id: 'api:botark-dot:1', name: 'Dot · one · test-transit', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
+    { id: 'api:botark-dot:2', name: 'Dot · test-transit', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
+    { id: 'api:botark-cue:1', name: 'Cue · cue · test-transit', aliases: ['cue'], runtime: 'botark-cue', webSearch: false },
     { id: 'codex', name: 'Codex', aliases: [], runtime: 'codex', webSearch: true },
   ].map(route => ({ ...route, availability: '在线', online: true }));
   const project: CollabProject = { id: 'proj', name: 'Proj', createdAt: 1, context: '', members: [], roomMessages: [], tasks: [] };
@@ -124,10 +124,10 @@ test('the room advertises direct replies for muse and dot without @ and submits 
     });
     const auto = document.querySelector('.room-targets-auto');
     assert.ok(auto);
-    assert.match(auto.textContent!, /Muse · muse · transit-host/);
-    assert.match(auto.textContent!, /Dot · one · transit-host/);
-    assert.match(auto.textContent!, /Dot · transit-host/);
-    assert.doesNotMatch(auto.textContent!, /Cue · cue · transit-host/);
+    assert.match(auto.textContent!, /Muse · muse · test-transit/);
+    assert.match(auto.textContent!, /Dot · one · test-transit/);
+    assert.match(auto.textContent!, /Dot · test-transit/);
+    assert.doesNotMatch(auto.textContent!, /Cue · cue · test-transit/);
     const directCount = [...document.querySelectorAll('.room-roster button')].filter(btn => btn.textContent?.includes('无需 @')).length;
     assert.equal(directCount, 3);
     const input = document.querySelector('textarea')!;

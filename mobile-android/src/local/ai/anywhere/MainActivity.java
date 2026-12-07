@@ -24,10 +24,11 @@ public class MainActivity extends Activity {
  boolean lastPresenceOnline=false;
  private static final long HISTORY_SYNC_INTERVAL_MS=1_000;
  private static final long HISTORY_RETRY_INTERVAL_MS=15_000;
+ private static final String RELAY_ENGINE_PATH = "/__native/engine.html";
  private static final String DESKTOP_INPUT_PIPE_MISSING="desktop_input_pipe_missing";
  long historyReadStartedAt=0,historyPollAt=0;
  final Runnable historyPoll=()->{historyPollAt=0;readHistory(false);};
- JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();JSONArray sessionCatalog=new JSONArray();Dialog sessionDrawer;LinearLayout sessionRows;Button deviceButton;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=true;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
+ JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();JSONArray sessionCatalog=new JSONArray();Dialog sessionDrawer;LinearLayout sessionRows;Button deviceButton;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=false;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
  private AppPalette palette;
  private EditText sessionSearch;
  private ScrollView sessionList;
@@ -65,7 +66,7 @@ public class MainActivity extends Activity {
    selectedDeviceId = prefs.getString("selectedDevice", "");
    thread = prefs.getString("thread:" + selectedDeviceId, "");
    conversationTitle = prefs.getString("title:" + selectedDeviceId, "");
-   server=prefs.getString("server","https://relay.example.invalid:8443/");
+   server=prefs.getString("server","");
 
    canvas = new FrameLayout(this);
    root = new LinearLayout(this) {
@@ -240,7 +241,63 @@ public class MainActivity extends Activity {
    else showHistoryPlaceholder("等待连接电脑", "连接后将读取最近打开的会话。");
    root.requestFocus();
 
- engine=new WebView(this);engine.getSettings().setJavaScriptEnabled(true);engine.getSettings().setAllowFileAccess(false);engine.getSettings().setAllowContentAccess(false);engine.addJavascriptInterface(new Bridge(),"Native");engine.setWebViewClient(new WebViewClient(){public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest r){String path=r.getUrl().getPath();if(path==null||!path.startsWith("/__native/"))return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",null,new ByteArrayInputStream(new byte[0]));try{return new WebResourceResponse(path.endsWith(".js")?"application/javascript":"text/html","UTF-8",getAssets().open(path.endsWith(".js")?"protocol.js":"engine.html"));}catch(Exception e){return null;}}public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return true;}public void onPageFinished(WebView w,String u){engineLoaded=true;js("setForeground("+foreground+")");if(!connectAfterLoad)return;connectAfterLoad=false;String pair=pendingPairCredential;pendingPairCredential=null;if(pair==null)pair=getIntent().getStringExtra("pairing");getIntent().removeExtra("pairing");js("connect("+JSONObject.quote(server)+","+JSONObject.quote(pair==null?"":pair)+")");}});engine.loadUrl(server.replaceAll("/+$","")+"/__native/engine.html");}
+   initializeRelayEngine();
+   if (!server.isEmpty()) loadRelayEngine(null);
+ }
+
+ private void initializeRelayEngine() {
+   engine = new WebView(this);
+   engine.getSettings().setJavaScriptEnabled(true);
+   engine.getSettings().setAllowFileAccess(false);
+   engine.getSettings().setAllowContentAccess(false);
+   engine.addJavascriptInterface(new Bridge(), "Native");
+   engine.setWebViewClient(new WebViewClient() {
+     @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+       String path = request.getUrl().getPath();
+       if (path == null || !path.startsWith("/__native/")) {
+         return new WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", null,
+                 new ByteArrayInputStream(new byte[0]));
+       }
+       boolean script = path.endsWith(".js");
+       try {
+         return new WebResourceResponse(script ? "application/javascript" : "text/html", "UTF-8",
+                 getAssets().open(script ? "protocol.js" : "engine.html"));
+       } catch (IOException error) {
+         return null;
+       }
+     }
+
+     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+       return true;
+     }
+
+     @Override public void onPageFinished(WebView view, String url) {
+       String origin = relayOrigin(server);
+       if (origin.isEmpty() || !origin.equals(relayOrigin(url))
+               || !RELAY_ENGINE_PATH.equals(android.net.Uri.parse(url).getPath())) return;
+       engineLoaded = true;
+       js("setForeground(" + foreground + ")");
+       if (!connectAfterLoad) return;
+       connectAfterLoad = false;
+       String pairing = pendingPairCredential;
+       pendingPairCredential = null;
+       if (pairing == null) pairing = getIntent().getStringExtra("pairing");
+       getIntent().removeExtra("pairing");
+       connectRelay(pairing == null ? "" : pairing);
+     }
+   });
+ }
+
+ private void loadRelayEngine(String pairing) {
+   engineLoaded = false;
+   connectAfterLoad = true;
+   pendingPairCredential = pairing;
+   engine.loadUrl(server.replaceAll("/+$", "") + RELAY_ENGINE_PATH);
+ }
+
+ private void connectRelay(String pairing) {
+   js("connect(" + JSONObject.quote(server) + "," + JSONObject.quote(pairing) + ")");
+ }
  int dp(int value) {
    return Math.round(value * getResources().getDisplayMetrics().density);
  }
@@ -620,6 +677,9 @@ public class MainActivity extends Activity {
  void event(String raw) {
    try {
      JSONObject e=new JSONObject(raw);String type=e.optString("type");
+     String eventOrigin = relayOrigin(e.optString("relayOrigin"));
+     String configuredOrigin = relayOrigin(server);
+     if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
      if(type.equals("status")){notice(e.optString("message"));return;}
      if(type.equals("teamRequired")&&isCurrentRelay(e)) {
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
@@ -1726,19 +1786,24 @@ public class MainActivity extends Activity {
    super.onActivityResult(req,result,data);
    if(req!=88)return;
    if(result==RESULT_OK&&data!=null) {
-     String value=data.getStringExtra("pairing");if(value==null)return;
-     connectionPairDraft=value;scannedPair=value;
+     String value=data.getStringExtra("pairing");
+     android.net.Uri pairing = pairingUri(value);
+     if (pairing == null) {
+       connection();
+       connectionDialog.setError("配对链接格式不完整，请重新扫码或粘贴完整链接。");
+       return;
+     }
+     connectionPairDraft=value;
+     scannedPair=value;
+     if (connectionServerDraft.isEmpty() && server.isEmpty()) connectionServerDraft = serverAddress(pairing);
+     String target = connectionServerDraft.isEmpty() ? server : connectionServerDraft;
+     connection();
+     if (!matchesPairingOrigin(target, pairing)) {
+       connectionDialog.setError("二维码来自其他服务器，请核对上面的服务器地址。");
+     }
+     return;
    }
    connection();
-   if(result==RESULT_OK&&connectionDialog!=null) {
-     try {
-       android.net.Uri u=validatedServer(connectionServerDraft.isEmpty()?server:connectionServerDraft);
-       android.net.Uri pair=android.net.Uri.parse(scannedPair);
-       if(!u.getHost().equalsIgnoreCase(pair.getHost())||u.getPort()!=pair.getPort())
-         connectionDialog.setError("二维码来自其他服务器，请核对上面的服务器地址。");
-       else connectionDialog.setError("");
-     } catch(Exception ignored){}
-   }
  }
 
  android.net.Uri validatedServer(String value) {
@@ -1747,6 +1812,24 @@ public class MainActivity extends Activity {
       ||uri.getQuery()!=null||uri.getFragment()!=null||(!"".equals(uri.getPath())&&!"/".equals(uri.getPath())))
      throw new IllegalArgumentException("请输入 HTTPS 服务器地址，例如 https://example.com:8443/");
    return uri;
+ }
+
+ private static android.net.Uri pairingUri(String value) {
+   if (value == null || value.isEmpty()) return null;
+   android.net.Uri uri = android.net.Uri.parse(value);
+   String fragment = uri.getFragment();
+   if (!"https".equals(uri.getScheme()) || uri.getUserInfo() != null || uri.getHost() == null
+           || fragment == null || !fragment.matches("pair=v1\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{43}")) return null;
+   return uri;
+ }
+
+ private static String serverAddress(android.net.Uri uri) {
+   return "https://" + uri.getEncodedAuthority() + "/";
+ }
+
+ private boolean matchesPairingOrigin(String target, android.net.Uri pairing) {
+   String origin = relayOrigin(target);
+   return !origin.isEmpty() && origin.equals(relayOrigin(pairing.toString()));
  }
 
  String connectionError(JSONObject event) {
@@ -1816,7 +1899,9 @@ public class MainActivity extends Activity {
 
  void connection() {
    if(connectionDialog!=null&&connectionDialog.dialog.isShowing())return;
-   DialogUi.Sheet sheet=popupUi.create("连接设置", "连接团队服务器", "核对服务器地址后，使用团队用户名和密码登录。");
+   String description = server.isEmpty() ? "填写部署时使用的 HTTPS 服务器地址，或扫描配对二维码。"
+           : "核对服务器地址后，使用团队用户名和密码登录。";
+   DialogUi.Sheet sheet=popupUi.create("连接设置", "连接团队服务器", description);
    connectionDialog=sheet;
    final boolean[] completed={false};
    completeConnection=()->{completed[0]=true;connectionBusy=false;connectionAttempt++;scannedPair="";connectionServerDraft="";connectionPairDraft="";sheet.dismiss();};
@@ -1845,33 +1930,43 @@ public class MainActivity extends Activity {
    sheet.setPrimary("连接",()->{
      if(connectionBusy)return;
      String target=url.getText().toString().trim(),credential=pair.getText().toString().trim();
-     android.net.Uri uri;
-     try {uri=validatedServer(target);}catch(Exception error){sheet.setError(error.getMessage());url.requestFocus();return;}
-     if(!credential.isEmpty()) {
-       android.net.Uri pairing=android.net.Uri.parse(credential);
-       String fragment=pairing.getFragment();
-       if(!"https".equals(pairing.getScheme())||pairing.getUserInfo()!=null||pairing.getHost()==null
-          ||fragment==null||!fragment.matches("pair=v1\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{43}")) {
-         sheet.setError("配对链接格式不完整，请重新扫码或粘贴完整链接。");pair.requestFocus();return;
-       }
-       if(!uri.getHost().equalsIgnoreCase(pairing.getHost())||uri.getPort()!=pairing.getPort()) {
-         sheet.setError("配对链接与服务器地址不一致，请核对后重试。");return;
-       }
+     android.net.Uri pairing = pairingUri(credential);
+     if (!credential.isEmpty() && pairing == null) {
+       sheet.setError("配对链接格式不完整，请重新扫码或粘贴完整链接。");
+       pair.requestFocus();
+       return;
      }
-     if(!engineLoaded){sheet.setError("连接组件正在准备，请稍后重试。");return;}
+     if (target.isEmpty() && pairing != null) {
+       target = serverAddress(pairing);
+       url.setText(target);
+     }
+     android.net.Uri uri;
+     try { uri = validatedServer(target); }
+     catch (IllegalArgumentException error) {
+       sheet.setError(error.getMessage());
+       url.requestFocus();
+       return;
+     }
+     if (pairing != null && !matchesPairingOrigin(target, pairing)) {
+       sheet.setError("配对链接与服务器地址不一致，请核对后重试。");
+       return;
+     }
      connectionServerDraft=target;connectionPairDraft=credential;connectionBusy=true;
      sheet.setError("");sheet.setBusy(true,"正在连接…");
      notice("正在连接并验证设备…");
      android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
      if(keyboard!=null)keyboard.hideSoftInputFromWindow(pair.getWindowToken(),0);
      invalidateRelay();renderConversation(false);
-     String normalized="https://"+uri.getAuthority()+"/";
-     if(!server.equals(normalized)) {
-       notifications.clear();notificationTarget=null;
-       server=normalized;prefs.edit().putString("server",server).apply();
-       engineLoaded=false;connectAfterLoad=true;pendingPairCredential=credential;
-       engine.loadUrl(server+"__native/engine.html");
-     } else js("connect("+JSONObject.quote(server)+","+JSONObject.quote(credential)+")");
+     String normalized = serverAddress(uri);
+     boolean changedRelay = !server.equals(normalized);
+     if (changedRelay) {
+       notifications.clear();
+       notificationTarget = null;
+       server = normalized;
+       prefs.edit().putString("server", server).apply();
+     }
+     if (changedRelay || !engineLoaded) loadRelayEngine(credential);
+     else connectRelay(credential);
      final int attempt=++connectionAttempt;
      new Handler().postDelayed(()->{
        if(connectionBusy&&attempt==connectionAttempt&&connectionDialog==sheet)

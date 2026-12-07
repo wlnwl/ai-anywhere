@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**自托管、端到端加密的多 Agent 开发工作台**，覆盖桌面端网页、手机浏览器、Chrome 扩展与原生 Android 客户端（`0.8.3`）。无需将个人电脑暴露到公网，即可随时随地操控本机与云端的 **Codex**、**Antigravity（`agy acp`）**、**Claude Code**、**BotArk（`Muse` / `Dot` / `Cue`）** 及模型 API 节点。中继与协议基线：**v0.4.5**（[发布说明](docs/release-0.4.5.zh-CN.md) · [文档索引](docs/README.zh-CN.md)）。
+**自托管、端到端加密的多 Agent 开发工作台**，覆盖桌面端网页、手机浏览器、Chrome 扩展与原生 Android 客户端（`0.8.4`）。无需将个人电脑暴露到公网，即可随时随地操控本机与云端的 **Codex**、**Antigravity（`agy acp`）**、**Claude Code**、**BotArk（`Muse` / `Dot` / `Cue`）** 及模型 API 节点。中继与协议基线：**v0.4.5**（[发布说明](docs/release-0.4.5.zh-CN.md) · [文档索引](docs/README.zh-CN.md)）。
 
 [![Android Release](https://img.shields.io/badge/Android-v0.8.3%20(local.ai.anywhere)-0a84ff?style=flat-square)](mobile-android/README.md)
 [![Relay Baseline](https://img.shields.io/badge/Relay-v0.4.5-30d158?style=flat-square)](docs/release-0.4.5.zh-CN.md)
@@ -34,7 +34,7 @@ AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（
 | **OpenAI Codex** | `codex app-server`（Windows `desktop` 模式 / Linux `headless` 模式） | 恢复真实会话、运行中追加指令（Steer）、停止轮次、模型 / 思考强度 / Fast 切换、交互审批、桌面账号与团队工作区切换及额度查询 |
 | **Antigravity (`agy`)** | `agy acp` stdio JSON-RPC（`BRIDGE_AGENT=antigravity`） | 直聊与原生图片输入、Turbo（`full`）批准模式、协作工作台失败任务与 worktree 自动复查重试 |
 | **Claude Code** | `--restricted` CLI（`v2.1.248+`） | 通过 `scripts/install-connector.ps1 -Agent claude-code` 或 `collaborationAgent: "claude-code"` 接入 |
-| **BotArk (`Muse` / `Dot` / `Cue`)** | 云端托管（如 `transit-host`）或 Windows 原生版 + `build/botark-mcp/index.js` | 网页侧栏按绑定账号独立直聊、项目聊天室 `@` 协作、本机 Codex/agy stdio MCP 调用（`list_assistants` / `ask_muse` / `ask_dot` / `ask_cue`） |
+| **BotArk（Muse / Dot / Cue）** | 通过 Linux 中继或 Windows 连接器接入原生桥接 | 支持直聊、流式回复和共享项目中的助理频道 |
 | **模型 API 通道** | 服务端托管 HTTPS 通道 | 支持 Claude、DeepSeek、Gemini、通义千问、LongCat、AMD Radeon Cloud 及自定义 OpenAI 兼容接口 |
 
 ---
@@ -47,10 +47,10 @@ AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（
 - **文件传输与丰富的本地预览**：支持最大 `100 MB` 分块上传、`Ctrl+V` / `⌘+V` 截图粘贴、轮次级代码 Diff 视图（含窄屏换行）、高亮源码与 Markdown、Mermaid 图表、SVG/HTML 预览与断点续传下载。
 - **Chrome 浏览器控制扩展（实验性）**：侧栏伴随页面快照、截图、缩放、点击输入与新页签跟随（详见 [extension/README.zh-CN.md](extension/README.zh-CN.md) 与 [docs/browser-agent.zh-CN.md](docs/browser-agent.zh-CN.md)）。
 
-### 原生 Android 客户端（`0.8.3`）
+### 原生 Android 客户端（`0.8.4`）
 - 采用独立包名 **`local.ai.anywhere`**（应用名 **AI Anywhere**），可与旧版 `Codex Anywhere`（`local.codex.anywhere`）同机并存安装、独立登录团队账号。
 - 原生胶囊输入栏、iOS 风格定向消息气泡、底部弹层体系（设备选择、会话抽屉与搜索、模型与思考强度、权限模式、交互审批、团队登录、扫码配对、Codex 账号与额度）、前台任务系统通知，以及支持可选 `su` 授权与电脑下发确认的 **手机 Shell**（`scripts/phone-shell.mjs`）。
-- 完整配置与编译说明见 [mobile-android/README.md](mobile-android/README.md) · [GitHub APK 发布页](https://github.com/wlnwl/codex-anywhere-android/releases/tag/android-v0.8.3)。
+- [下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [发布记录](https://github.com/wlnwl/ai-anywhere/releases) · [Android 配置与编译说明](mobile-android/README.md)。
 
 ### 协作工作台（`/workspace`）
 - **多 Agent 共同聊天室**：单条发言可直接邀请最多 4 个已启用 Agent 协同讨论，或在正文行首通过 `@codex`、`@agy`、`@muse`、`@dot`、`@cue` 触发连续互评与接力。
@@ -93,8 +93,8 @@ Windows 连接器 ── 主动出站 ────┘       └─ 回环 / 隧�
 环境要求：Git、Docker Engine 与 Docker Compose v2（或 Node.js `>=22.12.0` + systemd 搭配 Nginx/Caddy TLS）。
 
 ```bash
-git clone https://github.com/wlnwl/codex-anywhere-android.git
-cd codex-anywhere-android
+git clone https://github.com/wlnwl/ai-anywhere.git
+cd ai-anywhere
 ./scripts/relay.sh setup
 ./scripts/relay.sh init-owner admin
 ```

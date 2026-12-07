@@ -15,7 +15,7 @@ $token=Join-Path $root 'host.token'
 $config=Join-Path $root "windows-tunnel$suffix.json"
 $supervisor=Join-Path $root "windows-tunnel$suffix.ps1"
 $name='AI Anywhere Windows BotArk Tunnel'
-if ($Transit) { $name+=' via transit-host' }
+if ($Transit) { $name+=' (Transit)' }
 $sshExe=Join-Path $env:WINDIR 'System32\OpenSSH\ssh.exe'
 if ($Action -eq 'prepare') {
     if (!$RelayHost) { throw 'Supply the hostname verified by SSH known_hosts' }
@@ -71,8 +71,17 @@ if ($Action -in 'register','disable') {
     $program=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $argsForRun='-NoProfile -NonInteractive -WindowStyle Hidden -File "'+$supervisor+'" -Action run'
     if ($Transit) { $argsForRun+=' -Transit' }
-    $shortcutPath=Join-Path ([Environment]::GetFolderPath('Startup')) ($name+'.lnk')
+    $startup=[Environment]::GetFolderPath('Startup')
+    $shortcutPath=Join-Path $startup ($name+'.lnk')
     $shell=New-Object -ComObject WScript.Shell
+    if ($Transit -and !(Test-Path -LiteralPath $shortcutPath)) {
+        # Reuse a shortcut from an earlier install when it launches this supervisor.
+        $previous=Get-ChildItem -LiteralPath $startup -Filter 'AI Anywhere Windows BotArk Tunnel*.lnk' -File | Where-Object {
+            $existing=$shell.CreateShortcut($_.FullName)
+            $existing.TargetPath -eq $program -and $existing.Arguments -eq $argsForRun
+        } | Select-Object -First 1
+        if ($previous) { $shortcutPath=$previous.FullName }
+    }
     $shortcut=$shell.CreateShortcut($shortcutPath)
     if ((Test-Path -LiteralPath $shortcutPath) -and $shortcut.Arguments -ne $argsForRun) { throw 'Startup shortcut name already in use' }
     if ($Action -eq 'disable') {

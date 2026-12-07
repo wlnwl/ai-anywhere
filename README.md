@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**A self-hosted, end-to-end encrypted multi-agent workbench** for Desktop Web, Mobile Web, Browser Extension, and native Android (`0.8.3`). Access local **Codex**, **Antigravity (`agy acp`)**, **Claude Code**, **BotArk (`Muse` / `Dot` / `Cue`)**, and API model workers from anywhere without exposing your computer to the public internet. Relay & protocol baseline: **v0.4.5** ([Release notes](docs/release-0.4.5.md) · [Docs index](docs/README.md)).
+**A self-hosted, end-to-end encrypted multi-agent workbench** for Desktop Web, Mobile Web, Browser Extension, and native Android (`0.8.4`). Access local **Codex**, **Antigravity (`agy acp`)**, **Claude Code**, **BotArk (`Muse` / `Dot` / `Cue`)**, and API model workers from anywhere without exposing your computer to the public internet. Relay & protocol baseline: **v0.4.5** ([Release notes](docs/release-0.4.5.md) · [Docs index](docs/README.md)).
 
 [![Android Release](https://img.shields.io/badge/Android-v0.8.3%20(local.ai.anywhere)-0a84ff?style=flat-square)](mobile-android/README.md)
 [![Relay Baseline](https://img.shields.io/badge/Relay-v0.4.5-30d158?style=flat-square)](docs/release-0.4.5.md)
@@ -34,7 +34,7 @@ AI Anywhere shares one unified design system across **Desktop Web**, **Mobile We
 | **OpenAI Codex** | `codex app-server` (`desktop` on Windows, `headless` on Linux/ECS) | Real session resume, steering, stopping, model/effort/Fast selection, approvals, Desktop account & Business workspace switching, quota readout |
 | **Antigravity (`agy`)** | `agy acp` stdio JSON-RPC (`BRIDGE_AGENT=antigravity`) | Direct chats, native image inputs, Turbo (`full`) mode, automatic failure/worktree recovery reviews in shared project rooms |
 | **Claude Code** | `--restricted` CLI (`v2.1.248+`) | Isolated per-project worker via `scripts/install-connector.ps1 -Agent claude-code` or `collaborationAgent: "claude-code"` |
-| **BotArk (`Muse` / `Dot` / `Cue`)** | Native cloud host (`transit-host`/relay) or Windows host + `build/botark-mcp/index.js` | Direct sidebar channels per bound account, team room `@` mentions, and local stdio MCP access (`list_assistants`, `ask_muse`, `ask_dot`, `ask_cue`) |
+| **BotArk (Muse / Dot / Cue)** | Native bridge through a Linux relay or Windows connector | Direct chats, streaming replies, and assistant channels in shared project rooms |
 | **Model APIs** | Server-managed HTTPS channels | Claude, DeepSeek, Gemini, Qwen, LongCat, AMD Radeon Cloud, and custom OpenAI-compatible endpoints |
 
 ---
@@ -48,10 +48,10 @@ AI Anywhere shares one unified design system across **Desktop Web**, **Mobile We
 - **Rich File Previews & 100 MB Transfers**: Chunked file uploads up to `100 MB`, `Ctrl+V` / `⌘+V` screenshot pasting, interactive turn diff viewer, syntax-highlighted source/Markdown, Mermaid diagrams, SVG/HTML live previews, and resumable downloads.
 - **Chrome Extension (Experimental)**: Side-panel companion for page snapshots, screenshots, zoom, click/fill/scroll, and tab-following browser control ([extension/README.md](extension/README.md) · [docs/browser-agent.md](docs/browser-agent.md)).
 
-### Native Android Client (`0.8.3`)
+### Native Android Client (`0.8.4`)
 - Independent package ID **`local.ai.anywhere`** (`AI Anywhere`), coexisting cleanly alongside legacy `Codex Anywhere` (`local.codex.anywhere`) builds.
 - Native capsule composer, iOS-inspired directional message bubbles, bottom-sheet controls (devices, sessions, models/effort, permissions, interactive approvals, team login, QR pairing, Codex accounts/quotas), foreground task notifications, and an interactive **Phone Shell** (including optional `su` and approved PC-to-phone execution via `scripts/phone-shell.mjs`).
-- Full details & build steps: [mobile-android/README.md](mobile-android/README.md) · [GitHub APK Releases](https://github.com/wlnwl/codex-anywhere-android/releases/tag/android-v0.8.3).
+- [Download the Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Release notes](https://github.com/wlnwl/ai-anywhere/releases) · [Android setup and build instructions](mobile-android/README.md).
 
 ### Shared Project Workspace (`/workspace`)
 - **Multi-Agent Project Rooms**: Invite up to 4 enabled agents per post or mention inline (`@codex`, `@agy`, `@muse`, `@dot`, `@cue`) for back-and-forth collaboration under one thread.
@@ -94,8 +94,8 @@ Read the complete threat model and operational guidance in [SECURITY.md](docs/SE
 Requirements: Git, Docker Engine & Docker Compose v2 (or Node.js `>=22.12.0` + systemd behind Nginx/Caddy TLS).
 
 ```bash
-git clone https://github.com/wlnwl/codex-anywhere-android.git
-cd codex-anywhere-android
+git clone https://github.com/wlnwl/ai-anywhere.git
+cd ai-anywhere
 ./scripts/relay.sh setup
 ./scripts/relay.sh init-owner admin
 ```

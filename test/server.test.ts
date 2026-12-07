@@ -532,13 +532,13 @@ test('cloud BotArk discovers accounts, isolates desktop history and sends throug
   assert.equal(turns.length, 3);
 });
 
-test('native BotArk channels on Windows and transit-host keep separate identities, credentials, ownership and failures', { timeout: 15_000 }, async t => {
+test('native BotArk channels on Windows and test-transit keep separate identities, credentials, ownership and failures', { timeout: 15_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'two-botark-nodes-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const env = {
     BRIDGE_BOTARK_NATIVE_URL: 'http://127.0.0.1:19473', BRIDGE_BOTARK_NATIVE_TOKEN_FILE: join(dir, 'cloud-key'),
     BRIDGE_BOTARK_WINDOWS_NATIVE_URL: 'http://localhost:19474', BRIDGE_BOTARK_WINDOWS_NATIVE_TOKEN_FILE: join(dir, 'windows-key'),
-    BRIDGE_BOTARK_CLOUD_NAME: 'transit-host', BRIDGE_BOTARK_WINDOWS_NAME: 'DESKTOP-ROOM',
+    BRIDGE_BOTARK_CLOUD_NAME: 'test-transit', BRIDGE_BOTARK_WINDOWS_NAME: 'DESKTOP-ROOM',
   };
   const old = Object.keys(env).map(key => [key, process.env[key]] as const);
   Object.assign(process.env, env);
@@ -593,7 +593,7 @@ test('native BotArk channels on Windows and transit-host keep separate identitie
   const login = await browser(undefined, false);
   await rpc(login.socket, 'team.login', { username: 'member', password: 'fixture member password' });
   const member = (await browser(login.identity, false)).socket;
-  assert.deepEqual((await rpc(owner, 'collab.list')).data.botArkNodes, { cloud: 'transit-host', windows: 'DESKTOP-ROOM' });
+  assert.deepEqual((await rpc(owner, 'collab.list')).data.botArkNodes, { cloud: 'test-transit', windows: 'DESKTOP-ROOM' });
   for (const action of ['agent.botark.refresh', 'agent.botark.import']) {
     assert.equal((await rpc(member, action, { ...selected, node: 'windows' })).error, 'account_forbidden');
     assert.equal((await rpc(owner, action, { ...selected, node: 'elsewhere' })).error, 'botark_unknown_node');
