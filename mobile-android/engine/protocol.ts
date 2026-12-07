@@ -23,7 +23,9 @@ let identity: ReturnType<typeof createDeviceIdentity>;
 let route = '', relayOrigin = '', epoch = 0, channelEpoch = 0;
 let authenticated = false, channelAttempts = 0;
 let teamGate: 'team.bootstrap' | 'team.login' | null = null;
-let teamAccount = '', teamRequestId = '', teamSequence = 0;
+let teamAccount = '', teamAccountId = '', teamRequestId = '', teamSequence = 0;
+let chatSequence = 0;
+const chatResponses = new Map<string, (frame?: Frame) => void>();
 let devices: any[] = [], onlineDevices = new Set<string>(), inventoryComplete = false;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -61,6 +63,52 @@ function send(frame: Frame, options?: FrameSendOptions) {
 
 function isRelayReady() {
   return authenticated && socket?.readyState === WebSocket.OPEN;
+}
+
+type ChatArea = 'direct' | 'research';
+const chatActions = {
+  direct: ['direct.channels', 'direct.history', 'direct.send'],
+  research: ['collab.list', 'collab.room.send', 'collab.createProject', 'collab.configureMember'],
+};
+
+// These conversations are scoped to a relay account, independently of the selected computer.
+function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: string, accountId: string, origin: string) {
+  const fields = { requestId, action, teamAccountId, channelId: payload?.channelId };
+  const responseType = area + 'Response';
+  if (!chatActions[area].includes(action)) {
+    emit(responseType, { ...fields, ok: false, error: 'unsupported_relay_action' });
+    return;
+  }
+  if (!isRelayReady() || teamRequestId || !teamAccountId || teamAccountId !== accountId || relayOrigin !== origin) {
+    emit(responseType, { ...fields, ok: false, error: isRelayReady() ? 'account_login_required' : 'relay_disconnected' });
+    return;
+  }
+  const wireId = 'native-chat-' + (++chatSequence);
+  const expire = () => chatResponses.get(wireId)?.();
+  const timer = setTimeout(expire, 20_000);
+  chatResponses.set(wireId, frame => {
+    clearTimeout(timer);
+    chatResponses.delete(wireId);
+    // Refresh server state before retrying an operation whose acknowledgement was lost.
+    const uncertain = action === 'direct.send' ? 'direct_delivery_unknown'
+      : action === 'collab.room.send' ? 'room_delivery_unknown'
+      : action === 'collab.createProject' ? 'project_create_unknown' : 'relay_request_interrupted';
+    const sameAccount = action === 'direct.channels' ? frame?.data?.accountId === accountId
+      : action !== 'collab.list' || frame?.data?.viewerId === accountId;
+    if (frame?.ok && sameAccount) {
+      emit(responseType, { ...fields, ok: true, data: frame.data });
+    } else {
+      emit(responseType, { ...fields, ok: false,
+        error: frame?.ok ? 'account_mismatch' : String(frame?.error || uncertain) });
+    }
+  });
+  if (!send({ type: 'relay.request', requestId: wireId, action, payload })) {
+    chatResponses.get(wireId)?.({ ok: false, error: 'relay_disconnected' });
+  }
+}
+
+function interruptChatRequests() {
+  for (const finish of chatResponses.values()) finish();
 }
 
 function canConnectDevice() {
@@ -222,6 +270,7 @@ function scheduleRelayRetry() {
 }
 
 function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCredential> | null, retrying: boolean) {
+  interruptChatRequests();
   if (target.origin !== relayOrigin) clearTaskWatch();
   const connection = ++epoch;
   clearChannel();
@@ -229,7 +278,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
   socket = null;
   previous?.close();
   authenticated = false;
-  teamGate = null; teamAccount = ''; teamRequestId = '';
+  teamGate = null; teamAccount = ''; teamAccountId = ''; teamRequestId = '';
   channelAttempts = 0;
   onlineDevices.clear();
   devices = [];
@@ -259,6 +308,8 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
           protocol: message.protocol,
         });
       } else if (message.type === 'auth.ok') {
+        interruptChatRequests();
+        teamAccountId = '';
         pairing = null;
         relayRecoveryAllowed = true;
         relayAttempts = 0;
@@ -273,7 +324,8 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
         }
         authenticated = true;
         teamAccount = String(message.teamAuth?.account?.username || '');
-        emit('authenticated', { teamAccount });
+        teamAccountId = String(message.teamAuth?.account?.id || '');
+        emit('authenticated', { teamAccount, teamAccountId });
         updatePresence(message);
       } else if (message.type === 'relay.response' && teamRequestId && message.requestId === teamRequestId) {
         teamRequestId = '';
@@ -281,6 +333,13 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
         else if (relayTarget) openRelay(relayTarget, null, true);
       } else if (message.type === 'presence' && authenticated) {
         updatePresence(message);
+      } else if (message.type === 'relay.response') {
+        chatResponses.get(message.requestId)?.(message);
+      } else if (authenticated && teamAccountId && !teamRequestId && message.type === 'direct.changed') {
+        if (typeof message.channelId === 'string' && message.channelId) emit('directChanged', { teamAccountId, channelId: message.channelId });
+      } else if (authenticated && teamAccountId && !teamRequestId && message.type === 'collab.changed') {
+        emit('researchChanged', { teamAccountId });
+        emit('directChanged', { teamAccountId, channelId: '' });
       } else if (authenticated && channel) {
         channel.handle(message);
       }
@@ -290,6 +349,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
   };
   currentSocket.onclose = event => {
     if (connection !== epoch || socket !== currentSocket) return;
+    interruptChatRequests();
     socket = null;
     clearChannel();
     const loginAfterRevocation = event.code === 4403 && directLogin && authenticated;
@@ -350,8 +410,11 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
   if (!send({ type:'relay.request', requestId:teamRequestId, action:'team.logout', payload:{} })) {
     teamRequestId = '';
     emit('teamError', { message: 'connection_expired' });
-  }
+  } else interruptChatRequests();
 };
+
+(globalThis as any).directRequest = chatRequest.bind(null, 'direct');
+(globalThis as any).researchRequest = chatRequest.bind(null, 'research');
 
 (globalThis as any).setForeground = (active: boolean) => {
   foreground = active === true;
@@ -414,6 +477,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 };
 
 (globalThis as any).cancelConnection = () => {
+  interruptChatRequests();
   clearTaskWatch();
   ++epoch;
   clearChannel();

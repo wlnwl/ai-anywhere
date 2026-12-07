@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.6
+# AI Anywhere Android 0.8.7
 
 ## 安装与团队登录
 
@@ -7,7 +7,11 @@
 3. 在第二台手机安装 App 并登录同一团队账号。每台手机独立登记，管理员可在网页团队设置中查看和撤销设备。
 4. 新中继需先由服务器管理员初始化团队。已直接配对的控制端也可设置首个管理员。仅支持配对的旧中继可通过「更多操作 → 连接 → 使用配对链接」扫码或粘贴单次链接。
 
-点击首页顶部「工作台」可在系统浏览器打开当前中继的协作工作台，进入聊天室、新建 Bot 或切换工程模式。浏览器与 App 分别登录并保存各自的设备身份。在浏览器按返回可回到原生直聊及其草稿。退出当前团队账号的入口在「更多操作」中。原生 App 可继续在多台已批准的 Codex 和 Antigravity 执行设备之间切换。
+点击首页顶部「助手」可私聊团队已授权的 Dot、Muse 和 Cue。每个账号有独立会话。选择「资料聊天室」会进入团队共享的资料项目，手机和网页工作台显示同一份讨论记录。点「@ 渠道」可指定最多四个 Agent 回答，回复显示在提问下方。所选渠道都支持搜索时，可以勾选「联网搜索」。点「查记录」可按问题、回复或来源网址查找当前项目保留的讨论。
+
+团队所有者可在资料聊天室创建项目或补齐已接入的渠道。原生执行节点沿用已有项目授权的工作目录；尚未绑定的节点会在群里列出。首次进入项目不会向 Agent 发送消息。
+
+点击首页顶部「工作台」可在系统浏览器打开当前中继的协作工作台，管理项目文件、新建 Bot 或切换工程模式。浏览器与 App 分别登录并保存各自的设备身份。在浏览器按返回可回到原生直聊及其草稿。退出当前团队账号的入口在「更多操作」中。原生 App 可继续在多台已批准的 Codex 和 Antigravity 执行设备之间切换。
 
 面向自托管 AI Anywhere 中继的原生 Android 客户端（独立包名 `local.ai.anywhere`，应用名称 **AI Anywhere**，可与旧版 `Codex Anywhere` 并存安装），同步支持 **Codex** 与 **Antigravity (`agy acp`)** 连接器节点。原生 Java 界面负责设备选择、会话列表与新建会话、文字记录、交互式权限审批、草稿、请求状态和权限选择；本地打包的 JavaScript 模块负责设备认证、WebSocket 和端到端加密。不可见的 WebView 仅加载固定的本地协议资源，不加载远程聊天页面。
 
@@ -84,7 +88,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 Windows 上运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后须先通过 esbuild 打包 engine/protocol.ts 至 assets/protocol.js。
 
-产物为 `out/AIAnywhere-0.8.6.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.7.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

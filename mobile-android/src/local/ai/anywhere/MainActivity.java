@@ -15,6 +15,8 @@ public class MainActivity extends Activity {
  private String authenticatedDraftOrigin="", activeDraftKey="";
  private final Map<String,String> sendDraftKeys=new HashMap<>();
  DialogUi.Sheet teamDialog;
+ AssistantChats assistantChats;
+ ResearchRoomUi researchRoom;
  Dialog deviceSheet;
  AccountUi accounts;
  ModelUi models;
@@ -41,7 +43,7 @@ public class MainActivity extends Activity {
  private LinearLayout composer;
  private FrameLayout canvas;
  private Button welcomeAction;
- private Button workspaceButton, promptsButton, imageButton;
+ private Button workspaceButton, assistantsButton, promptsButton, imageButton;
  private ImageComposer images;
  private boolean nativeImages, desktopNativeImages, managedNativeImages;
  private boolean currentManaged;
@@ -69,6 +71,8 @@ public class MainActivity extends Activity {
      return call(action, payload);
    });
    prefs = getPreferences(0);
+   assistantChats = new AssistantChats(this);
+   researchRoom = new ResearchRoomUi(this);
    selectedDeviceId = prefs.getString("selectedDevice", "");
    thread = prefs.getString("thread:" + selectedDeviceId, "");
    conversationTitle = prefs.getString("title:" + selectedDeviceId, "");
@@ -84,7 +88,7 @@ public class MainActivity extends Activity {
    };
    root.setOrientation(LinearLayout.VERTICAL);
    root.setPadding(dp(14), dp(6), dp(14), dp(10));
-   root.setClipChildren(false);
+   root.setClipChildren(true); // Clip the scrolling transcript below the fixed header.
    root.setFocusableInTouchMode(true);
    canvas.addView(root, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL));
    if (Build.VERSION.SDK_INT >= 30) {
@@ -130,6 +134,12 @@ public class MainActivity extends Activity {
    bar.addView(deviceControl, new LinearLayout.LayoutParams(0, -2, 1f));
    updateConversationHeader();
 
+   assistantsButton = button("助手", assistantChats::open);
+   assistantsButton.setSingleLine();
+   assistantsButton.setMinimumHeight(dp(48));
+   assistantsButton.setPaddingRelative(dp(8), 0, dp(8), 0);
+   assistantsButton.setContentDescription("助手");
+   bar.addView(assistantsButton, new LinearLayout.LayoutParams(-2, -2));
    workspaceButton = button("工作台", this::openWorkspace);
    workspaceButton.setSingleLine();
    workspaceButton.setMinimumHeight(dp(48));
@@ -159,7 +169,6 @@ public class MainActivity extends Activity {
    root.addView(approvalStatus);
 
    historyScroll = new ScrollView(this);
-   historyScroll.setClipToPadding(false);
    historyScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
    body = new LinearLayout(this);
    body.setOrientation(LinearLayout.VERTICAL);
@@ -463,6 +472,8 @@ public class MainActivity extends Activity {
    setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
    deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
    deviceLabel.setTextColor(choice.muted);
+   assistantsButton.setBackground(buttonSurface(choice.headerButtonSurface, 12));
+   assistantsButton.setTextColor(choice.text);
    workspaceButton.setBackground(buttonSurface(choice.selectedSurface, 12));
    workspaceButton.setTextColor(choice.selectedMuted);
    displayedDeviceState = "";
@@ -491,6 +502,8 @@ public class MainActivity extends Activity {
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
  }
+
+ void openResearchRoom() { researchRoom.open(); }
 
  private void openActions() {
    DialogUi.Sheet sheet = popupUi.create("", "更多操作", "");
@@ -696,10 +709,13 @@ public class MainActivity extends Activity {
      String eventOrigin = relayOrigin(e.optString("relayOrigin"));
      String configuredOrigin = relayOrigin(server);
      if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
+     if(type.equals("directResponse") || type.equals("directChanged")) { assistantChats.event(e); return; }
+     if(type.equals("researchResponse") || type.equals("researchChanged")) { researchRoom.event(e); return; }
      if(type.equals("imageUploadProgress")){images.progress(e.optString("requestId"), e.optInt("percent"));return;}
      if(type.equals("status")){notice(e.optString("message"));return;}
      if(type.equals("teamRequired")&&isCurrentRelay(e)) {
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
+       assistantChats.forgetAccount();
        invalidateRelay(); teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();
        if(sessionDrawer!=null)sessionDrawer.dismiss();
        if(actionsSheet!=null)actionsSheet.dismiss();
@@ -722,6 +738,8 @@ public class MainActivity extends Activity {
        return;
      }
      if(type.equals("authenticated")) {
+       assistantChats.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
+       researchRoom.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
        relayAuthenticated=true;
        android.util.Log.i("AIAnywhere","relay authenticated");
@@ -768,7 +786,7 @@ public class MainActivity extends Activity {
      if(type.equals("disconnected")||type.equals("error")) {
        if("relay".equals(e.optString("scope"))) {
          teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();dismissTeamDialog();
-         if(e.optInt("code")==4403&&isCurrentRelay(e)){notifications.clear();notificationTarget=null;}
+         if(e.optInt("code")==4403&&isCurrentRelay(e)){assistantChats.forgetAccount();notifications.clear();notificationTarget=null;}
          invalidateRelay();
          android.util.Log.i("AIAnywhere","relay unavailable code="+e.optInt("code")+" retrying="+e.optBoolean("retrying"));
        } else invalidateDeviceConnection();
@@ -1033,6 +1051,8 @@ public class MainActivity extends Activity {
  }
 
  void invalidateRelay() {
+   assistantChats.disconnected();
+   researchRoom.disconnected();
    relayAuthenticated=false;inventory=new JSONArray();dismissDeviceSheet();invalidateDeviceConnection();
  }
 
@@ -1989,7 +2009,7 @@ public class MainActivity extends Activity {
  void confirmTeamLogout() {
    DialogUi.Sheet sheet=popupUi.create("团队账号","退出 "+teamUsername+"？","此手机下次连接时需要重新登录。");
    sheet.setSecondary("取消",sheet::dismiss);
-   sheet.setPrimary("退出",()->{sheet.dismiss();js("teamSignOut()");});
+   sheet.setPrimary("退出",()->{sheet.dismiss();assistantChats.forgetAccount();researchRoom.disconnected();js("teamSignOut()");});
    sheet.show();
  }
 
@@ -2087,9 +2107,9 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();foreground=true;if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty())scheduleHistory(0);}
-protected void onPause(){foreground=false;if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();}
-protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
+protected void onResume(){super.onResume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty())scheduleHistory(0);}
+protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();}
+protected void onDestroy(){if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
    agentId = "codex";

@@ -165,20 +165,21 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const clients = new Map<string, AliveWebSocket>();
   const socketMeta = new WeakMap<AliveWebSocket, SocketMeta>();
   const activeClaim = new WeakMap<AliveWebSocket, string>();
-  function agentCatalog(projectId?: string) {
+  function agentCatalog(projectId?: string, includeReusableWorkspace = false) {
     const native = deviceRegistry.listApproved().flatMap(device => {
       if (device.role !== 'connector' || !device.routeDeviceId) return [];
       const id = device.routeDeviceId;
       const socket = connectors.get(id);
       const settings = socket && workerSettings.get(socket);
       const report = projectId && settings?.baselines.find(row => row.projectId === projectId);
-      const binding = projectId && board.publicationWorkspaces(id, device.id).find(row => row.projectId === projectId);
+      const workspaces = projectId || includeReusableWorkspace ? board.publicationWorkspaces(id, device.id) : [];
+      const binding = projectId && workspaces.find(row => row.projectId === projectId);
       const baseline = report && binding && binding.workspace === report.workspace ? report : undefined;
       const name = device.label || id;
       const aliases = new Set(settings ? [settings.runtime] : []);
       if (settings?.runtime === 'antigravity') aliases.add('agy');
       if (name.includes(' · ')) aliases.add(name.split(' · ')[0]);
-      return [{ id, name, ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
+      return [{ id, name, ...(includeReusableWorkspace && { reusableWorkspace: workspaces[0] ?? null }), ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
         online: !!socket, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
         publicationDelivery: settings?.publicationDelivery === true,
         ...(baseline?.head && { publicationBaseline: baseline.head }), ...(baseline?.blocker && { publicationBlocker: baseline.blocker }),
@@ -563,7 +564,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');

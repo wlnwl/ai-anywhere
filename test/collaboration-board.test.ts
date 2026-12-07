@@ -8,6 +8,31 @@ import { CollabFiles } from '../src/server/collaboration-files.js';
 
 const identityForRoute = (route: string) => ({ alpha: 'key-a', beta: 'key-b' } as Record<string,string>)[route];
 
+test('project creation can be retried across clients without duplicating the shared room', () => {
+  const board = new CollaborationBoard(null, () => []);
+  const create = (payload: Record<string, unknown>) => board.edit('collab.createProject', payload, identityForRoute).project;
+  const payload = { name: 'Research', context: 'Source links', createId: '84e9256c-7ec3-560c-8025-a14fcca6f6e2' };
+  const project = create(payload);
+  board.edit('collab.configureMember', { projectId: project.id, deviceId: 'alpha', workspace: '/repo', enabled: true }, identityForRoute);
+  assert.equal(create(payload).members.length, 1);
+  assert.equal(board.list().projects.length, 1);
+  assert.throws(() => create({ ...payload, context: 'different' }), /project_create_conflict/);
+  assert.throws(() => create({ ...payload, createId: '__proto__' }), /project_invalid_id/);
+  assert.notEqual(create({ name: 'Research' }).id, create({ name: 'Research' }).id);
+});
+
+test('reusing a workspace for a room checks the approved identity and the current source directory', () => {
+  const board = new CollaborationBoard(null, () => []);
+  const source = board.edit('collab.createProject', { name: 'Source' }, identityForRoute).project.id;
+  const room = board.edit('collab.createProject', { name: 'Research' }, identityForRoute).project.id;
+  const member = { deviceId: 'alpha', enabled: true, workspace: '/approved' };
+  board.edit('collab.configureMember', { ...member, projectId: source }, identityForRoute);
+  const attach = { ...member, reuseWorkspaceFrom: source, projectId: room };
+  assert.throws(() => board.edit('collab.configureMember', { ...attach, workspace: '/other' }, identityForRoute), /workspace_binding_changed/);
+  assert.throws(() => board.edit('collab.configureMember', attach, () => 'replacement-key'), /workspace_binding_changed/);
+  assert.equal(board.edit('collab.configureMember', attach, identityForRoute).project.members[0].workspace, '/approved');
+});
+
 test('worktree reports belong to the live claim, survive disconnect and clear before the next attempt', t => {
   const directory = mkdtempSync(join(tmpdir(), 'ai-anywhere-git-report-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

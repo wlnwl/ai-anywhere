@@ -986,8 +986,18 @@ export class CollaborationBoard {
   edit(action: string, payload: Payload, identityForRoute: (route: string) => string | undefined, agents: readonly (AgentMentionTarget & {runtime?: string})[] = [], authenticatedActorId?: string) {
     const state = structuredClone(this.state);
     if (action === 'collab.createProject') {
-      const project: CollabProject = { id: randomUUID(), name: textField(payload.name, 120),
-        context: textField(payload.context, 16_384, true), members: [], tasks: [], createdAt: Date.now() };
+      const name = textField(payload.name, 120);
+      const context = textField(payload.context, 16_384, true);
+      const id = payload.createId ?? randomUUID();
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+        throw new Error('collab_project_invalid_id');
+      }
+      const existing = state.projects.find(item => item.id === id);
+      if (existing) {
+        if (existing.name !== name || existing.context !== context) throw new Error('collab_project_create_conflict');
+        return { project: existing };
+      }
+      const project: CollabProject = { id, name, context, members: [], tasks: [], createdAt: Date.now() };
       state.projects.push(project);
       state.bindings[project.id] = {};
       this.commit(state);
@@ -1106,6 +1116,13 @@ export class CollaborationBoard {
       const existing = project.members.findIndex(member => member.deviceId === deviceId);
       if (existing >= 0) project.members.splice(existing, 1);
       const identity = remove ? undefined : identityForRoute(deviceId);
+      if (payload.reuseWorkspaceFrom !== undefined) {
+        const source = getProject(state, payload.reuseWorkspaceFrom);
+        const prior = source.members.find(member => member.deviceId === deviceId && member.enabled);
+        if (!identity || !prior || prior.workspace !== workspace || state.bindings[source.id]?.['route:' + deviceId] !== identity) {
+          throw new Error('collab_workspace_binding_changed');
+        }
+      }
       let removedBots: Set<string> | undefined;
       if (project.bots?.some(bot => bot.routeId === deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
         removedBots = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));

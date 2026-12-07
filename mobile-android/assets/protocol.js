@@ -4340,8 +4340,11 @@ directional-keys`),
   var channelAttempts = 0;
   var teamGate = null;
   var teamAccount = "";
+  var teamAccountId = "";
   var teamRequestId = "";
   var teamSequence = 0;
+  var chatSequence = 0;
+  var chatResponses = /* @__PURE__ */ new Map();
   var devices = [];
   var onlineDevices = /* @__PURE__ */ new Set();
   var inventoryComplete = false;
@@ -4385,6 +4388,46 @@ directional-keys`),
   }
   function isRelayReady() {
     return authenticated && socket?.readyState === WebSocket.OPEN;
+  }
+  var chatActions = {
+    direct: ["direct.channels", "direct.history", "direct.send"],
+    research: ["collab.list", "collab.room.send", "collab.createProject", "collab.configureMember"]
+  };
+  function chatRequest(area, action, payload, requestId, accountId, origin) {
+    const fields = { requestId, action, teamAccountId, channelId: payload?.channelId };
+    const responseType = area + "Response";
+    if (!chatActions[area].includes(action)) {
+      emit(responseType, { ...fields, ok: false, error: "unsupported_relay_action" });
+      return;
+    }
+    if (!isRelayReady() || teamRequestId || !teamAccountId || teamAccountId !== accountId || relayOrigin !== origin) {
+      emit(responseType, { ...fields, ok: false, error: isRelayReady() ? "account_login_required" : "relay_disconnected" });
+      return;
+    }
+    const wireId = "native-chat-" + ++chatSequence;
+    const expire = () => chatResponses.get(wireId)?.();
+    const timer = setTimeout(expire, 2e4);
+    chatResponses.set(wireId, (frame) => {
+      clearTimeout(timer);
+      chatResponses.delete(wireId);
+      const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
+      const sameAccount = action === "direct.channels" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
+      if (frame?.ok && sameAccount) {
+        emit(responseType, { ...fields, ok: true, data: frame.data });
+      } else {
+        emit(responseType, {
+          ...fields,
+          ok: false,
+          error: frame?.ok ? "account_mismatch" : String(frame?.error || uncertain)
+        });
+      }
+    });
+    if (!send({ type: "relay.request", requestId: wireId, action, payload })) {
+      chatResponses.get(wireId)?.({ ok: false, error: "relay_disconnected" });
+    }
+  }
+  function interruptChatRequests() {
+    for (const finish of chatResponses.values()) finish();
   }
   function canConnectDevice() {
     return isRelayReady() && Boolean(route) && onlineDevices.has(route);
@@ -4532,6 +4575,7 @@ directional-keys`),
     }, delay);
   }
   function openRelay(target, pairing, retrying) {
+    interruptChatRequests();
     if (target.origin !== relayOrigin) clearTaskWatch();
     const connection = ++epoch;
     clearChannel();
@@ -4541,6 +4585,7 @@ directional-keys`),
     authenticated = false;
     teamGate = null;
     teamAccount = "";
+    teamAccountId = "";
     teamRequestId = "";
     channelAttempts = 0;
     onlineDevices.clear();
@@ -4575,6 +4620,8 @@ directional-keys`),
             protocol: message.protocol
           });
         } else if (message.type === "auth.ok") {
+          interruptChatRequests();
+          teamAccountId = "";
           pairing = null;
           relayRecoveryAllowed = true;
           relayAttempts = 0;
@@ -4588,7 +4635,8 @@ directional-keys`),
           }
           authenticated = true;
           teamAccount = String(message.teamAuth?.account?.username || "");
-          emit("authenticated", { teamAccount });
+          teamAccountId = String(message.teamAuth?.account?.id || "");
+          emit("authenticated", { teamAccount, teamAccountId });
           updatePresence(message);
         } else if (message.type === "relay.response" && teamRequestId && message.requestId === teamRequestId) {
           teamRequestId = "";
@@ -4596,6 +4644,13 @@ directional-keys`),
           else if (relayTarget) openRelay(relayTarget, null, true);
         } else if (message.type === "presence" && authenticated) {
           updatePresence(message);
+        } else if (message.type === "relay.response") {
+          chatResponses.get(message.requestId)?.(message);
+        } else if (authenticated && teamAccountId && !teamRequestId && message.type === "direct.changed") {
+          if (typeof message.channelId === "string" && message.channelId) emit("directChanged", { teamAccountId, channelId: message.channelId });
+        } else if (authenticated && teamAccountId && !teamRequestId && message.type === "collab.changed") {
+          emit("researchChanged", { teamAccountId });
+          emit("directChanged", { teamAccountId, channelId: "" });
         } else if (authenticated && channel) {
           channel.handle(message);
         }
@@ -4605,6 +4660,7 @@ directional-keys`),
     };
     currentSocket.onclose = (event) => {
       if (connection !== epoch || socket !== currentSocket) return;
+      interruptChatRequests();
       socket = null;
       clearChannel();
       const loginAfterRevocation = event.code === 4403 && directLogin && authenticated;
@@ -4661,8 +4717,10 @@ directional-keys`),
     if (!send({ type: "relay.request", requestId: teamRequestId, action: "team.logout", payload: {} })) {
       teamRequestId = "";
       emit("teamError", { message: "connection_expired" });
-    }
+    } else interruptChatRequests();
   };
+  globalThis.directRequest = chatRequest.bind(null, "direct");
+  globalThis.researchRequest = chatRequest.bind(null, "research");
   globalThis.setForeground = (active) => {
     foreground = active === true;
     if (foreground) scheduleRelayRetry();
@@ -4722,6 +4780,7 @@ directional-keys`),
     }
   };
   globalThis.cancelConnection = () => {
+    interruptChatRequests();
     clearTaskWatch();
     ++epoch;
     clearChannel();

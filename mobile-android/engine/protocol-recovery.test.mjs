@@ -106,6 +106,117 @@ test('screenshot transfer reads bounded chunks into one attachment frame and rej
   assert.ok(h.events.some(e=>e.type==='requestFailed'&&e.requestId==='removed'));
 });
 
+const chatRelay = 'https://chat.test';
+function loginForChats(h, id = 'member-a', origin = chatRelay) {
+  h.context.connect(origin, '');
+  const socket = h.sockets.at(-1);
+  socket.server({ type: 'auth.ok', teamAuth: { required: true, account: { id, username: 'user' } }, ...h.devices([]) });
+  return socket;
+}
+
+test('account direct and shared chats work without any paired desktop and keep their reply routes separate', () => {
+  const h = harness(), ws = loginForChats(h);
+  const ui = h.context, account = 'member-a';
+  assert.equal(h.events.find(event => event.type === 'authenticated').teamAccountId, account);
+  ui.directRequest('direct.channels', {}, 'directory', account, chatRelay);
+  const directory = ws.frames.at(-1);
+  const channels = ['dog', 'dot', 'muse', 'cue'].map((name, i) => ({ id: 'api:' + name, name,
+    provider: ['dot', 'botark-dot', 'botark-muse', 'botark-cue'][i] }));
+  ws.server({ type: 'relay.response', requestId: directory.requestId, ok: true, data: { accountId: account, channels } });
+  assert.deepEqual(h.events.at(-1), { type: 'directResponse', relayOrigin: chatRelay,
+    requestId: 'directory', action: 'direct.channels', teamAccountId: account, ok: true, data: { accountId: account, channels } });
+  const frames = channels.map(entry => {
+    ui.directRequest('direct.history', { channelId: entry.id }, 'read-' + entry.name, account, chatRelay);
+    return ws.frames.at(-1);
+  });
+  ui.researchRequest('collab.list', { projectId: 'group' }, 'projects', account, chatRelay);
+  const projects = ws.frames.at(-1);
+  for (const [action, payload] of [
+    ['collab.createProject', { name: '资料聊天室', createId: 'stable-project-id' }],
+    ['collab.configureMember', { projectId: 'group', deviceId: 'api:dot', workspace: '', enabled: true }],
+  ]) {
+    ui.researchRequest(action, payload, 'setup', account, chatRelay);
+    const request = ws.frames.at(-1);
+    assert.equal(request.action, action);
+    assert.deepEqual(request.payload, payload);
+    ws.server({ type: 'relay.response', requestId: request.requestId, ok: false, error: 'owner_required' });
+    assert.equal(h.events.at(-1).error, 'owner_required');
+  }
+  const group = { projectId: 'group', messageId: 'stable-group-post', text: '资料', targetDeviceIds: ['api:muse'] };
+  ui.researchRequest('collab.room.send', group, 'group-post', account, chatRelay);
+  assert.deepEqual(ws.frames.at(-1).payload, group);
+  ws.server({ type: 'relay.response', requestId: projects.requestId, ok: true, data: { viewerId: account, projects: [] } });
+  assert.equal(h.events.at(-1).type, 'researchResponse');
+  assert.equal(h.events.at(-1).ok, true);
+  for (const frame of frames.reverse()) {
+    const channelId = frame.payload.channelId;
+    ws.server({ type: 'relay.response', requestId: frame.requestId, ok: true, data: { turns: [{ text: channelId }] } });
+    assert.equal(h.events.at(-1).requestId, 'read-' + channelId.slice(4));
+    assert.equal(h.events.at(-1).channelId, channelId);
+    assert.equal(h.events.at(-1).data.turns[0].text, channelId);
+  }
+  ws.server({ type: 'direct.changed', channelId: 'api:dog' });
+  assert.deepEqual(h.events.at(-1), { type: 'directChanged', relayOrigin: chatRelay, teamAccountId: account, channelId: 'api:dog' });
+  ws.server({ type: 'collab.changed' });
+  assert.deepEqual(h.events.slice(-2).map(e => [e.type, e.channelId]), [['researchChanged', undefined], ['directChanged', '']]);
+  assert.equal(h.channels.length, 0);
+});
+
+test('a lost direct send acknowledgement keeps its message ID and reconnect never replays a send', () => {
+  const h = harness(), ws = loginForChats(h);
+  const payload = { channelId: 'api:dog', text: 'one question', clientMessageId: 'stable-private-post' };
+  h.context.directRequest('direct.send', payload, 'send-a', 'member-a', chatRelay);
+  const sent = ws.frames.at(-1);
+  assert.deepEqual(sent.payload, payload);
+  ws.close(1006);
+  assert.equal(h.events.find(e => e.requestId === 'send-a').error, 'direct_delivery_unknown');
+  h.advance(500);
+  const resumed = h.sockets.at(-1);
+  resumed.server({ type: 'auth.ok', teamAuth: { required: true, account: { id: 'member-a', username: 'user' } }, ...h.devices([]) });
+  assert.equal(resumed.frames.length, 0);
+  // A deliberate retry carries the same application-level ID and a fresh transport correlation ID.
+  h.context.directRequest('direct.send', payload, 'send-b', 'member-a', chatRelay);
+  const retry = resumed.frames.at(-1);
+  assert.deepEqual(retry.payload, sent.payload);
+  assert.notEqual(retry.requestId, sent.requestId);
+  h.advance(20_000);
+  assert.equal(h.events.find(e => e.requestId === 'send-b').error, 'direct_delivery_unknown');
+  resumed.server({ type: 'relay.response', requestId: retry.requestId, ok: true, data: { turn: {} } });
+  assert.equal(h.events.filter(e => e.requestId === 'send-b').length, 1);
+});
+
+test('queued Android calls and late replies cannot cross a relay, account, logout or action boundary', () => {
+  const h = harness(), first = loginForChats(h);
+  const ui = h.context, payload = { channelId: 'api:cue', text: 'private', clientMessageId: 'only-a' };
+  ui.directRequest('direct.channels', {}, 'wrong-directory', 'member-a', chatRelay);
+  first.server({ type: 'relay.response', requestId: first.frames.at(-1).requestId, ok: true,
+    data: { accountId: 'member-b', channels: ['private-name'] } });
+  assert.equal(h.events.at(-1).error, 'account_mismatch');
+  assert.equal('data' in h.events.at(-1), false);
+  ui.directRequest('direct.history', { channelId: 'api:cue' }, 'past', 'member-a', chatRelay);
+  const oldRead = first.frames.at(-1);
+  const other = loginForChats(h, 'member-b', 'https://other.test');
+  first.server({ type: 'relay.response', requestId: oldRead.requestId, ok: true, data: { turns: [{ text: 'private-name' }] } });
+  first.server({ type: 'direct.changed', channelId: 'old' });
+  ui.directRequest('direct.send', payload, 'wrong-account', 'member-a', 'https://other.test');
+  ui.directRequest('direct.send', payload, 'wrong-origin', 'member-b', chatRelay);
+  ui.researchRequest('collab.room.send', {}, 'stale-group', 'member-a', chatRelay);
+  ui.researchRequest('team.logout', {}, 'bad-action', 'member-b', 'https://other.test');
+  ui.directRequest('collab.list', {}, 'wrong-area', 'member-b', 'https://other.test');
+  assert.equal(other.frames.length, 0);
+  assert.equal(JSON.stringify(h.events).includes('private-name'), false);
+  ui.directRequest('direct.send', payload, 'logout-send', 'member-b', 'https://other.test');
+  ui.teamSignOut();
+  assert.equal(h.events.at(-1).error, 'direct_delivery_unknown');
+  other.server({ type: 'direct.changed', channelId: 'old' });
+  ui.directRequest('direct.channels', {}, 'signing-out', 'member-b', 'https://other.test');
+  assert.equal(other.frames.at(-1).action, 'team.logout');
+  assert.equal(h.events.some(e => e.type === 'directChanged' && e.channelId === 'old'), false);
+  const unbound = harness(); unbound.connect();
+  unbound.context.directRequest('direct.channels', {}, 'pairing-only', '', 'https://relay.test');
+  assert.equal(unbound.events.at(-1).error, 'account_login_required');
+});
+
 test('connector restart clears stale keys, recovers the selected route and never replays mutation requests',()=>{
   const h=harness(), ws=h.connect();h.context.selectDevice('pc');
   const old=h.channels[0];old.becomeReady();
