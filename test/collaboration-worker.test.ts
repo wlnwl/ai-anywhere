@@ -82,6 +82,51 @@ test('the worker advertises its actual models on first claim, applies bot select
   assert.equal(receipts[1].result, 'collab_bot_reasoning_effort_unavailable');
 });
 
+test('the worker marks initial model catalog failures as pending and preserves a previously loaded catalog on refresh failure', async () => {
+  const catalog = [{ id: 'fixture', efforts: ['high'] }];
+  const claims: BridgeFrame[] = [];
+  let attempt = 0;
+  const originalNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    const worker: CollaborationWorker = new CollaborationWorker({
+      allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], isBusy: () => false,
+      async listBotModels() {
+        attempt++;
+        if (attempt === 1) throw new Error('booting');
+        if (attempt === 2) return catalog;
+        throw new Error('transient_refresh_failure');
+      },
+      createRuntime() { return new Runtime(emit => emit('turn.ended', { reason: 'completed' })); },
+      send(frame) {
+        let data: BridgeFrame = {};
+        if (frame.action === 'collab.claim') {
+          claims.push(frame.payload);
+          if (claims.length === 1) now += 31_000;
+          else if (claims.length === 2) now += 301_000;
+          data = { assignment: claims.length < 3 ? assignment('poll-' + claims.length, process.cwd()) : null };
+        }
+        queueMicrotask(() => {
+          worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true, data });
+          if (claims.length === 3 && frame.action === 'collab.claim') worker.close();
+        });
+        return true;
+      },
+    });
+    await worker.run();
+  } finally {
+    Date.now = originalNow;
+  }
+  assert.equal(attempt, 3);
+  assert.equal(claims[0].botModelsPending, true);
+  assert.equal('botModels' in claims[0], false);
+  assert.deepEqual(claims[1].botModels, catalog);
+  assert.equal('botModelsPending' in claims[1], false);
+  assert.deepEqual(claims[2].botModels, catalog);
+  assert.equal('botModelsPending' in claims[2], false);
+});
+
 test('a publication reviewer gets real prerequisite patches and verification, refuses elevation and omits unobserved tests', async () => {
   const job = assignment('p-review', process.cwd());
   Object.assign(job.task, { publicationRole: 'review', publicationId: 'pub', workspaceEdits: false, worktreeMode: 'off' });

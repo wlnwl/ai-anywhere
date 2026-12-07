@@ -13,6 +13,7 @@ export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance
 
 const storageKey = 'codex-anywhere.appearance';
 const paletteKey = 'codex-anywhere.palette';
+const workspaceOwnedKey = 'codex-anywhere.workspace.surface';
 const directAppearanceKey = 'codex-anywhere.direct.appearance';
 const directPaletteKey = 'codex-anywhere.direct.palette';
 const densityKey = 'codex-anywhere.density';
@@ -50,27 +51,55 @@ export function initializeAppearance(workspace = false) {
   current = 'night';
   currentDensity = 'comfortable';
   try {
-    for (const mode of modes) {
-      const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
-      if (preferred?.appearance === mode && (workspace || preferred.id !== 'prism')) {
-        preferredPalettes[mode] = preferred.id;
+    if (workspace) {
+      for (const mode of modes) {
+        const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
+        if (preferred?.appearance === mode) preferredPalettes[mode] = preferred.id;
       }
-    }
-    const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
-    const savedTheme = localStorage.getItem(storageKey);
-    if (savedPalette) {
-      current = savedPalette.appearance;
-      // Older versions saved the default Prism palette in the shared keys.
-      if (workspace || savedPalette.id !== 'prism') preferredPalettes[current] = savedPalette.id;
-    } else if (savedTheme === 'day' || savedTheme === 'night') {
-      current = savedTheme;
-    }
-    if (!workspace) {
+      const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
+      const savedTheme = localStorage.getItem(storageKey);
+      if (savedPalette) {
+        current = savedPalette.appearance;
+        preferredPalettes[current] = savedPalette.id;
+      } else if (savedTheme === 'day' || savedTheme === 'night') {
+        current = savedTheme;
+      }
+    } else {
+      const directAppearance = localStorage.getItem(directAppearanceKey);
+      const hasDirectState = directAppearance !== null
+        || modes.some(mode => localStorage.getItem(`${directPaletteKey}.${mode}`) !== null);
+      if (!hasDirectState && !localStorage.getItem(workspaceOwnedKey)) {
+        let migrated = false;
+        for (const mode of modes) {
+          const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
+          if (preferred?.appearance === mode) {
+            migrated = true;
+            // Older versions saved the default Prism palette in the shared keys.
+            if (preferred.id !== 'prism') preferredPalettes[mode] = preferred.id;
+          }
+        }
+        const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
+        const savedTheme = localStorage.getItem(storageKey);
+        if (savedPalette) {
+          migrated = true;
+          current = savedPalette.appearance;
+          if (savedPalette.id !== 'prism') preferredPalettes[current] = savedPalette.id;
+        } else if (savedTheme === 'day' || savedTheme === 'night') {
+          migrated = true;
+          current = savedTheme;
+        }
+        if (migrated) {
+          localStorage.setItem(directAppearanceKey, current);
+          for (const mode of modes) {
+            const saved = preferredPalettes[mode];
+            if (saved) localStorage.setItem(`${directPaletteKey}.${mode}`, saved);
+          }
+        }
+      }
       for (const mode of modes) {
         const preferred = paletteMeta(localStorage.getItem(`${directPaletteKey}.${mode}`));
         if (preferred?.appearance === mode) preferredPalettes[mode] = preferred.id;
       }
-      const directAppearance = localStorage.getItem(directAppearanceKey);
       if (directAppearance === 'day' || directAppearance === 'night') current = directAppearance;
     }
     const savedDensity = localStorage.getItem(densityKey);
@@ -95,6 +124,7 @@ function selectPalette(appearance: Appearance, palette: ThemePalette, explicit =
   applyAppearance(current, currentPalette, currentDensity);
   try {
     if (workspaceSurface) {
+      localStorage.setItem(workspaceOwnedKey, '1');
       const preferred = preferredPalettes[current];
       if (preferred) localStorage.setItem(paletteKey, preferred);
       else localStorage.removeItem(paletteKey);

@@ -173,6 +173,32 @@ test('direct chat keeps its appearance separate from the workspace defaults', ()
   }
 });
 
+test('workspace theme selections never leak into direct chat defaults or toggled direct appearance', () => {
+  const env = installDom();
+  try {
+    // Workspace chosen first on a fresh browser must not override direct chat defaults.
+    initializeAppearance(true);
+    setPalette('warm');
+    initializeAppearance();
+    assert.equal(getAppearance(), 'night');
+    assert.equal(getPalette(), 'night-owl');
+
+    // Toggling day/night in direct chat keeps direct chat isolated from later workspace edits.
+    setAppearance('day');
+    setAppearance('night');
+    initializeAppearance(true);
+    setPalette('alabaster');
+    initializeAppearance();
+    assert.equal(getAppearance(), 'night');
+    assert.equal(getPalette(), 'night-owl');
+    initializeAppearance(true);
+    assert.equal(getAppearance(), 'day');
+    assert.equal(getPalette(), 'alabaster');
+  } finally {
+    env.cleanup();
+  }
+});
+
 test('ContextTelemetryControl renders context vial, turn stage, quota limits, and switches palette', async () => {
   const env = installDom();
   initializeAppearance();

@@ -451,6 +451,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 const mode = ['ask','auto','full'].includes(payload.collaborationPermissionMode) ? payload.collaborationPermissionMode : undefined;
                 const previous = workerSettings.get(socket);
                 const botModels = readBotModels(payload.botModels);
+                const botModelsPending = botModels === undefined && payload.botModelsPending === true;
                 const botHost = typeof payload.botHost === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/.test(payload.botHost)
                   ? payload.botHost : undefined;
                 const publicationRead = payload.publicationRead === true && ['codex', 'antigravity', 'claude-code'].includes(payload.runtimeName);
@@ -467,12 +468,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     if (typeof head === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) baselines.push({ projectId, workspace, head });
                     else if (blocker === 'git_baseline_missing' || blocker === 'workspace_unavailable') baselines.push({ projectId, workspace, blocker });
                   }
-                  const settings = { runtime: payload.runtimeName, botHost, botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
+                  const settings = { runtime: payload.runtimeName, botHost, botModels: botModelsPending ? previous?.botModels : botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
                     publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
                 const result = board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
-                  botModels, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
+                  botModels, botModelsPending, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
                   largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                   conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
                   workerReplies: publicationWrite && payload.workerReplies === true,

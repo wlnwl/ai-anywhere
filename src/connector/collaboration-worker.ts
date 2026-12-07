@@ -202,17 +202,22 @@ export class CollaborationWorker {
     const baselines = new PublicationBaselines();
     const publicationWrite = this.options.publicationWrite !== false && this.options.collaborationPermissionMode !== 'ask';
     let workspaces: PublicationWorkspace[] = [];
-    let botModels: BotModelOption[] = [];
+    let botModels: BotModelOption[] | undefined = this.options.listBotModels ? undefined : [];
     let nextCatalogRead = 0;
     while (!signal.aborted) {
       if (!this.options.isBusy()) {
         if (this.options.listBotModels && Date.now() >= nextCatalogRead) {
-          botModels = await this.options.listBotModels(signal).catch(() => []);
-          if (signal.aborted) return;
-          nextCatalogRead = Date.now() + (botModels.length ? 300_000 : 30_000);
+          try {
+            botModels = await this.options.listBotModels(signal);
+            if (signal.aborted) return;
+            nextCatalogRead = Date.now() + (botModels.length ? 300_000 : 30_000);
+          } catch {
+            if (signal.aborted) return;
+            nextCatalogRead = Date.now() + 30_000;
+          }
         }
         const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
-          botHost: hostname(), botModels,
+          botHost: hostname(), ...(botModels === undefined ? { botModelsPending: true } : { botModels }),
           publicationRead: true, publicationWrite, workerReplies: true, workerArtifacts: !!this.options.relayUrl, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,
@@ -261,7 +266,7 @@ export class CollaborationWorker {
             } else {
               let botModel: BotTurnModel | undefined;
               if (assignment.task.botModel || assignment.task.botReasoningEffort) {
-                const available = botModels.find(m => m.id === assignment.task.botModel);
+                const available = botModels?.find(m => m.id === assignment.task.botModel);
                 if (!assignment.task.roomBotId || !assignment.task.roomMessageId || !available) throw new Error('collab_bot_model_unavailable');
                 if (assignment.task.botReasoningEffort && !available.efforts.includes(assignment.task.botReasoningEffort)) {
                   throw new Error('collab_bot_reasoning_effort_unavailable');

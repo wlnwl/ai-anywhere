@@ -174,6 +174,34 @@ test('workspace chats keep separate history and receipts, prefer the chosen bot,
   assert.throws(() => send('No silent reassignment', { workspaceId: first.id }), /workspace_host_unavailable/);
 });
 
+test('removing a workspace bot or secondary member clears stale workspace agent bindings without breaking unmentioned chat', () => {
+  const members = [{ ...agents[0], host: 'tokyo' }, { ...agents[1], host: 'tokyo' }];
+  const { board, projectId, send, resolve } = createRoom(members);
+  const codexBot = board.edit('collab.saveBot', { projectId, name: 'Reviewer', routeId: 'codex' }, resolve, members).project.bots![0];
+  const agyBot = board.edit('collab.saveBot', { projectId, name: 'Analyst', routeId: 'agy' }, resolve, members).project.bots![1];
+  const create = (name: string, agentId: string) => board.edit('collab.createWorkspace', {
+    projectId, createId: 'workspace:' + randomUUID(), name, routeId: 'codex', agentId,
+  }, resolve, members).workspace!;
+  const botSpace = create('BotSpace', codexBot.id);
+  const peerBotSpace = create('PeerBotSpace', agyBot.id);
+  const peerRouteSpace = create('PeerRouteSpace', 'agy');
+
+  board.edit('collab.removeBot', { projectId, id: codexBot.id }, resolve, members);
+  const afterBotRemoval = board.list().projects[0].workspaces!.find(w => w.id === botSpace.id)!;
+  assert.equal(afterBotRemoval.agentId, undefined);
+  assert.equal(afterBotRemoval.routeId, 'codex');
+  assert.deepEqual(send('Continue after bot deletion', { workspaceId: botSpace.id }).roomMessages!.at(-1)!.targetDeviceIds, []);
+
+  board.edit('collab.configureRoomResponders', { projectId, roomResponderIds: ['codex'] }, resolve, members);
+  board.edit('collab.configureMember', { projectId, deviceId: 'agy', enabled: false, workspace: '' }, resolve, members);
+  for (const space of [peerBotSpace, peerRouteSpace]) {
+    const updated = board.list().projects[0].workspaces!.find(w => w.id === space.id)!;
+    assert.equal(updated.agentId, undefined);
+    assert.equal(updated.routeId, 'codex');
+    assert.deepEqual(send('Continue after peer removal', { workspaceId: space.id }).roomMessages!.at(-1)!.targetDeviceIds, ['codex']);
+  }
+});
+
 test('project bots persist as distinct speakers on a single worker and hand results back to their caller', t => {
   const dir = mkdtempSync(join(tmpdir(), 'anywhere-bot-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -266,6 +294,14 @@ test('bot selections survive a restart, snapshot every turn and reject unsupport
   assert.equal(failed.status, 'failed');
   assert.match(failed.result, /bot_model_unavailable/);
   restored.edit('collab.retryTask', { projectId, taskId: task.id }, resolve);
+  assert.equal(restored.claim('codex', identity('codex'), true, { botModelsPending: true }).assignment, null);
+  assert.equal(restored.list().projects[0].tasks[0].status, 'queued');
+  const ordinary = restored.edit('collab.addTask', { projectId, title: 'Ordinary', instructions: 'Run without pinned model', targetDeviceId: 'codex' }, resolve).project.tasks.at(-1)!;
+  assert.equal(restored.claim('codex', identity('codex'), true, { botModelsPending: true }).assignment?.task.id, ordinary.id);
+  const ordinaryClaim = restored.list().projects[0].tasks.find(item => item.id === ordinary.id)!;
+  assert.equal(ordinaryClaim.status, 'running');
+  assert.equal(restored.list().projects[0].tasks[0].status, 'queued');
+  restored.finish('codex', identity('codex'), { projectId, taskId: ordinary.id, claimId: (restored as any).state.claims[ordinary.id].claimId, status: 'completed', result: 'ok' });
   const claimed = restored.claim('codex', identity('codex'), true, { botModels }).assignment!.task;
   assert.deepEqual([claimed.botModel, claimed.botReasoningEffort], ['fast', 'high']);
 });

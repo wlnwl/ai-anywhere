@@ -1060,6 +1060,11 @@ export class CollaborationBoard {
       if (project.tasks.some(task => task.roomBotId === bot.id && (task.status === 'queued' || task.status === 'running'))) throw new Error('collab_bot_busy');
       project.bots = project.bots!.filter(item => item.id !== bot.id);
       if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => id !== bot.id);
+      for (const workspace of project.workspaces ?? []) {
+        if (workspace.agentId !== bot.id) continue;
+        delete workspace.agentId;
+        delete state.bindings[project.id][workspace.id + ':agent'];
+      }
     } else if (action === 'collab.configureCoordinator') {
       if (payload.coordinatorId === null) delete project.coordinatorId;
       else {
@@ -1097,12 +1102,21 @@ export class CollaborationBoard {
       const existing = project.members.findIndex(member => member.deviceId === deviceId);
       if (existing >= 0) project.members.splice(existing, 1);
       const identity = remove ? undefined : identityForRoute(deviceId);
+      let removedBots: Set<string> | undefined;
       if (project.bots?.some(bot => bot.routeId === deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
-        const removed = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));
-        project.bots = project.bots.filter(bot => !removed.has(bot.id));
-        if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => !removed.has(id));
+        removedBots = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));
+        project.bots = project.bots.filter(bot => !removedBots!.has(bot.id));
+        if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => !removedBots!.has(id));
         for (const task of project.tasks) {
-          if (task.roomBotId && removed.has(task.roomBotId) && task.status === 'queued') failTask(task, 'The project bot’s worker binding was removed.');
+          if (task.roomBotId && removedBots.has(task.roomBotId) && task.status === 'queued') failTask(task, 'The project bot’s worker binding was removed.');
+        }
+      }
+      if (remove) {
+        for (const workspace of project.workspaces ?? []) {
+          if (workspace.routeId === deviceId) continue;
+          if (workspace.agentId !== deviceId && !(workspace.agentId && removedBots?.has(workspace.agentId))) continue;
+          delete workspace.agentId;
+          delete state.bindings[project.id][workspace.id + ':agent'];
         }
       }
       if (project.roomResponderIds?.includes(deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
@@ -1274,7 +1288,7 @@ export class CollaborationBoard {
     return { project };
   }
 
-  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { botModels?: BotModelOption[]; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
+  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { botModels?: BotModelOption[]; botModelsPending?: boolean; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
     const refreshed = this.refreshPublications();
     const { taskReview: canReview, largePatches: supportsLargePatches = true, resumeWorktree: supportsResume = true } = capabilities;
     let selected: { project: CollabProject; task: CollabTask; workspace: string } | undefined;
@@ -1293,6 +1307,7 @@ export class CollaborationBoard {
             other.deliveryTarget?.repo === task.deliveryTarget!.repo && other.deliveryTarget?.base === task.deliveryTarget!.base))) continue;
         if (task.roomReturnForTaskId && this.state.claims[task.roomReturnForTaskId]?.deviceIdentity !== deviceIdentity) continue;
         if (task.webSearch && !capabilities.webSearch) continue;
+        if ((task.botModel || task.botReasoningEffort) && capabilities.botModelsPending) continue;
         if (task.publicationId) {
           const publication = project.publications?.find(item => item.id === task.publicationId);
           if (!publication || publication.archivedAt || (task.publicationRole === 'work' && (publication.selectedCandidateId ||

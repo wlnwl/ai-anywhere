@@ -441,6 +441,10 @@ test('only the approved connector supplies Bot models and project host; missing 
   const { id } = (await rpc(client, 'collab.saveBot', bot)).data.project.bots[0];
   const post = await rpc(client, 'collab.room.send', { projectId, messageId: crypto.randomUUID(), text: 'Check this', targetDeviceIds: [id] });
   assert.equal(post.ok, true);
+  const pendingTurn = await rpc(connector, 'collab.claim', { runtimeName: 'codex', botHost: 'repo.example', botModelsPending: true });
+  assert.equal(pendingTurn.data.assignment, null);
+  assert.deepEqual((await catalog()).botModels, caps.botModels);
+  assert.equal((await rpc(client, 'collab.list')).data.projects[0].tasks[0].status, 'queued');
   const turn = await rpc(connector, 'collab.claim', { runtimeName: 'codex', botHost: 'wrong\nhost' });
   assert.equal(turn.data.assignment, null);
   assert.equal((await catalog()).host, undefined);
