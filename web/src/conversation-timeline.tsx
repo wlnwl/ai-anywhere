@@ -22,6 +22,7 @@ export function preloadMessageBubble() {
 }
 
 type ConversationTimelineProps = {
+  onNewSession?(): void;
   onEditMessage?: (item: TimelineItem) => void;
   editDisabled?: boolean;
   questionReplyDisabled?: boolean;
@@ -54,7 +55,7 @@ type ConversationTimelineProps = {
 };
 
 export const ConversationTimeline = memo(function ConversationTimeline({
-  onEditMessage, editDisabled,
+  onNewSession, onEditMessage, editDisabled,
   questionReplyDisabled = true,
   resolvedQuestionAnswers,
   onQuestionReply,
@@ -148,14 +149,15 @@ export const ConversationTimeline = memo(function ConversationTimeline({
               ? t('这个分页暂无消息', 'No messages on this page')
               : creatingNewSession
                 ? t('创建一个新会话', 'Create a new session')
-                : t('选择已有会话', 'Choose an existing session')}</h2>
+                : t('想从哪里开始？', 'What would you like to work on?')}</h2>
             <p>{threadId
               ? nextCursor
                 ? t('这段记录没有可展示的消息，可点击上方按钮继续加载更早记录。', 'This range has no displayable messages. Use the button above to load earlier records.')
                 : t('当前会话尚无可展示的消息。', 'This session has no displayable messages yet.')
               : creatingNewSession
                 ? t('选择本机项目目录后，第一条消息将在该目录中运行。', 'Choose a local project directory; the first message will run there.')
-                : t('打开左上角菜单选择会话；新会话入口也已移入菜单。', 'Open the top-left menu to choose a session or start a new one.')}</p>
+                : t('选择已有聊天，或在项目里开始新的对话。', 'Choose a chat or start a new one in your project.')}</p>
+              {!threadId && !creatingNewSession && onNewSession && <button type="button" className="dm-start-chat" onClick={onNewSession}>{t('新聊天', 'New chat')}</button>}
           </div>
         )}
         <Suspense fallback={<div className="conversation-render-placeholder" aria-hidden="true" />}>

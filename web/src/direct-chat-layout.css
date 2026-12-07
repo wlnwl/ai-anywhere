@@ -1,0 +1,212 @@
+/* Desktop chrome follows the Codex chat window. Palettes still own the colors. */
+.app-shell.codex-chat-shell {
+  grid-template-columns: 296px minmax(0, 1fr);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: var(--appearance-text);
+}
+.codex-chat-shell .dm-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+}
+.codex-chat-shell .dm-stage > .conversation {
+  grid-template-columns: minmax(0, 1fr);
+  --dm-gutter: max(24px, calc((100% - min(76vw, 76rem)) / 2));
+  background: transparent;
+}
+.codex-chat-shell .topbar {
+  min-height: 54px;
+  gap: 8px;
+  padding: 6px 14px;
+  border-color: var(--appearance-border);
+  background: color-mix(in srgb, var(--appearance-surface) 72%, transparent);
+  backdrop-filter: blur(12px);
+}
+.codex-chat-shell .topbar::before { content: none; }
+.codex-chat-shell .conversation-title, .codex-chat-shell .conversation-controls { justify-content: flex-start; }
+.codex-chat-shell .conversation-heading { display: flex; align-items: center; gap: 8px; }
+.codex-chat-shell .conversation-title {
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--appearance-control);
+}
+.codex-chat-shell .conversation-title > strong { font-size: 13px; font-weight: 550; }
+.codex-chat-shell .conversation-title > span { color: var(--appearance-muted); background: transparent; }
+.codex-chat-shell .topbar .icon-button { width: 32px; height: 32px; border-radius: 8px; }
+.codex-chat-shell .dm-sidebar-toggle { flex: none; }
+.codex-chat-shell .conversation-controls:empty { display: none; }
+.codex-chat-shell .message-list {
+  padding: 24px var(--dm-gutter) 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--appearance-border) transparent;
+}
+.codex-chat-shell .message-list::-webkit-scrollbar { width: 5px; }
+.codex-chat-shell .message-block { width: 100%; max-width: 100%; margin-bottom: 20px; }
+.codex-chat-shell .message-block.user { max-width: 84%; }
+.codex-chat-shell .message.user {
+  max-width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--appearance-accent) 17%, var(--appearance-card));
+  color: var(--appearance-text);
+  font-size: 16px;
+  line-height: 1.5;
+  box-shadow: none;
+}
+.codex-chat-shell .message.user a { color: inherit; }
+.codex-chat-shell .message.assistant {
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--appearance-card) 45%, transparent);
+  color: var(--appearance-text);
+  box-shadow: none;
+  font-size: 14px;
+  line-height: 1.625;
+}
+.codex-chat-shell .message:is(.user, .assistant)::before,
+.codex-chat-shell .message.assistant.live::after { content: none; }
+.codex-chat-shell .direct-user .message { max-width: 84%; }
+.codex-chat-shell .direct-meta { color: var(--appearance-muted); }
+.codex-chat-shell .direct-turns { gap: 16px; }
+.codex-chat-shell .execution-strip { padding-inline: var(--dm-gutter); }
+.codex-chat-shell .empty-conversation h2 {
+  color: var(--appearance-text);
+  font-size: clamp(20px, 2vw, 28px);
+  font-weight: 550;
+  letter-spacing: -.025em;
+}
+.codex-chat-shell .empty-conversation p { margin-top: 5px; color: var(--appearance-muted); }
+.dm-start-chat {
+  margin-top: 18px;
+  padding: 7px 14px;
+  border: 1px solid var(--appearance-border);
+  border-radius: 8px;
+  color: var(--appearance-text);
+  background: var(--appearance-control);
+}
+.app-shell.codex-chat-shell .composer-wrap {
+  position: relative;
+  z-index: 6;
+  overflow: visible;
+  padding: 8px var(--dm-gutter) calc(12px + var(--app-safe-bottom));
+  background: transparent;
+  backdrop-filter: none;
+}
+.codex-chat-shell .composer {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  min-height: 98px;
+  gap: 6px;
+  max-width: none;
+  padding: 12px 14px 9px;
+  overflow: visible;
+  border: 1px solid var(--appearance-border);
+  border-radius: 24px;
+  color: var(--appearance-text);
+  background: color-mix(in srgb, var(--appearance-card) 86%, transparent);
+  box-shadow: 0 4px 18px #0002;
+  backdrop-filter: blur(12px);
+}
+.app-shell.codex-chat-shell .composer:focus-within { border-color: var(--appearance-accent); }
+.codex-chat-shell .composer textarea {
+  padding: 1px 2px;
+  min-height: 36px;
+  font: 400 14px/20px "Segoe UI", system-ui, sans-serif;
+  color: var(--appearance-text);
+  field-sizing: content;
+  resize: none;
+}
+.codex-chat-shell .composer textarea::placeholder { color: var(--appearance-muted); opacity: 1; }
+.dm-composer-toolbar, .dm-composer-settings {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.dm-composer-toolbar { position: relative; }
+.dm-composer-toolbar :is(.composer-actions, .send-button) { margin-inline-start: auto; }
+.codex-chat-shell .dm-composer-toolbar .send-button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--appearance-surface);
+  background: var(--appearance-text);
+  box-shadow: none;
+}
+.codex-chat-shell .dm-composer-toolbar .send-button:disabled { opacity: .45; }
+.dm-composer-toolbar .send-button svg { width: 16px; height: 16px; }
+.dm-composer-toolbar .attach-button, .dm-shortcuts summary {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--appearance-muted);
+}
+.dm-composer-toolbar .attach-button { font-size: 21px; }
+.dm-shortcuts summary { list-style: none; font: 500 16px/1 monospace; cursor: pointer; }
+.dm-shortcuts summary::-webkit-details-marker { display: none; }
+.dm-shortcuts > .prompt-chips {
+  position: absolute;
+  inset: auto auto calc(100% + 6px) 0;
+  z-index: 3;
+  display: grid;
+  gap: 3px;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid var(--appearance-border);
+  border-radius: 12px;
+  background: var(--appearance-card);
+  box-shadow: var(--appearance-card-shadow);
+}
+.dm-shortcuts:not([open]) > .prompt-chips { display: none; }
+.dm-composer-settings :is(.model-config, .permission-mode) { position: static; }
+.dm-composer-settings :is(.model-config-popover, .permission-mode-popover) {
+  position: absolute;
+  inset: auto auto calc(100% + 6px) 0;
+  transform: none;
+  width: min(400px, 100%);
+  max-height: min(50dvh, 420px);
+  overflow-y: auto;
+  z-index: 4;
+}
+.dm-direct-destination { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--appearance-muted); }
+.codex-chat-shell .composer-wrap > small { color: var(--appearance-muted); }
+.codex-chat-shell .chat-outline { border-radius: 12px; }
+@media (min-width: 761px) {
+  .app-shell.codex-chat-shell[data-sidebar-collapsed='true'] { grid-template-columns: minmax(0, 1fr); }
+  .app-shell.codex-chat-shell[data-sidebar-collapsed='true'] > .sidebar { display: none; }
+}
+@media (max-width: 760px) {
+  .app-shell.codex-chat-shell { grid-template-columns: minmax(0, 1fr); }
+  .codex-chat-shell .dm-desktop-only { display: none; }
+  .codex-chat-shell .dm-stage > .conversation { --dm-gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right)); }
+  .codex-chat-shell .topbar { min-height: 50px; gap: 4px; padding: calc(5px + env(safe-area-inset-top)) 6px 5px; }
+  .codex-chat-shell .topbar-actions { gap: 2px; }
+  .codex-chat-shell .topbar .dm-account { flex: none; width: 32px; min-height: 32px; padding: 0; }
+  .codex-chat-shell .topbar .dm-account span { display: none; }
+  .codex-chat-shell .topbar .dm-account svg { display: block; width: 16px; height: 16px; flex: none; }
+  .codex-chat-shell .conversation-heading { flex-wrap: wrap; gap: 2px; }
+  .codex-chat-shell .conversation-title { gap: 3px; }
+  .codex-chat-shell .conversation-title > span { max-width: 6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-inline: 2px; }
+  .codex-chat-shell .direct-source { text-align: start; font-size: 11px; }
+  .codex-chat-shell .composer { min-height: 96px; padding: 10px 12px; }
+  .codex-chat-shell .composer textarea { font-size: 16px; }
+  .dm-composer-toolbar, .dm-composer-settings { gap: 3px; }
+  .codex-chat-shell .dm-composer-toolbar .send-button { width: 36px; height: 36px; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .codex-chat-shell :is(.composer, .topbar) { background: var(--appearance-card); backdrop-filter: none; }
+}

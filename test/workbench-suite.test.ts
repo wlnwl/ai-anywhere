@@ -49,14 +49,19 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
   };
 }
 
-test('appearance defaults to Neon Prism and remembers separate light and dark palettes', () => {
+test('appearance defaults to Night Owl for direct chat and remembers explicit palettes', () => {
   const env = installDom();
   try {
-    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
+    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['night-owl', 'prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
     env.storage.setItem('codex-anywhere.appearance', 'night');
     initializeAppearance();
-    assert.equal(getPalette(), 'prism');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0d0b1e');
+    assert.equal(getPalette(), 'night-owl');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#011627');
+    setAppearance('day');
+    assert.equal(getPalette(), 'crystal');
+    setAppearance('night');
+    assert.equal(getPalette(), 'night-owl');
+    assert.equal(env.storage.getItem('codex-anywhere.palette'), null);
 
     initializeAppearance(true);
     assert.equal(getPalette(), 'obsidian');
@@ -163,6 +168,12 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
     });
     assert.equal(env.document.documentElement.dataset.palette, 'prism');
     assert.equal(prismChip.getAttribute('aria-pressed'), 'true');
+    const nightOwlChip = chips.find(btn => (btn.textContent ?? '').includes('夜枭蓝'))!;
+    await act(async () => {
+      nightOwlChip.dispatchEvent(new env.window.Event('click', { bubbles: true }));
+    });
+    assert.equal(env.document.documentElement.dataset.palette, 'night-owl');
+    assert.equal(nightOwlChip.getAttribute('aria-pressed'), 'true');
 
     const compactToggle = dialog.querySelector<HTMLButtonElement>('.suite-density-toggle')!;
     await act(async () => {

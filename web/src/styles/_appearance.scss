@@ -129,7 +129,6 @@ $day-colors: ();
   }
 
   :root[data-palette='prism'] {
-    color-scheme: dark;
     --appearance-text: #e8e3ff;
     --appearance-muted: #a9a3d9;
     --appearance-border: #403765;
@@ -140,24 +139,55 @@ $day-colors: ();
     --appearance-control: #211b43;
     --appearance-control-hover: #2e2655;
     --appearance-accent: #669df6;
-    --prism-accent-soft: rgba(102, 157, 246, .17);
+    --appearance-sidebar: #090716;
+    --appearance-chrome: #130f2c;
+    --appearance-contrast-border: #8276ae;
+    --appearance-contrast-muted: #d6cef7;
     --prism-highlight: inset 0 1px rgba(232, 227, 255, .09);
     --prism-glass: rgba(20, 16, 47, .88);
     --prism-background: radial-gradient(ellipse at 84% 2%, rgba(78, 63, 143, .26), transparent 58%), var(--appearance-surface);
+  }
+
+  :root[data-palette='night-owl'] {
+    --appearance-text: #d6deeb;
+    --appearance-muted: #97a2b1;
+    --appearance-border: #365069;
+    --appearance-surface: #011627;
+    --appearance-card: #0b253a;
+    --appearance-field: #071d2e;
+    --appearance-card-shadow: 0 12px 32px rgba(0, 12, 24, .52);
+    --appearance-control: #102e45;
+    --appearance-control-hover: #173b55;
+    --appearance-accent: #669df6;
+    --appearance-sidebar: #011627;
+    --appearance-chrome: #071d2e;
+    --appearance-contrast-border: #7b96b0;
+    --appearance-contrast-muted: #c6d1e1;
+    --prism-highlight: inset 0 1px rgba(214, 222, 235, .1);
+    --prism-glass: rgba(11, 37, 58, .86);
+    --prism-background:
+      radial-gradient(ellipse at 42% 100%, rgba(28, 134, 195, .22), transparent 62%),
+      radial-gradient(ellipse at 92% 6%, rgba(39, 88, 172, .2), transparent 56%),
+      var(--appearance-surface);
+  }
+
+  :root:is([data-palette='prism'], [data-palette='night-owl']) {
+    color-scheme: dark;
+    --prism-accent-soft: rgba(102, 157, 246, .17);
     --muted: var(--appearance-muted);
 
     :is(.app-shell, .login-shell, .startup-shell, .workspace-page.collab-board) {
       background: var(--prism-background);
     }
     .conversation { background: transparent; }
-    .workspace-page.collab-board { --workspace-chrome: #130f2c; }
+    .workspace-page.collab-board { --workspace-chrome: var(--appearance-chrome); }
 
     :is(.topbar, .sidebar, .workspace-page .collab-head, .room-people) {
       color: var(--appearance-text);
       background: var(--appearance-field);
       border-color: var(--appearance-border);
     }
-    .sidebar { background: #090716; }
+    .sidebar { background: var(--appearance-sidebar); }
     .workspace-page .collab-head { position: relative; z-index: 2; }
 
     @supports (backdrop-filter: blur(1px)) {
@@ -216,37 +246,37 @@ $day-colors: ();
       }
     }
     @media (prefers-contrast: more) {
-      --appearance-border: #8276ae;
-      --appearance-muted: #d6cef7;
+      --appearance-border: var(--appearance-contrast-border);
+      --appearance-muted: var(--appearance-contrast-muted);
     }
+  }
 
-    .workspace-page.collab-board {
-      --workspace-chrome: #201d33;
-      --workspace-rail: #211e36;
-      --workspace-tabstrip: #100f1e;
-      --workspace-menu: #29263e;
-      --workspace-pane: #1a182b;
-      --workspace-surface: #171525;
-      --workspace-border: rgb(220 217 250 / .16);
-      --workspace-muted: #b1acc9;
-      --appearance-text: #eeeaf7;
-      --appearance-control: #302d45;
-      --appearance-accent: #b7a8ff;
-      --appearance-field: #211e33;
-      --appearance-card: #1a182b;
-      background: var(--workspace-pane);
+  :root[data-palette='prism'] .workspace-page.collab-board {
+    --workspace-chrome: #201d33;
+    --workspace-rail: #211e36;
+    --workspace-tabstrip: #100f1e;
+    --workspace-menu: #29263e;
+    --workspace-pane: #1a182b;
+    --workspace-surface: #171525;
+    --workspace-border: rgb(220 217 250 / .16);
+    --workspace-muted: #b1acc9;
+    --appearance-text: #eeeaf7;
+    --appearance-control: #302d45;
+    --appearance-accent: #b7a8ff;
+    --appearance-field: #211e33;
+    --appearance-card: #1a182b;
+    background: var(--workspace-pane);
 
-      .collab-head { background: var(--workspace-chrome); backdrop-filter: none; }
-      .room-composer {
-        background: linear-gradient(110deg, rgb(124 92 255 / .07), rgb(34 211 238 / .035)), var(--appearance-field);
-        box-shadow: none;
-      }
-      :is(.room-mention-list, .suite-popover) { background: var(--workspace-menu); }
+    .collab-head { background: var(--workspace-chrome); backdrop-filter: none; }
+    .room-composer {
+      background: linear-gradient(110deg, rgb(124 92 255 / .07), rgb(34 211 238 / .035)), var(--appearance-field);
+      box-shadow: none;
+    }
+    :is(.room-mention-list, .suite-popover) { background: var(--workspace-menu); }
 
-      @media (prefers-contrast: more) {
-        --workspace-muted: #e0dcf0;
-        --workspace-border: #847b99;
-      }
+    @media (prefers-contrast: more) {
+      --workspace-muted: #e0dcf0;
+      --workspace-border: #847b99;
     }
   }
 

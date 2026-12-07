@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DIRECT_TEXT_LIMIT, type DirectChannel, type DirectHistory, type DirectTurn } from '../../src/shared/direct-chat';
 import { DOT_MAX_TEXT_LENGTH } from '../../src/shared/agent-providers';
 import { directChannelSource, type DirectRequest } from './direct-channels';
 import { botArkReplyError } from './botark-reply-error';
 import { formatDate, makeId } from './app-utils';
 import { MessageMarkdown } from './message-markdown';
+import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
 import { t } from './i18n';
 
@@ -40,10 +41,11 @@ function mergeTurns(current: DirectTurn[], incoming: DirectTurn[]) {
 }
 
 type Props = { channel?: DirectChannel; channelsLoaded: boolean; directoryError: string; online: boolean; revision: number;
-  request: DirectRequest; onReloadDirectory(): void; openSidebar(): void };
+  request: DirectRequest; onReloadDirectory(): void; openSidebar(): void; sidebarToggle?: ReactNode };
 
-export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar }: Props) {
+export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle }: Props) {
   const id = channel?.id;
+  const outline = useChatOutline();
   const [history, setHistory] = useState<DirectHistory>();
   const [olderBusy, setOlderBusy] = useState(false);
   const [readError, setReadError] = useState('');
@@ -132,12 +134,13 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     : channel?.provider === 'openai-compatible'
       ? t('消息会通过此助手的 API 通道发送。', 'Messages are sent through this assistant’s API channel.')
       : t('消息会发送到此助手的 BotArk 会话。', 'Messages are sent to this assistant’s BotArk conversation.');
-  return <section className="conversation direct-chat">
+  return <div className="dm-stage"><section className="conversation direct-chat">
     <header className="topbar">
-      <button type="button" className="icon-button mobile-only" onClick={openSidebar} aria-label={t('展开会话列表', 'Expand session list')}><SidebarIcon name="panel-open" /></button>
+      {sidebarToggle ?? <button type="button" className="icon-button mobile-only" onClick={openSidebar} aria-label={t('展开会话列表', 'Expand session list')}><SidebarIcon name="panel-open" /></button>}
       <div className="conversation-heading"><div className="conversation-title"><strong>{name}</strong></div>
-        {channel && <span className="direct-source">{directChannelSource(channel)} · {t('一对一直聊', 'Direct chat')}</span>}
+        {channel && <span className="direct-source">{t('一对一直聊', 'Direct chat')}</span>}
       </div>
+      <ChatOutlineButton outline={outline} />
     </header>
     <div className="message-list" ref={log} onScroll={event => {
       const el = event.currentTarget;
@@ -155,7 +158,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         </div>}
         <div role="log" aria-label={t('直聊记录', 'Direct chat history')} aria-live="polite" className="direct-turns">
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
-            <div className="direct-user"><span className="direct-meta">{t('你', 'You')} · {formatDate(turn.createdAt)}</span><div className="message user">{turn.text}</div></div>
+            <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{t('你', 'You')} · {formatDate(turn.createdAt)}</span><div className="message user">{turn.text}</div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
               {turn.status === 'completed' ? <div className="message assistant"><MessageMarkdown text={turn.reply || ''} /></div>
                 : turn.status === 'pending' ? <span className="direct-pending">{t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
@@ -176,9 +179,17 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
           onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault(); event.currentTarget.form?.requestSubmit();
           } }} />
-        <button type="submit" className="send-button" disabled={!online || !history || !draft.trim() || sending || pending}
-          aria-label={t('发送', 'Send')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 16 7-16 7 3-7-3-7Zm3 7h13" /></svg></button>
+        <div className="dm-composer-toolbar">
+          <span className="dm-direct-destination">{directChannelSource(channel)}</span>
+          <button type="submit" className="send-button" disabled={!online || !history || !draft.trim() || sending || pending}
+            aria-label={t('发送', 'Send')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg></button>
+        </div>
       </form>
     </footer>}
-  </section>;
+  </section><ChatOutline outline={outline} entries={!outline.open ? [] : (history?.turns ?? []).map(turn => ({ id: turn.clientMessageId, text: turn.text }))}
+    onJump={id => {
+      if (!jumpToChatEntry(log.current, id)) return false;
+      follow.current = false;
+      return true;
+    }} /></div>;
 }

@@ -1,8 +1,9 @@
 export type Appearance = 'day' | 'night';
-export type ThemePalette = 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster';
+export type ThemePalette = 'night-owl' | 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster';
 export type LayoutDensity = 'comfortable' | 'compact';
 
 export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance; swatch: string; color: string; labelZh: string; labelEn: string }[] = [
+  { id: 'night-owl', appearance: 'night', swatch: 'linear-gradient(140deg, #011627 30%, #669df6)', color: '#011627', labelZh: '夜枭蓝', labelEn: 'Night Owl' },
   { id: 'prism', appearance: 'night', swatch: 'linear-gradient(140deg, #17133a 30%, #669df6)', color: '#0d0b1e', labelZh: '霓虹棱镜', labelEn: 'Neon Prism' },
   { id: 'obsidian', appearance: 'night', swatch: '#0b0b0d', color: '#0b0b0d', labelZh: '黑曜深邃', labelEn: 'Obsidian' },
   { id: 'warm', appearance: 'night', swatch: '#181613', color: '#10100f', labelZh: '暖炭柔暗', labelEn: 'Warm Coal' },
@@ -14,15 +15,22 @@ const storageKey = 'codex-anywhere.appearance';
 const paletteKey = 'codex-anywhere.palette';
 const densityKey = 'codex-anywhere.density';
 const listeners = new Set<() => void>();
-const defaultPalettes: Readonly<Record<Appearance, ThemePalette>> = { day: 'crystal', night: 'prism' };
 const modes = ['day', 'night'] as const;
-let preferredPalettes = { ...defaultPalettes };
+let preferredPalettes: Partial<Record<Appearance, ThemePalette>> = {};
+let workspaceSurface = false;
 let current: Appearance = 'night';
-let currentPalette = defaultPalettes.night;
+let currentPalette: ThemePalette = 'night-owl';
 let currentDensity: LayoutDensity = 'comfortable';
 
 function paletteMeta(id: string | null) {
   return THEME_PALETTES.find(item => item.id === id);
+}
+
+function paletteFor(appearance: Appearance): ThemePalette {
+  const preferred = preferredPalettes[appearance];
+  if (preferred) return preferred;
+  if (appearance === 'day') return 'crystal';
+  return workspaceSurface ? 'obsidian' : 'night-owl';
 }
 
 function applyAppearance(appearance: Appearance, palette = currentPalette, density = currentDensity) {
@@ -35,7 +43,8 @@ function applyAppearance(appearance: Appearance, palette = currentPalette, densi
 }
 
 export function initializeAppearance(workspace = false) {
-  preferredPalettes = { ...defaultPalettes, night: workspace ? 'obsidian' : defaultPalettes.night };
+  workspaceSurface = workspace;
+  preferredPalettes = {};
   current = 'night';
   currentDensity = 'comfortable';
   try {
@@ -54,7 +63,7 @@ export function initializeAppearance(workspace = false) {
     const savedDensity = localStorage.getItem(densityKey);
     if (savedDensity === 'compact' || savedDensity === 'comfortable') currentDensity = savedDensity;
   } catch { /* Use the default theme when storage is blocked. */ }
-  currentPalette = preferredPalettes[current];
+  currentPalette = paletteFor(current);
   applyAppearance(current, currentPalette, currentDensity);
 }
 
@@ -68,25 +77,31 @@ export function subscribeAppearance(listener: () => void) {
 }
 
 function selectPalette(appearance: Appearance, palette: ThemePalette) {
-  if (palette === currentPalette && appearance === current) return;
   currentPalette = palette;
   current = appearance;
-  preferredPalettes[appearance] = palette;
   applyAppearance(current, currentPalette, currentDensity);
   try {
-    localStorage.setItem(paletteKey, currentPalette);
+    const preferred = preferredPalettes[current];
+    if (preferred) localStorage.setItem(paletteKey, preferred);
+    else localStorage.removeItem(paletteKey);
     localStorage.setItem(storageKey, current);
-    for (const mode of modes) localStorage.setItem(`${paletteKey}.${mode}`, preferredPalettes[mode]);
+    for (const mode of modes) {
+      const saved = preferredPalettes[mode];
+      if (saved) localStorage.setItem(`${paletteKey}.${mode}`, saved);
+    }
   } catch { /* Persist skipped when storage is blocked. */ }
   for (const listener of listeners) listener();
 }
 
 export function setAppearance(appearance: Appearance) {
-  selectPalette(appearance, preferredPalettes[appearance]);
+  if (appearance !== current) selectPalette(appearance, paletteFor(appearance));
 }
 
 export function setPalette(palette: ThemePalette) {
-  selectPalette(paletteMeta(palette)!.appearance, palette);
+  const appearance = paletteMeta(palette)!.appearance;
+  if (palette === currentPalette && preferredPalettes[appearance] === palette) return;
+  preferredPalettes[appearance] = palette;
+  selectPalette(appearance, palette);
 }
 
 export function setDensity(density: LayoutDensity) {

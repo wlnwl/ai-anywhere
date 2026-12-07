@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useId, useMemo, useState } from 'react';
 import {
   formatDate,
   isSessionRunning,
@@ -7,12 +7,14 @@ import {
   type SessionAttentionState,
 } from './app-utils';
 import type { ExecutionState, Session } from './app-types';
-import { t } from './i18n';
+import { dateLocale, t } from './i18n';
 import { SidebarIcon } from './ui-components';
 import { EnvironmentSwitcher } from './environment-switcher';
-import type { EnvironmentLabels } from './execution-environments';
+import { environmentDisplayName, type EnvironmentLabels } from './execution-environments';
 import type { DirectChannel } from '../../src/shared/direct-chat';
 import { ThemePaletteControls } from './workbench-suite';
+import { AppearanceToggle } from './appearance-toggle';
+import { BrandMark } from './brand-mark';
 
 type SessionSidebarProps = {
   open: boolean;
@@ -40,139 +42,128 @@ type SessionSidebarProps = {
   onSelect: (session: Session) => void;
 };
 
-/**
- * Kept outside App so prompt typing and live progress updates do not rebuild a
- * potentially long session list. It still refreshes for real session/status changes.
- */
-export const SessionSidebar = memo(function SessionSidebar({
-  open,
-  environmentId,
-  environmentIds,
-  environmentLabels,
-  onEnvironmentRename,
-  onlineEnvironmentIds,
-  sessions,
-  selectedThreadId,
-  executionState,
-  attention,
-  searchOpen,
-  search,
-  onSearchOpenChange,
-  onSearchChange,
-  onEnvironmentChange,
-  directChannels,
-  directChannelId,
-  onDirectChange,
-  onNewSession,
-  supportsCollaboration,
-  onOpenTeam,
-  onClose,
-  onSelect,
-}: SessionSidebarProps) {
-  const visibleSessions = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    const matches = query
-      ? sessions.filter((session) => `${session.title} ${session.cwd || ''} ${session.preview || ''}`
-        .toLocaleLowerCase().includes(query))
-      : sessions;
-    return [...matches]
-      .sort((left, right) => sessionUpdatedAt(right.updatedAt) - sessionUpdatedAt(left.updatedAt));
-  }, [search, sessions]);
+const clock = new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit' });
+const calendar = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric' });
+const icons = {
+  compose: 'M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7 M10 14l.7-3.1L18 3.6a1.6 1.6 0 0 1 2.3 2.3L13 13.2z',
+  folder: 'M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  workspace: 'M3.5 4.5h7v7h-7zM13.5 13.5h7v7h-7zM7 12v3a2 2 0 0 0 2 2h4m-1-10h3a2 2 0 0 1 2 2v4',
+  agents: 'M4 5h16v12H4zM8 21h8m-4-4v4',
+  account: 'M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M4.5 20v-1.4a7.5 7.5 0 1 1 15 0V20',
+  settings: 'M4 7h8m4 0h4M4 17h3m4 0h9M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+};
 
-  return (
-    <aside className={`sidebar ${open ? 'open' : ''}`} aria-label={t('会话列表', 'Session list')}>
-      <div className="sidebar-head">
-        <div><p className="eyebrow">AI ANYWHERE</p></div>
-        <div className="sidebar-actions">
-          {!directChannelId && <><button className="sidebar-tool" onClick={onNewSession} aria-label={t('新会话', 'New session')} title={t('新会话', 'New session')}>
-            <SidebarIcon name="plus" />
-          </button>
-          <button
-            className={`sidebar-tool ${searchOpen ? 'active' : ''}`}
-            onClick={() => {
-              if (searchOpen) onSearchChange('');
-              onSearchOpenChange(!searchOpen);
-            }}
-            aria-label={searchOpen ? t('收起搜索', 'Collapse search') : t('搜索会话', 'Search sessions')}
-            title={searchOpen ? t('收起搜索', 'Collapse search') : t('搜索会话', 'Search sessions')}
-          >
-            <SidebarIcon name="search" />
-          </button></>}
-          <button className="sidebar-tool mobile-only" onClick={onClose} aria-label={t('收起会话列表', 'Collapse session list')} title={t('收起会话列表', 'Collapse session list')}>
-            <SidebarIcon name="panel-close" />
-          </button>
-        </div>
+function NavIcon({ name }: { name: keyof typeof icons }) {
+  return <svg className="chat-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]} /></svg>;
+}
+
+/** Isolate the session list from prompt typing and live message updates in App. */
+export const SessionSidebar = memo(function SessionSidebar({
+  open, environmentId, environmentIds, environmentLabels, onEnvironmentRename, onlineEnvironmentIds,
+  sessions, selectedThreadId, executionState, attention, searchOpen, search, onSearchOpenChange, onSearchChange,
+  onEnvironmentChange, directChannels, directChannelId, onDirectChange, onNewSession, supportsCollaboration,
+  onOpenTeam, onClose, onSelect,
+}: SessionSidebarProps) {
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const appearanceId = useId();
+  const query = search.trim().toLocaleLowerCase();
+  const { projects, ungrouped } = useMemo(() => {
+    const ordered = (query ? sessions.filter(session => [session.title, session.cwd, session.preview]
+      .some(value => value?.toLocaleLowerCase().includes(query))) : [...sessions])
+      .sort((a, b) => sessionUpdatedAt(b.updatedAt) - sessionUpdatedAt(a.updatedAt));
+    const projects = new Map<string, Session[]>();
+    const ungrouped: Session[] = [];
+    for (const session of ordered) {
+      const path = session.cwd?.trim().replace(/[\\/]+$/, '');
+      if (!path || !sessionProjectName(path)) { ungrouped.push(session); continue; }
+      const group = projects.get(path);
+      if (group) group.push(session);
+      else projects.set(path, [session]);
+    }
+    return { projects, ungrouped };
+  }, [query, sessions]);
+
+  const runtimeLabel = directChannels?.find(channel => channel.id === directChannelId)?.name
+    || environmentDisplayName(environmentId, environmentLabels);
+  const today = new Date().toDateString();
+  function chatRow(session: Session) {
+    const active = selectedThreadId === session.id;
+    const running = isSessionRunning(session.status) || attention[session.id] === 'running'
+      || (active && (executionState === 'running' || executionState === 'waiting'));
+    const unread = !running && attention[session.id] === 'unread';
+    const updated = sessionUpdatedAt(session.updatedAt);
+    return <button type="button" key={session.id}
+      className={`session-card ${active ? 'active' : ''} ${running ? 'running' : ''} ${unread ? 'completed-unread' : ''}`}
+      aria-current={active ? 'page' : undefined} onClick={() => onSelect(session)}>
+      <span className="session-title" title={session.title || session.id}>{session.title || session.id}</span>
+      <span className="session-meta">
+        {running && <span className="session-running-dot" aria-label={t('运行中', 'Running')} title={t('运行中', 'Running')} />}
+        {unread && <span className="session-unread-dot" aria-label={t('已完成，未读', 'Completed, unread')} title={t('已完成，未读', 'Completed, unread')} />}
+        {!!updated && <time title={formatDate(session.updatedAt)} dateTime={new Date(updated).toISOString()}>
+          {(new Date(updated).toDateString() === today ? clock : calendar).format(updated)}</time>}
+      </span>
+    </button>;
+  }
+
+  return <aside className={`sidebar chat-sidebar ${open ? 'open' : ''}`} aria-label={t('会话列表', 'Session list')}>
+    <nav className="chat-nav-rail" aria-label={t('聊天导航', 'Chat navigation')}>
+      {!directChannelId && <>
+        <button type="button" onClick={onNewSession} aria-label={t('新聊天', 'New chat')} title={t('新聊天', 'New chat')}><NavIcon name="compose" /></button>
+        <button type="button" aria-expanded={searchOpen} aria-label={t('搜索聊天', 'Search chats')} title={t('搜索聊天', 'Search chats')} onClick={() => {
+          if (searchOpen) onSearchChange('');
+          onSearchOpenChange(!searchOpen);
+        }}><SidebarIcon name="search" /></button>
+      </>}
+      {supportsCollaboration && <a href="/workspace" target="_blank" rel="noopener" aria-label={t('协作工作台', 'Team workspace')}
+        title={t('协作工作台', 'Team workspace')}><NavIcon name="workspace" /></a>}
+      <div className="chat-nav-rail-bottom">
+        {onOpenTeam && <button type="button" aria-haspopup="dialog" onClick={onOpenTeam} aria-label={t('团队账号与设备', 'Team account and devices')}
+          title={t('团队账号与设备', 'Team account and devices')}><NavIcon name="account" /></button>}
+        <button type="button" aria-expanded={appearanceOpen} aria-controls={appearanceOpen ? appearanceId : undefined}
+          aria-label={t('外观设置', 'Appearance')} title={t('外观设置', 'Appearance')} onClick={() => setAppearanceOpen(value => !value)}>
+          <NavIcon name="settings" /></button>
       </div>
-      {onOpenTeam && <button type="button" className="sidebar-collab" aria-haspopup="dialog" onClick={onOpenTeam}>
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <circle cx="12" cy="8" r="3.5" /><path d="M4.5 21v-2.5a7.5 7.5 0 0 1 15 0V21" />
-        </svg>
-        {t('团队账号与设备', 'Team account and devices')}
-      </button>}
-      {supportsCollaboration && <a className="sidebar-collab" href="/workspace" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /><path d="M7 10v6a2 2 0 0 0 2 2h5M10 6h6a2 2 0 0 1 2 2v6" />
-        </svg>
-        {t('协作工作台', 'Team workspace')}
-      </a>}
-      <EnvironmentSwitcher value={environmentId} environmentIds={environmentIds}
-        labels={environmentLabels} onRename={onEnvironmentRename}
-        directChannels={directChannels} directChannelId={directChannelId} onDirectChange={onDirectChange}
-        onlineEnvironmentIds={onlineEnvironmentIds} onChange={onEnvironmentChange} />
-      {supportsCollaboration && <a className="sidebar-connect-agent" href="/workspace?view=local" target="_blank" rel="noopener">
-        <SidebarIcon name="plus" />{t('连接其他 Agent', 'Connect another agent')}
-      </a>}
-      {!directChannelId && searchOpen && (
-        <label className="compact-search session-search-panel">
+    </nav>
+    <div className="chat-nav-panel">
+      <header className="chat-nav-header"><span className="chat-nav-brand"><BrandMark size={20} />AI Anywhere</span>
+        <button className="sidebar-tool mobile-only" onClick={onClose} aria-label={t('收起会话列表', 'Collapse session list')}>
+          <SidebarIcon name="panel-close" /></button>
+      </header>
+      <div className="chat-nav-scroll">
+        {!directChannelId && searchOpen && <label className="compact-search session-search-panel">
           <span className="compact-search-icon"><SidebarIcon name="search" /></span>
-          <input
-            autoFocus
-            value={search}
-            onChange={(event) => onSearchChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                onSearchChange('');
-                onSearchOpenChange(false);
-              }
-            }}
-            placeholder={t('搜索会话或目录', 'Search sessions or folders')}
-          />
-        </label>
-      )}
-      {!directChannelId && <nav className="session-list">
-        {visibleSessions.map((session) => {
-          const sessionRunning = isSessionRunning(session.status)
-            || attention[session.id] === 'running'
-            || (session.id === selectedThreadId
-              && (executionState === 'running' || executionState === 'waiting'));
-          const completedUnread = !sessionRunning && attention[session.id] === 'unread';
-          const projectName = sessionProjectName(session.cwd);
-          return (
-            <button
-              key={session.id}
-              className={`session-card ${selectedThreadId === session.id ? 'active' : ''} ${sessionRunning ? 'running' : ''} ${completedUnread ? 'completed-unread' : ''}`}
-              onClick={() => onSelect(session)}
-            >
-              <span className="session-title" title={session.title || session.id}>{session.title || session.id}</span>
-              <span className="session-meta">
-                {sessionRunning && <span className="session-running-dot" aria-label={t('运行中', 'Running')} title={t('运行中', 'Running')} />}
-                {completedUnread && <span className="session-unread-dot" aria-label={t('已完成，未读', 'Completed, unread')} title={t('已完成，未读', 'Completed, unread')} />}
-                <span
-                  className={projectName ? 'session-project' : 'session-project placeholder'}
-                  title={projectName ? session.cwd : undefined}
-                >
-                  {projectName || 'General session'}
-                </span>
-                <time>{formatDate(session.updatedAt)}</time>
-              </span>
-            </button>
-          );
-        })}
-        {!visibleSessions.length && <p className="empty-list">{t('没有匹配的会话', 'No matching sessions')}</p>}
-      </nav>}
-      <div className="sidebar-suite">
-        <ThemePaletteControls compactLabel />
+          <input autoFocus value={search} aria-label={t('搜索聊天', 'Search chats')}
+            onChange={event => onSearchChange(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') { onSearchChange(''); onSearchOpenChange(false); } }}
+            placeholder={t('搜索标题、目录或内容', 'Search titles, folders or content')} />
+        </label>}
+        <details className="chat-nav-runtimes" open={!!directChannelId || (!sessions.length && !query)}>
+          <summary className="chat-nav-row"><NavIcon name="agents" /><span>{t('智能体', 'Agents')}</span>
+            <small title={runtimeLabel}>{runtimeLabel}</small><i className="chat-nav-chevron" aria-hidden="true" /></summary>
+          <div className="chat-nav-runtime-body">
+            <EnvironmentSwitcher value={environmentId} environmentIds={environmentIds} labels={environmentLabels} onRename={onEnvironmentRename}
+              directChannels={directChannels} directChannelId={directChannelId} onDirectChange={onDirectChange}
+              onlineEnvironmentIds={onlineEnvironmentIds} onChange={onEnvironmentChange} />
+            {supportsCollaboration && <a className="chat-nav-connect" href="/workspace?view=local" target="_blank" rel="noopener">
+              <SidebarIcon name="plus" />{t('连接其他 Agent', 'Connect another agent')}</a>}
+          </div>
+        </details>
+        {!directChannelId && <nav className="session-list" aria-label={t('聊天记录', 'Chat history')}>
+          {projects.size > 0 && <h2>{t('项目', 'Projects')}</h2>}
+          {Array.from(projects, ([path, group]) => <details key={path + (query ? ':search' : '')} open className="chat-nav-project">
+            <summary title={path} className="chat-nav-row"><NavIcon name="folder" /><span>{sessionProjectName(path)}</span>
+              <i className="chat-nav-chevron" aria-hidden="true" /></summary>
+            <div className="chat-nav-project-chats">{group.map(chatRow)}</div>
+          </details>)}
+          {(ungrouped.length > 0 || !projects.size) && <h2>{t('聊天', 'Chats')}</h2>}
+          {ungrouped.map(chatRow)}
+          {!projects.size && !ungrouped.length && <p className="empty-list">{query ? t('没有匹配的聊天', 'No matching chats') : t('暂无聊天记录', 'No chats yet')}</p>}
+        </nav>}
       </div>
-    </aside>
-  );
+      {appearanceOpen && <section id={appearanceId} className="chat-nav-theme-controls" aria-label={t('外观设置', 'Appearance')}>
+        <AppearanceToggle /><ThemePaletteControls compactLabel />
+      </section>}
+    </div>
+  </aside>;
 });

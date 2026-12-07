@@ -5,7 +5,11 @@ import { t } from './i18n';
 import { takePairingInput } from './pairing-input';
 import { initializeAppearance } from './appearance';
 import { installViewportMetrics } from './viewport';
+import './appearance-toggle.css';
 import './styles.scss';
+import './direct-chat-layout.css';
+import './session-sidebar.css';
+import './chat-outline.css';
 
 const workspacePage = /^\/workspace\/?$/.test(location.pathname);
 initializeAppearance(workspacePage);

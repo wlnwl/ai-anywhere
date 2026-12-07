@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { getAppearance, setAppearance, subscribeAppearance, type Appearance } from './appearance';
 import { t } from './i18n';
-import './appearance-toggle.css';
 
 const patterns = {
   day: [

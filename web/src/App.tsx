@@ -45,6 +45,8 @@ import { useFilePreviews } from './file-preview-client';
 import { restoreOwnedTurn } from './owned-turn';
 import { t } from './i18n';
 import { AppearanceToggle } from './appearance-toggle';
+import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
+import { ChatSidebarToggle } from './chat-sidebar-toggle';
 import { BrandMark } from './brand-mark';
 import { ContextTelemetryControl } from './workbench-suite';
 import { PromptChips, type PromptChip } from './prompt-chips';
@@ -277,6 +279,9 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const [missingHistory, setMissingHistory] = useState<'restored' | 'selected' | null>(null);
   const restoredHistoryVersion = useRef<number | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const chatOutline = useChatOutline();
+  const shortcutsRef = useRef<HTMLDetailsElement>(null);
   const [prompt, setPrompt] = useState('');
   const { attachment: pendingAttachment, setAttachment: setPendingAttachment, choose: prepareMessageAttachment, invalidate: invalidateMessageAttachment } = useAttachmentDraft();
   const [knownAttachments, setKnownAttachments] = useState<Record<string, KnownAttachment>>(loadKnownAttachments);
@@ -2494,8 +2499,33 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     </Suspense>;
   }
 
+  const showNativeComposer = !missingHistory && Boolean(threadId || creatingNewSession);
+  const sessionControls = <>
+    <ModelConfigControl
+      config={modelConfig}
+      hasSession={Boolean(threadId)}
+      onRefresh={refreshModelConfig}
+      loading={modelConfigLoading}
+      disabled={!online || (executionActive && modelConfig?.source !== 'desktop_tool')}
+      onSave={saveModelConfig}
+    />
+    <PermissionModeControl
+      key={`permission:${environmentId}:${threadId}`}
+      config={permissionConfig}
+      loading={permissionConfigLoading}
+      disabled={!online || executionActive}
+      agentLabel={agentLabel}
+      onChange={savePermissionMode}
+      antigravity={connectorStatus?.agent === 'antigravity'}
+      onRefresh={refreshPermissionConfig}
+      onOpenDesktop={openPermissionSettingsOnDesktop}
+    />
+  </>;
+  const sidebarToggle = <ChatSidebarToggle collapsed={sidebarCollapsed} openMobile={() => setDrawerOpen(true)}
+    toggleDesktop={() => setSidebarCollapsed(value => !value)} />;
+
   return (
-    <main className="app-shell">
+    <main className="app-shell codex-chat-shell" data-sidebar-collapsed={sidebarCollapsed}>
       {drawerOpen && <button className="drawer-backdrop" aria-label={t('关闭会话列表', 'Close session list')} onClick={closeDrawer} />}
       <SessionSidebar
         open={drawerOpen}
@@ -2552,9 +2582,8 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         >
           <section className="new-session-dialog" role="dialog" aria-modal="true" aria-labelledby="new-session-title">
             <header className="new-session-dialog-head">
-              <p className="eyebrow">AI ANYWHERE</p>
               <h2 id="new-session-title">{t('新建会话', 'New session')}</h2>
-              <span>{t('选择项目并发送第一条消息；创建前，当前会话保持不变。', 'Choose a project and send the first message. The current session stays unchanged until creation.')}</span>
+              <span>{t('选择项目目录，写下第一条消息。', 'Choose a project folder and write your first message.')}</span>
             </header>
             <div className="new-session-dialog-body">
               {existingProjects.length > 0 && (
@@ -2703,12 +2732,10 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         <DirectChat key={JSON.stringify([directAccount, directId])} channel={direct.channels?.find(channel => channel.id === directId)}
           channelsLoaded={!!direct.channels} directoryError={direct.error} onReloadDirectory={direct.retry}
           online={relayOnline} revision={directRevisions[directId] || 0} request={requestCollaboration}
-          openSidebar={() => setDrawerOpen(true)} />
-      </Suspense> : <section className="conversation">
+          openSidebar={() => setDrawerOpen(true)} sidebarToggle={sidebarToggle} />
+      </Suspense> : <div className="dm-stage"><section className="conversation">
         <header className="topbar">
-          <button className="icon-button mobile-only" onClick={() => setDrawerOpen(true)} aria-label={t('展开会话列表', 'Expand session list')} title={t('展开会话列表', 'Expand session list')}>
-            <SidebarIcon name="panel-open" />
-          </button>
+          {sidebarToggle}
           <div className="conversation-heading">
             <div className="conversation-title">
               <strong>{activeSession?.title || (threadId ? t(`${agentLabel} 会话`, `${agentLabel} session`) : creatingNewSession ? t('新会话', 'New session') : t('最近会话', 'Recent session'))}</strong>
@@ -2748,30 +2775,12 @@ export default function App({ initialPairingInput = null, workspacePage = false 
               )}
             </div>
             <div className="conversation-controls">
-              <ModelConfigControl
-                config={modelConfig}
-                hasSession={Boolean(threadId)}
-                onRefresh={refreshModelConfig}
-                loading={modelConfigLoading}
-                disabled={!online || (executionActive && modelConfig?.source !== 'desktop_tool')}
-                onSave={saveModelConfig}
-              />
-              <PermissionModeControl
-                key={`permission:${environmentId}:${threadId}`}
-                config={permissionConfig}
-                loading={permissionConfigLoading}
-                disabled={!online || executionActive}
-                agentLabel={agentLabel}
-                onChange={savePermissionMode}
-                antigravity={connectorStatus?.agent === 'antigravity'}
-                onRefresh={refreshPermissionConfig}
-                onOpenDesktop={openPermissionSettingsOnDesktop}
-              />
+              {!showNativeComposer && sessionControls}
               <BrowserSessionStatus key={`${environmentId}:${threadId}`} environmentId={environmentId} threadId={threadId} online={online} request={request} />
             </div>
           </div>
           <div className="topbar-actions">
-            <AppearanceToggle />
+            <ChatOutlineButton outline={chatOutline} />
             <ContextTelemetryControl
               online={online}
               executionState={executionState}
@@ -2786,7 +2795,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
               onOpenAccounts={accountControlAvailable ? openAccounts : undefined}
             />
             {(connectorStatus?.capabilities.dot === true || dotEnvironmentId === environmentId) && (
-              <button type="button" className="account-trigger" aria-haspopup="dialog"
+              <button type="button" className="account-trigger dm-account" aria-haspopup="dialog" aria-label={t('打开 Dot', 'Open Dot')}
                 title={t('打开 Dot', 'Open Dot')}
                 onClick={() => { setDotEnvironmentId(environmentId); setDotOpen(true); }}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
@@ -2797,7 +2806,8 @@ export default function App({ initialPairingInput = null, workspacePage = false 
             )}
             {accountControlAvailable && <button
               type="button"
-              className="account-trigger"
+              className="account-trigger dm-account"
+              aria-label={t('管理 Codex 账号', 'Manage Codex accounts')}
               aria-haspopup="dialog"
               disabled={!online}
               title={online
@@ -2835,6 +2845,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
             </div>
           </section>
         </div> : <ConversationTimeline
+          onNewSession={beginNewSession}
           onEditMessage={openMessageEditor}
           editDisabled={!online || executionActive || uploading || editingMessage}
           messageListRef={messageListRef}
@@ -2909,7 +2920,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
                 environment: environmentId, cancelPendingApproval: true }) : undefined} />
         )}
 
-        {!missingHistory && (threadId || creatingNewSession) && <footer className="composer-wrap">
+        {showNativeComposer && <footer className="composer-wrap">
           {pendingAttachment && (
             <div className="image-preview">
               {pendingAttachment.kind === 'image' ? <img src={pendingAttachment.previewUrl} alt={t('待发送图片预览', 'Image ready to send')} /> : <span className="attachment-file-icon" aria-hidden="true">▤</span>}
@@ -2925,16 +2936,6 @@ export default function App({ initialPairingInput = null, workspacePage = false 
               >×</button>
             </div>
           )}
-          <PromptChips
-            disabled={!online || uploading || (running && !steeringAvailable)}
-            chips={[
-              { id: 'analyze', label: t('✦ 先查因再改', '✦ Diagnose first'), prompt: t('请先定位根本原因再修改代码，并说明影响范围：', 'Diagnose the root cause before editing, and list impact scope: ') },
-              { id: 'verify', label: t('✦ 运行测试验证', '✦ Run checks'), prompt: t('请运行相关测试与构建，并汇报真实通过情况。', 'Run the relevant tests and build checks and report the exact results.') },
-              { id: 'summary', label: t('✦ 汇总改动清单', '✦ Change summary'), prompt: t('请按文件总结本次修改点、潜在风险与未验证项。', 'Summarize the changed files, edge cases, and anything unverified.') },
-              { id: 'diagram', label: t('✦ 架构流程图', '✦ Mermaid diagram'), prompt: t('请用 Mermaid 流程图梳理当前模块的调用链路。', 'Draw a Mermaid diagram illustrating the current call flow.') },
-            ] satisfies PromptChip[]}
-            onPick={snippet => setPrompt(current => current.trim() ? `${current.trimEnd()}\n${snippet}` : snippet)}
-          />
           <div className="composer">
             <input
               ref={attachmentInputRef}
@@ -2948,16 +2949,9 @@ export default function App({ initialPairingInput = null, workspacePage = false 
               }}
               disabled={!online || running || uploading}
             />
-            <button
-              className="attach-button"
-              type="button"
-              onClick={() => attachmentInputRef.current?.click()}
-              disabled={!online || running || uploading}
-              aria-label={t('添加附件', 'Add attachment')}
-              title={t('添加附件（单个文件最大 100 MB）', 'Add attachment (up to 100 MB per file)')}
-            >＋</button>
             <textarea
               rows={1}
+              aria-label={t('聊天消息', 'Chat message')}
               value={prompt}
               onPaste={(event) => {
                 if (!online || running || uploading) return;
@@ -2979,8 +2973,34 @@ export default function App({ initialPairingInput = null, workspacePage = false 
                   : online ? t(`发送给当前 ${agentLabel}…`, `Send to the current ${agentLabel}…`) : t('当前执行环境离线', 'Current environment is offline')}
               disabled={!online || uploading}
             />
-            <div className="composer-actions">
+            <div className="dm-composer-toolbar">
               <button
+                className="attach-button"
+                type="button"
+                onClick={() => attachmentInputRef.current?.click()}
+                disabled={!online || running || uploading}
+                aria-label={t('添加附件', 'Add attachment')}
+                title={t('添加附件（单个文件最大 100 MB）', 'Add attachment (up to 100 MB per file)')}
+              >＋</button>
+              <div className="dm-composer-settings">{sessionControls}</div>
+              <details className="dm-shortcuts" ref={shortcutsRef}>
+                <summary aria-label={t('快捷指令', 'Quick prompts')} title={t('快捷指令', 'Quick prompts')}>/</summary>
+                <PromptChips
+                  disabled={!online || uploading || (running && !steeringAvailable)}
+                  chips={[
+                    { id: 'analyze', label: t('先查因再改', 'Diagnose first'), prompt: t('请先定位根本原因再修改代码，并说明影响范围：', 'Diagnose the root cause before editing, and list impact scope: ') },
+                    { id: 'verify', label: t('运行测试验证', 'Run checks'), prompt: t('请运行相关测试与构建，并汇报真实通过情况。', 'Run the relevant tests and build checks and report the exact results.') },
+                    { id: 'summary', label: t('汇总改动清单', 'Change summary'), prompt: t('请按文件总结本次修改点、潜在风险与未验证项。', 'Summarize the changed files, edge cases, and anything unverified.') },
+                    { id: 'diagram', label: t('架构流程图', 'Mermaid diagram'), prompt: t('请用 Mermaid 流程图梳理当前模块的调用链路。', 'Draw a Mermaid diagram illustrating the current call flow.') },
+                  ] satisfies PromptChip[]}
+                  onPick={snippet => {
+                    if (shortcutsRef.current) shortcutsRef.current.open = false;
+                    setPrompt(current => current.trim() ? `${current.trimEnd()}\n${snippet}` : snippet);
+                  }}
+                />
+              </details>
+              <div className="composer-actions">
+                <button
                   className={`send-button${uploading ? ' uploading' : ''}`}
                   disabled={
                     !online
@@ -2997,8 +3017,9 @@ export default function App({ initialPairingInput = null, workspacePage = false 
                       ? t('追加指令', 'Steer')
                       : t('发送', 'Send')}
                 >
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 16 7-16 7 3-7-3-7Zm3 7h13" /></svg>
-              </button>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                </button>
+              </div>
             </div>
           </div>
           <small>{steeringAvailable
@@ -3006,7 +3027,15 @@ export default function App({ initialPairingInput = null, workspacePage = false 
             : legacyComposerBusy ? t('请等电脑上的任务结束后再发送。', 'Wait for the task on your computer to finish before sending.')
               : t('Ctrl/⌘+V 粘贴图片 · Ctrl/⌘+Enter 发送', 'Ctrl/⌘+V to paste an image · Ctrl/⌘+Enter to send')}</small>
         </footer>}
-      </section>}
+      </section>
+      <ChatOutline outline={chatOutline} entries={!chatOutline.open || missingHistory ? [] : timeline.filter(item => item.kind === 'user').map(item => ({
+        id: item.id, text: item.text || item.attachment?.name || t('附件', 'Attachment'),
+      }))} onJump={id => {
+        const element = messageListRef.current;
+        if (!element || !jumpToChatEntry(element, id)) return false;
+        viewport.pause(element);
+        return true;
+      }} /></div>}
     </main>
   );
 }

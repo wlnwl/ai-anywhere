@@ -269,7 +269,7 @@ test('late visualization responses cannot replace the currently selected artifac
   assert.equal(visualizationRequestIsCurrent(3, 3, 'first.html', 'second.html'), false);
 });
 
-test('session sidebar sorts recent sessions and renders current execution state independently', () => {
+test('session sidebar groups chats by project directory and renders current execution state independently', () => {
   const markup = renderToStaticMarkup(createElement(SessionSidebar, {
     open: true,
     environmentId: 'ecs',
@@ -278,6 +278,8 @@ test('session sidebar sorts recent sessions and renders current execution state 
     sessions: [
       { id: 'older', title: 'Older task', cwd: 'D:\\work\\alpha', updatedAt: 10 },
       { id: 'current', title: 'Current task', cwd: 'D:\\work\\beta', updatedAt: 20 },
+      { id: 'first', title: 'First task', cwd: 'D:\\work\\beta', updatedAt: 5 },
+      { id: 'other', title: 'Separate project', cwd: 'E:\\work\\beta', updatedAt: 1 },
     ],
     selectedThreadId: 'current',
     executionState: 'running',
@@ -292,6 +294,8 @@ test('session sidebar sorts recent sessions and renders current execution state 
     onSelect: () => {},
   }));
   assert.ok(markup.indexOf('Current task') < markup.indexOf('Older task'));
+  assert.ok(markup.indexOf('First task') < markup.indexOf('Older task'), 'other chats in the current project stay together');
+  assert.equal(markup.match(/class="chat-nav-project"/g)?.length, 3, 'same-named projects on different paths stay separate');
   assert.match(markup, /session-card active running/);
   assert.match(markup, />beta</);
   assert.match(markup, /environment-shortcuts/);
