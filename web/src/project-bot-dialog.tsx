@@ -27,6 +27,7 @@ function changeApplied(project: CollabProject, change: BotChange) {
 export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commit, connect, refresh, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const submitHintId = useId();
   const [source, setSource] = useState<BotSource>();
   const previousRoutes = useRef(new Set<string>());
   const [bot] = useState(initialBot);
@@ -49,6 +50,11 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const unavailableEffort = !!effort && !efforts.includes(effort);
   const invalidSelection = (unavailableModel && model !== bot?.model)
     || (unavailableEffort && (model !== bot?.model || effort !== bot?.reasoningEffort));
+  const missingName = !name.trim();
+  const canSave = !busy && !missingName && !!current && !invalidSelection;
+  const submitHint = missingName
+    ? (bot ? t('填写名称后即可保存。', 'Enter a name to save.') : t('填写名称后即可创建 Bot。', 'Enter a name to create the bot.'))
+    : !current ? t('请在「电脑」里选择或接入一个项目节点。', 'Select or connect a project runtime under Computer.') : '';
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
   const sources = { server: t('服务器或电脑', 'Server or computer'), api: t('模型 API', 'Model API'), assistant: t('个人助手', 'Personal assistant'), manage: t('管理主机', 'Manage hosts') };
@@ -79,7 +85,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   }
 
   async function submitChange(remove: boolean) {
-    if (!remove && invalidSelection) return;
+    if (!remove && !canSave) return;
     const desired = remove ? null : { id, name: name.trim(), routeId, instructions: instructions.trim(),
       ...(model && { model }), ...(effort && { reasoningEffort: effort }) };
     const expected = { projectId: project.id, id, desired };
@@ -116,8 +122,10 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         if (!removing) void submitChange(false);
       }} onChange={() => { if (unconfirmed) { setUnconfirmed(undefined); setError(''); } }}>
       <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
-        <input autoFocus required name="name" maxLength={64} value={name} aria-label={t('Bot 名称', 'Bot name')}
-          disabled={busy} placeholder={t('名称', 'Name')} onChange={event => setName(event.target.value)} /></div>
+        <label className="project-bot-name">{t('Bot 名称（必填）', 'Bot name (required)')}
+          <input autoFocus required name="name" maxLength={64} value={name} aria-describedby={missingName && !removing ? submitHintId : undefined}
+            disabled={busy} placeholder={t('例如：代码评审助手', 'e.g. Code reviewer')} onChange={event => setName(event.target.value)} />
+        </label></div>
       <textarea name="instructions" rows={4} maxLength={2000} aria-label={t('职责说明（可选）', 'Role instructions (optional)')}
         value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} placeholder={t('它是谁，负责做什么', 'Who are they and what should they do?')} />
       <div className="project-bot-selectors">
@@ -137,9 +145,10 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
       {removing ? <div className="project-bot-actions"><span>{t('移除这个 Bot？', 'Remove this bot?')}</span>
         <button type="button" disabled={busy} onClick={() => setRemoving(false)}>{t('取消', 'Cancel')}</button>
         <button type="button" disabled={busy} onClick={() => void submitChange(true)}>{t('确认移除', 'Confirm removal')}</button></div>
-      : <div className="project-bot-actions">{bot && <button type="button" className="project-bot-remove" disabled={busy} onClick={() => setRemoving(true)}>{t('移除 Bot', 'Remove bot')}</button>}
+      : <div className="project-bot-actions">{submitHint && <span id={submitHintId} className="project-bot-submit-hint" role="status">{submitHint}</span>}
+        {bot && <button type="button" className="project-bot-remove" disabled={busy} onClick={() => setRemoving(true)}>{t('移除 Bot', 'Remove bot')}</button>}
         <button type="button" disabled={busy} onClick={close}>{t('取消', 'Cancel')}</button>
-        <button type="submit" className="collab-primary" disabled={busy || invalidSelection || !name.trim() || !routes.some(route => route.id === routeId)}>
+        <button type="submit" className="collab-primary" disabled={!canSave} aria-describedby={submitHint ? submitHintId : undefined}>
           {bot ? t('保存', 'Save') : t('创建 Bot', 'Create bot')}</button></div>}
     </form>}
   </dialog>;

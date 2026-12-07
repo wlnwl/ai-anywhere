@@ -72,6 +72,20 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
   try {
     await render();
     await click('.fusion-bots-create');
+    const nameField = document.querySelector<HTMLInputElement>('dialog input[name=name]')!;
+    const createButton = document.querySelector<HTMLButtonElement>('dialog button[type=submit]')!;
+    const nameHint = () => document.querySelector('dialog .project-bot-submit-hint');
+    assert.match(dialog()!.querySelector('.project-bot-identity')!.textContent!, /Bot 名称\s*[（(]必填[）)]/);
+    assert.equal(nameHint()?.textContent, '填写名称后即可创建 Bot。');
+    assert.equal(nameField.getAttribute('aria-describedby'), nameHint()!.id);
+    assert.ok(createButton.disabled);
+    await input('instructions', 'Review releases');
+    await input('name', '   ');
+    assert.equal(nameHint()?.textContent, '填写名称后即可创建 Bot。');
+    assert.ok(createButton.disabled);
+    await input('name', 'QA');
+    assert.equal(createButton.disabled, false, 'the default model and effort are sufficient');
+    assert.ok(!nameHint()?.textContent?.includes('填写名称'));
     await click('.project-bot-agent-trigger');
     assert.deepEqual(visibleModels(), ['reasoner', 'quick', 'solo']);
     assert.ok(slider().disabled);
@@ -102,8 +116,9 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     await click('[data-model=reasoner]');
     await editField('input[name=reasoningEffort]', '2');
     await escapePicker();
-    await input('name', 'QA');
     await input('instructions', 'Check releases');
+    assert.equal(nameField.value, 'QA', 'switching hosts and models preserves the bot name');
+    assert.equal(createButton.disabled, false);
     const before = reads;
     apply = (_action, data) => {
       // A bot with identical text but a different ID came from a different creation.

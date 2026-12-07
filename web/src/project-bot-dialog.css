@@ -20,7 +20,9 @@
 .project-bot-form > textarea { min-height: 116px; resize: vertical; border-radius: 8px; padding:10px 12px; }
 .project-bot-identity { display:flex; align-items:center; gap:12px; min-width:0; }
 .project-bot-avatar { display:grid; place-items:center; flex:0 0 62px; height:62px; border-radius:12px; box-shadow:inset 0 0 0 1px #0003; background:linear-gradient(145deg,#c1e5fa,#91c2df); font:43px/1 "Segoe UI Emoji","Apple Color Emoji",sans-serif; }
-.workspace-page .project-bot-identity input[name=name] { width:100%; padding:6px 2px; background:transparent; color:var(--appearance-text); border:0; border-radius:4px; font-size:20px; font-weight:650; }
+.project-bot-form .project-bot-name { flex:1; min-width:0; gap:4px; color:var(--appearance-text); font-size:12px; font-weight:600; }
+.workspace-page .project-bot-identity input[name=name] { width:100%; min-height:36px; padding:6px 10px; background:var(--workspace-chrome,var(--appearance-card)); color:var(--appearance-text); border:1px solid var(--workspace-border); border-radius:7px; font-size:15px; }
+.workspace-page .project-bot-identity input[name=name]:focus-visible { outline:2px solid var(--appearance-accent); outline-offset:1px; }
 .project-bot-selectors { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .project-bot-field-label { display:block; color:var(--workspace-muted); font-size:12px; margin:2px 0 5px; font-weight:600; }
 .project-bot-selectors > div { min-width:0; }
@@ -54,6 +56,7 @@
 .project-bot-dialog .project-bot-connect, .project-bot-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .project-bot-connect span { width:100%; font-size:12px; color:var(--workspace-muted); }
 .project-bot-actions { justify-content:flex-end; margin-top:4px; }
+.project-bot-submit-hint { margin-inline-end:auto; color:var(--workspace-muted); font-size:12px; }
 .project-bot-actions .project-bot-remove { margin-inline-end:auto; }
 .project-bot-source > button { justify-self:start; }
 .project-bot-source pre { white-space:pre-wrap; overflow-wrap:anywhere; }
