@@ -10,7 +10,8 @@ test('project navigation opens a single controlled run editor and targets the se
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }`), import.meta.url);
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
-  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
+  const viewport = new window.EventTarget();
+  const globals = { window, document, matchMedia: () => viewport, innerWidth: 1200, IS_REACT_ACT_ENVIRONMENT: true };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
   const { createRoot } = await import('react-dom/client');
@@ -36,7 +37,7 @@ test('project navigation opens a single controlled run editor and targets the se
     return createElement(FusionProjectRail, {
       project, engineering: true, changeMode() {}, currentRunId: 'run', creatingRun: creating, busy: false, name,
       agents: [{ id: 'assistant-1', name: 'Dot', online: true, group: 'assistant' }],
-      openChat() {}, selectRun: id => clicks.push(id), createRun: () => setCreating(true),
+      openChat() {}, selectRun: id => clicks.push(id), createRun: () => setCreating(true), createBot: () => clicks.push('new-bot'),
       selectAgent: id => clicks.push(id), selectWorktree: task => clicks.push(task.id), selectTool() {},
       children: createElement(PublicationWorkbench, {
         project, selectedId: 'run', busy: false, agents: [], name, select() {}, commit: async () => undefined,
@@ -73,6 +74,25 @@ test('project navigation opens a single controlled run editor and targets the se
       divider.dispatchEvent(event);
     });
     assert.equal(divider.getAttribute('aria-valuenow'), '256');
+
+    const resize = async (width: number) => {
+      Object.defineProperty(window, 'innerWidth', { value: width, configurable: true });
+      const event = new window.Event('change');
+      Object.defineProperty(event, 'matches', { value: width <= 760 });
+      await act(async () => { viewport.dispatchEvent(event); });
+    };
+    const drawer = document.querySelector('.fusion-rail-scroll')!;
+    await resize(390);
+    assert.equal(drawer.hasAttribute('hidden'), true);
+    await click(/展开项目导航/);
+    await click(/新建 Bot/);
+    assert.equal(clicks.at(-1), 'new-bot');
+    assert.equal(drawer.hasAttribute('hidden'), true);
+    await click(/展开项目导航/);
+    await click(/关闭项目导航/);
+    assert.equal(drawer.hasAttribute('hidden'), true);
+    await resize(1200);
+    assert.equal(drawer.hasAttribute('hidden'), false);
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of previous) {

@@ -403,9 +403,11 @@ final class DialogUi {
             int height = visible.height() > 0 ? visible.height() : activity.getResources().getDisplayMetrics().heightPixels;
             if (Build.VERSION.SDK_INT >= 30 && source.isAttachedToWindow()) {
                 WindowInsets wi = source.getRootWindowInsets();
-                if (wi != null && source.getHeight() > 0) {
+                if (wi != null) {
                     Insets bars = wi.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
-                    int insetHeight = source.getHeight() - bars.top - bars.bottom;
+                    // The dialog wraps its content; its own height cannot bound the next measurement.
+                    int windowHeight = activity.getWindowManager().getCurrentWindowMetrics().getBounds().height();
+                    int insetHeight = windowHeight - bars.top - bars.bottom;
                     if (insetHeight > 0) height = Math.min(height, insetHeight);
                 }
             }

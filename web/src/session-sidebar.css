@@ -151,7 +151,7 @@ details[open] > .chat-nav-row > .chat-nav-chevron { transform: translateY(-2px) 
   .chat-sidebar .chat-nav-rail :is(button, a):hover, .chat-sidebar .chat-nav-row:hover,
   .chat-sidebar .session-card:not(.active):hover { background: var(--appearance-control); color: var(--appearance-text); }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
   .app-shell > .sidebar.chat-sidebar {
     width: min(90vw, 334px);
     padding-top: env(safe-area-inset-top);

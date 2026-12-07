@@ -1,3 +1,4 @@
+param([string]$SigningKeystore = "")
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $env:JAVA_HOME='C:\Program Files\Java\jdk-21'
@@ -25,8 +26,13 @@ Pop-Location
 & "$bt\zipalign.exe" -f 4 out/unsigned.apk out/aligned.apk
 if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed.' }
 $keytool=Join-Path $env:JAVA_HOME bin/keytool.exe
-if(!(Test-Path out/development.jks)){& $keytool -genkeypair -keystore out/development.jks -storepass android -keypass android -alias development -dname 'CN=AI Anywhere Local' -keyalg RSA -validity 3650}
-& "$bt\apksigner.bat" sign --ks out/development.jks --ks-pass pass:android --out $apk out/aligned.apk
+if ($SigningKeystore) {
+    $SigningKeystore = (Resolve-Path -LiteralPath $SigningKeystore -ErrorAction Stop).Path
+} else {
+    $SigningKeystore = Join-Path $PSScriptRoot 'out/development.jks'
+}
+if(!(Test-Path -LiteralPath $SigningKeystore)){& $keytool -genkeypair -keystore $SigningKeystore -storepass android -keypass android -alias development -dname 'CN=AI Anywhere Local' -keyalg RSA -validity 3650}
+& "$bt\apksigner.bat" sign --ks $SigningKeystore --ks-pass pass:android --out $apk out/aligned.apk
 if ($LASTEXITCODE -ne 0) { throw 'APK signing or verification failed.' }
 & "$bt\apksigner.bat" verify $apk
 if ($LASTEXITCODE -ne 0) { throw 'APK signing or verification failed.' }

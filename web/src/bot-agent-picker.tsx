@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { BotModelOption } from '../../src/shared/collaboration';
 import { t } from './i18n';
 import { ReasoningSlider } from './reasoning-slider';
@@ -24,10 +24,7 @@ export function BotAgentPicker({ routes, current, model, effort, disabled, choos
   const term = query.trim().toLocaleLowerCase();
   const title = selection?.label || model || current?.name || t('选择智能体', 'Choose an agent');
   function close() { setOpen(false); trigger.current?.focus(); }
-  useWorkspacePickerPosition(open, trigger, popup, 416);
-  useLayoutEffect(() => {
-    if (open) search.current?.focus({ preventScroll: true });
-  }, [open]);
+  useWorkspacePickerPosition(open, trigger, popup, 416, search);
   useEffect(() => {
     if (!open) return;
     function outside(event: PointerEvent) {
@@ -53,7 +50,7 @@ export function BotAgentPicker({ routes, current, model, effort, disabled, choos
       }}>
       <span className="bot-agent-dot" aria-hidden="true" /><span title={title}>{title}</span><i aria-hidden="true" />
     </button>
-    {open && <div ref={popup} popover="manual" id={id} className="bot-agent-popup" role="dialog" aria-label={t('选择智能体与模型', 'Choose agent and model')}
+    {open && <div ref={popup} popover="manual" tabIndex={-1} id={id} className="bot-agent-popup" role="dialog" aria-label={t('选择智能体与模型', 'Choose agent and model')}
       onKeyDown={event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
         const target = event.target as HTMLElement;

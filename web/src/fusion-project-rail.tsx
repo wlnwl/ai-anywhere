@@ -41,11 +41,18 @@ type RailProps = {
   children: ReactNode;
 };
 
-const narrow = () => typeof window !== 'undefined' && window.innerWidth <= 760;
+const compactViewport = '(max-width: 760px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px)';
+const narrow = () => typeof window !== 'undefined' && (window.matchMedia?.(compactViewport).matches ?? window.innerWidth <= 760);
 
 export function FusionProjectRail({ project, engineering, changeMode, agents, currentRunId, currentWorktreeId, creatingRun, busy, activeTool,
   openChat, selectRun, createRun, selectWorktree, selectAgent, currentWorkspaceId, selectWorkspace, createWorkspace, createBot, editBot, selectTool, name, children }: RailProps) {
   const [expanded, setExpanded] = useState(() => !narrow());
+  useEffect(() => {
+    const viewport = window.matchMedia?.(compactViewport);
+    const adapt = (event: MediaQueryListEvent) => setExpanded(!event.matches);
+    viewport?.addEventListener('change', adapt);
+    return () => viewport?.removeEventListener('change', adapt);
+  }, []);
   const [width, setWidth] = useState(240);
   const [searchOpen, setSearchOpen] = useState(false);
   useEffect(() => {
@@ -74,8 +81,11 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
   ] as const;
 
   function navigate(action: () => void) {
+    if (narrow() && expanded) {
+      setExpanded(false);
+      toggle.current?.focus({ preventScroll: true });
+    }
     action();
-    if (narrow()) setExpanded(false);
   }
 
   const searchItems: SearchItem[] = searchOpen ? [
@@ -95,7 +105,7 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
         toggle.current?.focus();
       }}>
       <FusionActivityRail active={activeTool} engineering={engineering} onSelect={action => {
-        if (action === 'search') setSearchOpen(true);
+        if (action === 'search') navigate(() => setSearchOpen(true));
         else navigate(action === 'room' ? openChat : () => selectTool(action));
       }} />
       <header>
@@ -115,7 +125,7 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
           onClick={() => navigate(() => selectWorkspace(''))}>{t('返回项目聊天室', 'Back to project chat')}</button>}
         <nav className="fusion-rail-agents" aria-label="Bots">
           <div className="fusion-bots-heading"><h3>Bots</h3>
-            {createBot && <button type="button" className="fusion-bots-create" disabled={busy} onClick={createBot}
+            {createBot && <button type="button" className="fusion-bots-create" disabled={busy} onClick={() => navigate(createBot)}
               title={t('新建 Bot', 'New bot')}><span aria-hidden="true">＋</span> {t('新建 Bot', 'New bot')}</button>}
           </div>
           <ul>{agents.filter(agent => agent.group === 'bot').map(bot => <li key={bot.id} className="fusion-bot-row">
@@ -123,7 +133,7 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
               <span className="fusion-member-avatar" data-online={bot.online} aria-hidden="true">{bot.name.slice(0, 1)}</span><strong>{bot.name}</strong>
             </button>
             {editBot && <button type="button" className="fusion-bot-edit" aria-label={t('编辑 ', 'Edit ') + bot.name}
-              title={t('编辑 Bot', 'Edit bot')} onClick={() => editBot(bot.id)}>···</button>}
+              title={t('编辑 Bot', 'Edit bot')} onClick={() => navigate(() => editBot(bot.id))}>···</button>}
           </li>)}</ul>
           {agentGroups.filter(([group]) => engineering || group === 'assistant').map(([group, label]) => {
             const members = agents.filter(agent => agent.group === group);
@@ -145,7 +155,7 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
         </nav>
         {engineering && createWorkspace && <nav className="fusion-rail-agents fusion-rail-workspaces" aria-label={t('工作区', 'Workspaces')}>
           <div className="fusion-bots-heading"><h3>{t('工作区', 'Workspaces')}</h3>
-            <button className="fusion-bots-create" type="button" disabled={busy} onClick={createWorkspace}>
+            <button className="fusion-bots-create" type="button" disabled={busy} onClick={() => navigate(createWorkspace)}>
               <span aria-hidden="true">＋</span> {t('创建工作区', 'Create workspace')}</button></div>
           <ul>{(project.workspaces ?? []).map(space => <li key={space.id}><button type="button"
             aria-current={currentWorkspaceId === space.id ? 'page' : undefined} title={space.name}
@@ -160,6 +170,8 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
       </div>
       {searchOpen && <WorkspaceSearch items={searchItems} close={() => setSearchOpen(false)} />}
     </aside>
+    {expanded && <button type="button" className="fusion-rail-scrim" aria-label={t('关闭项目导航', 'Close project navigation')}
+      onClick={() => { setExpanded(false); toggle.current?.focus({ preventScroll: true }); }} />}
     {expanded && <PaneDivider railId={railId} width={width} resize={setWidth} />}
     <div className="fusion-project-content">{children}</div>
   </div>;

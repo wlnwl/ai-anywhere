@@ -4,7 +4,8 @@ export function useWorkspacePickerPosition(
   open: boolean,
   trigger: RefObject<HTMLElement | null>,
   popup: RefObject<HTMLElement | null>,
-  preferredWidth: number
+  preferredWidth: number,
+  search: RefObject<HTMLInputElement | null>
 ) {
   useLayoutEffect(() => {
     const anchor = trigger.current;
@@ -32,6 +33,9 @@ export function useWorkspacePickerPosition(
       });
     }
     position();
+    // Keep touch browsing above the keyboard until the user taps Search.
+    const touch = window.matchMedia?.('(pointer: coarse)').matches && !anchor.matches(':focus-visible');
+    (touch ? panel : search.current)?.focus({ preventScroll: true });
     window.addEventListener('resize', position);
     viewport?.addEventListener('resize', position);
     viewport?.addEventListener('scroll', position);
@@ -42,5 +46,5 @@ export function useWorkspacePickerPosition(
       viewport?.removeEventListener('scroll', position);
       document.removeEventListener('scroll', position, true);
     };
-  }, [open, preferredWidth, trigger, popup]);
+  }, [open, preferredWidth, trigger, popup, search]);
 }

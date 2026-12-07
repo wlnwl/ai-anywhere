@@ -156,53 +156,55 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         event.preventDefault();
         if (!removing) void submitChange(false);
       }} onChange={() => { if (unconfirmed) { setUnconfirmed(undefined); setError(''); } }}>
-      {!bot && <button type="button" className="project-bot-open-presets" disabled={busy} onClick={() => setShowPresets(true)}>
-        <span>{t('从 Orca 预设创建', 'Choose an Orca preset')}</span><span aria-hidden="true">›</span>
-      </button>}
-      <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
-        <label className="project-bot-name">{t('Bot 名称（必填）', 'Bot name (required)')}
-          <input autoFocus required name="name" maxLength={64} value={name} aria-describedby={missingName && !removing ? submitHintId : undefined}
-            disabled={busy} placeholder={t('例如：代码评审助手', 'e.g. Code reviewer')} onChange={event => setName(event.target.value)} />
-        </label></div>
-      <textarea name="instructions" rows={4} maxLength={2000} aria-label={t('职责说明（可选）', 'Role instructions (optional)')}
-        value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} placeholder={t('它是谁，负责做什么', 'Who are they and what should they do?')} />
-      <details className="project-bot-templates"><summary>{t('Bot 模板', 'Bot templates')}</summary>
-        <div>
-          {!bot && <><button type="button" disabled={busy} onClick={() => applyTemplate({
-            name: t('代码评审', 'Code reviewer'), instructions: t('检查修改与验收条件，列出可复现的问题、影响和相关文件。', 'Review changes against the acceptance criteria. Report reproducible problems, their impact and files involved.'),
-          })}>{t('套用代码评审', 'Use code reviewer')}</button>
-          <button type="button" disabled={busy} onClick={() => applyTemplate({
-            name: t('回归测试', 'Regression tester'), instructions: t('根据修改点识别回归风险，补充针对性用例并报告实际测试结果。', 'Identify regression risks, add focused coverage, and report the observed test results.'),
-          })}>{t('套用回归测试', 'Use regression tester')}</button>
-          <button type="button" disabled={busy} onClick={() => importFile.current?.click()}>{t('导入模板', 'Import template')}</button>
-          <input hidden ref={importFile} type="file" accept=".json,application/json" onChange={async event => {
-            const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
-            if (!file) return;
-            try {
-              if (file.size > 16384) throw new Error('invalid_bot_template');
-              applyTemplate(readBotTemplate(await file.text()));
-            } catch { setError(t('请选择有效的 AI Anywhere Bot 模板 JSON 文件。', 'Choose a valid AI Anywhere bot template JSON file.')); }
-          }} /></>}
-          <button type="button" disabled={busy || missingName} onClick={exportTemplate}>{t('导出模板', 'Export template')}</button>
+      <div className="project-bot-fields">
+        {!bot && <button type="button" className="project-bot-open-presets" disabled={busy} onClick={() => setShowPresets(true)}>
+          <span>{t('从 Orca 预设创建', 'Choose an Orca preset')}</span><span aria-hidden="true">›</span>
+        </button>}
+        <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
+          <label className="project-bot-name">{t('Bot 名称（必填）', 'Bot name (required)')}
+            <input autoFocus required name="name" maxLength={64} value={name} aria-describedby={missingName && !removing ? submitHintId : undefined}
+              disabled={busy} placeholder={t('例如：代码评审助手', 'e.g. Code reviewer')} onChange={event => setName(event.target.value)} />
+          </label></div>
+        <textarea name="instructions" rows={4} maxLength={2000} aria-label={t('职责说明（可选）', 'Role instructions (optional)')}
+          value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} placeholder={t('它是谁，负责做什么', 'Who are they and what should they do?')} />
+        <details className="project-bot-templates"><summary>{t('Bot 模板', 'Bot templates')}</summary>
+          <div>
+            {!bot && <><button type="button" disabled={busy} onClick={() => applyTemplate({
+              name: t('代码评审', 'Code reviewer'), instructions: t('检查修改与验收条件，列出可复现的问题、影响和相关文件。', 'Review changes against the acceptance criteria. Report reproducible problems, their impact and files involved.'),
+            })}>{t('套用代码评审', 'Use code reviewer')}</button>
+            <button type="button" disabled={busy} onClick={() => applyTemplate({
+              name: t('回归测试', 'Regression tester'), instructions: t('根据修改点识别回归风险，补充针对性用例并报告实际测试结果。', 'Identify regression risks, add focused coverage, and report the observed test results.'),
+            })}>{t('套用回归测试', 'Use regression tester')}</button>
+            <button type="button" disabled={busy} onClick={() => importFile.current?.click()}>{t('导入模板', 'Import template')}</button>
+            <input hidden ref={importFile} type="file" accept=".json,application/json" onChange={async event => {
+              const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+              if (!file) return;
+              try {
+                if (file.size > 16384) throw new Error('invalid_bot_template');
+                applyTemplate(readBotTemplate(await file.text()));
+              } catch { setError(t('请选择有效的 AI Anywhere Bot 模板 JSON 文件。', 'Choose a valid AI Anywhere bot template JSON file.')); }
+            }} /></>}
+            <button type="button" disabled={busy || missingName} onClick={exportTemplate}>{t('导出模板', 'Export template')}</button>
+          </div>
+        </details>
+        {templateNeedsHost && <div className="project-bot-template-host"><span>{t('请选择模板在本项目运行的节点。', 'Choose a runtime in this project.')}</span>
+          {current && <button type="button" onClick={() => setTemplateNeedsHost(false)}>{t('使用 ', 'Use ') + current.name}</button>}</div>}
+        <div className="project-bot-selectors">
+          <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy || !!bot}
+              onChange={hostId => { const route = hosts.find(item => item.id === hostId)?.routeIds[0]; if (route) switchRoute(route); }}
+              onAdd={!bot ? () => connectSource('server') : undefined} onManage={!bot ? () => connectSource('manage') : undefined} />
+          <BotAgentPicker current={current} routes={hostRoutes} model={model} effort={effort} disabled={busy}
+            setEffort={next => { setEffort(next); setUnconfirmed(undefined); setError(''); }} refresh={refresh}
+            choose={(nextRoute, nextModel) => {
+              pendingTemplate.current = undefined;
+              setRoute(nextRoute); setModel(nextModel);
+              if (nextRoute !== routeId || !models.find(item => item.id === nextModel)?.efforts.includes(effort)) setEffort('');
+              setUnconfirmed(undefined); setError('');
+            }} />
         </div>
-      </details>
-      {templateNeedsHost && <div className="project-bot-template-host"><span>{t('请选择模板在本项目运行的节点。', 'Choose a runtime in this project.')}</span>
-        {current && <button type="button" onClick={() => setTemplateNeedsHost(false)}>{t('使用 ', 'Use ') + current.name}</button>}</div>}
-      <div className="project-bot-selectors">
-        <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy || !!bot}
-            onChange={hostId => { const route = hosts.find(item => item.id === hostId)?.routeIds[0]; if (route) switchRoute(route); }}
-            onAdd={!bot ? () => connectSource('server') : undefined} onManage={!bot ? () => connectSource('manage') : undefined} />
-        <BotAgentPicker current={current} routes={hostRoutes} model={model} effort={effort} disabled={busy}
-          setEffort={next => { setEffort(next); setUnconfirmed(undefined); setError(''); }} refresh={refresh}
-          choose={(nextRoute, nextModel) => {
-            pendingTemplate.current = undefined;
-            setRoute(nextRoute); setModel(nextModel);
-            if (nextRoute !== routeId || !models.find(item => item.id === nextModel)?.efforts.includes(effort)) setEffort('');
-            setUnconfirmed(undefined); setError('');
-          }} />
+        {invalidSelection && <p className="collab-help" role="status">{t('节点的模型目录已更新，请重新选择模型或推理强度。', 'The runtime’s catalog changed. Choose an available model or reasoning effort.')}</p>}
+        {error && <p className="collab-error" role="alert">{error}</p>}
       </div>
-      {invalidSelection && <p className="collab-help" role="status">{t('节点的模型目录已更新，请重新选择模型或推理强度。', 'The runtime’s catalog changed. Choose an available model or reasoning effort.')}</p>}
-      {error && <p className="collab-error" role="alert">{error}</p>}
       {removing ? <div className="project-bot-actions"><span>{t('移除这个 Bot？', 'Remove this bot?')}</span>
         <button type="button" disabled={busy} onClick={() => setRemoving(false)}>{t('取消', 'Cancel')}</button>
         <button type="button" disabled={busy} onClick={() => void submitChange(true)}>{t('确认移除', 'Confirm removal')}</button></div>

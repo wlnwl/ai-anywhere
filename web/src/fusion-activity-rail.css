@@ -1,5 +1,5 @@
 .fusion-activity { display: none; }
-@media (min-width: 761px) {
+@media (min-width: 761px) and (not ((pointer: coarse) and (max-height: 500px) and (max-width: 1024px))) {
   .workspace-page .fusion-project-rail { display: grid; grid-template: auto minmax(0, 1fr) / 38px minmax(0, 1fr); }
   .workspace-page .fusion-project-rail > header { grid-column: 2; grid-row: 1; }
   .workspace-page .fusion-rail-scroll { grid-column: 2; grid-row: 2; }
@@ -31,7 +31,7 @@
   color: var(--appearance-text); background: var(--appearance-control);
 }
 .fusion-activity button span { display: none; }
-@media (min-width: 761px) {
+@media (min-width: 761px) and (not ((pointer: coarse) and (max-height: 500px) and (max-width: 1024px))) {
   .workspace-page .fusion-project-grid[data-expanded='false'] .workspace-mode { display: none; }
   .workspace-page .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-project-rail {
     display: flex; flex-direction: column;
@@ -45,18 +45,26 @@
   }
   .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-activity button .activity-label { display: inline; }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
   .workspace-page .fusion-project-rail {
-    display: flex; flex-direction: row; align-items: center; border-bottom: 1px solid var(--workspace-border);
+    --mobile-actions-width: 220px;
+    display: flex; flex-flow: row wrap; align-items: center; border-bottom: 1px solid var(--workspace-border);
   }
-  .workspace-page .fusion-project-rail > header { order: -1; border: 0; padding-inline: 3px; gap: 2px; }
-  .workspace-page .fusion-project-rail .workspace-mode button { padding-inline: 6px; }
-  .workspace-page .fusion-activity { display: flex; flex: 1; justify-content: flex-end; overflow-x: auto; }
-  .workspace-page .fusion-activity button { flex: none; min-width: 30px; min-height: 34px; display: grid; place-items: center; }
-  .fusion-project-grid[data-engineering='false'] .fusion-activity button svg { display: none; }
-  .fusion-project-grid[data-engineering='false'] .fusion-activity button .activity-compact-label { display: inline; }
-  .workspace-page .fusion-project-grid[data-engineering='false'] .fusion-activity button { padding-inline: 5px; }
-  .workspace-page .fusion-project-grid[data-engineering='false'] .fusion-activity { justify-content: safe flex-end; }
+  .workspace-page .fusion-project-grid[data-engineering='true'] .fusion-project-rail { --mobile-actions-width: 264px; }
+  .workspace-page .fusion-project-rail > header { order: -1; border: 0; padding: 0; gap: 0; }
+  .workspace-page .fusion-project-rail > header > button,
+  .workspace-page .fusion-project-rail .workspace-mode button { min-width: 44px; min-height: 44px; padding-inline: 4px; }
+  .workspace-page .fusion-project-rail .workspace-mode { padding: 0; }
+  .workspace-page .fusion-activity {
+    display: flex; flex: 1 0 min(100%, var(--mobile-actions-width)); min-width: 0;
+    justify-content: safe flex-end; overflow-x: auto;
+  }
+  .workspace-page .fusion-activity button {
+    flex: 1 0 44px; min-height: 44px; display: grid; place-items: center; padding-inline: 3px;
+  }
+  .workspace-page .fusion-activity button svg { display: none; }
+  .workspace-page .fusion-activity button .activity-compact-label { display: inline; }
+  .workspace-page .fusion-rail-scroll button, .workspace-page .fusion-rail-scroll summary { min-height: 40px; }
 }
 .workspace-page .fusion-search-dialog {
   position: fixed; inset: max(12vh, 24px) auto auto 50%; transform: translateX(-50%); margin: 0;

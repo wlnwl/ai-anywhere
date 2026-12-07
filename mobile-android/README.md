@@ -1,13 +1,13 @@
-# AI Anywhere Android 0.8.4
+# AI Anywhere Android 0.8.5
 
 ## 安装与团队登录
 
-1. 在 Android 8.0 或更新系统上[下载并安装 AI Anywhere](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk)。已安装同一签名的旧版本时，可覆盖升级并保留设备身份。
+1. 在 Android 8.0 或更新系统上[下载并安装最新公开版 AI Anywhere](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk)。已安装同一签名的旧版本时，可覆盖升级并保留设备身份。
 2. 首次打开 App 时填写部署者提供的 HTTPS 中继地址，再登录团队账号。已有安装继续使用本机保存的地址。登录成功后，下次连接使用本机设备密钥。
 3. 在第二台手机安装 App 并登录同一团队账号。每台手机独立登记，管理员可在网页团队设置中查看和撤销设备。
 4. 新中继需先由服务器管理员初始化团队。已直接配对的控制端也可设置首个管理员。仅支持配对的旧中继可通过「更多操作 → 连接 → 使用配对链接」扫码或粘贴单次链接。
 
-登录后从「更多操作」打开「团队工作台」或退出当前团队账号。工作台在系统浏览器中打开，浏览器与 App 分别登录并保存各自的设备身份。原生 App 可继续在多台已批准的 Codex 和 Antigravity 执行设备之间切换。
+点击首页顶部「工作台」可在系统浏览器打开当前中继的协作工作台，进入聊天室、新建 Bot 或切换工程模式。浏览器与 App 分别登录并保存各自的设备身份。在浏览器按返回可回到原生直聊及其草稿。退出当前团队账号的入口在「更多操作」中。原生 App 可继续在多台已批准的 Codex 和 Antigravity 执行设备之间切换。
 
 面向自托管 AI Anywhere 中继的原生 Android 客户端（独立包名 `local.ai.anywhere`，应用名称 **AI Anywhere**，可与旧版 `Codex Anywhere` 并存安装），同步支持 **Codex** 与 **Antigravity (`agy acp`)** 连接器节点。原生 Java 界面负责设备选择、会话列表与新建会话、文字记录、交互式权限审批、草稿、请求状态和权限选择；本地打包的 JavaScript 模块负责设备认证、WebSocket 和端到端加密。不可见的 WebView 仅加载固定的本地协议资源，不加载远程聊天页面。
 
@@ -17,7 +17,7 @@
 - 手机发送后先显示消息和当前发送状态；确认写入会话记录后合并为一条。未确认的消息不自动重发。
 - 输入区右下角的发送按钮优先使用桌面原生输入。连接器确认原生通道不存在时，自动通过桌面的兼容通道投递同一条文字。投递结果待确认时请先同步记录。
 - 输入框上方显示当前会话的模型与思考强度。点击可选择模型及其支持的强度。使用桌面兼容通道时，设置在后续兼容发送时生效。
-- 顶部单独显示会话标题，下方一排按钮用于打开会话列表、切换电脑和查看更多操作。会话列表支持按标题、工作区或会话 ID 搜索，刷新时保留筛选。消息中的 HTTP 和 HTTPS 链接可点开。
+- 顶栏从左到右提供会话列表、当前会话与电脑、工作台和更多操作。点击标题或电脑名称可切换设备。会话列表支持按标题、工作区或会话 ID 搜索，刷新时保留筛选。消息中的 HTTP 和 HTTPS 链接可点开。
 - 已选电脑重新上线时重建连接并恢复会话读取；读取失败时保留当前消息。
 - App 在前台时会尝试恢复因临时断网或认证到期而断开的中继连接。中继断开期间清除旧设备状态，区分手机未连中继与电脑离线。
 
@@ -82,7 +82,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 Windows 上运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后须先通过 esbuild 打包 engine/protocol.ts 至 assets/protocol.js。
 
-产物为 `out/AIAnywhere-0.8.4.apk`。本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.5.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

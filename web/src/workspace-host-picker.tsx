@@ -83,7 +83,7 @@ export function WorkspaceHostPicker({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  useWorkspacePickerPosition(open, trigger, popup, 290);
+  useWorkspacePickerPosition(open, trigger, popup, 290, search);
   const list = useId();
   const selected = hosts.find((h) => h.id === value);
   const matching = hosts.filter((host) => host.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -92,7 +92,6 @@ export function WorkspaceHostPicker({
       setQuery('');
       return;
     }
-    search.current?.focus();
     const outside = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -137,6 +136,7 @@ export function WorkspaceHostPicker({
         <div
           ref={popup}
           popover="manual"
+          tabIndex={-1}
           id={list}
           className="workspace-host-menu"
           role="menu"

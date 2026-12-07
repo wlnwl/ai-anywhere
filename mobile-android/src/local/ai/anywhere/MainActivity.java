@@ -28,17 +28,18 @@ public class MainActivity extends Activity {
  private static final String DESKTOP_INPUT_PIPE_MISSING="desktop_input_pipe_missing";
  long historyReadStartedAt=0,historyPollAt=0;
  final Runnable historyPoll=()->{historyPollAt=0;readHistory(false);};
- JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();JSONArray sessionCatalog=new JSONArray();Dialog sessionDrawer;LinearLayout sessionRows;Button deviceButton;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=false;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
+ JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();JSONArray sessionCatalog=new JSONArray();Dialog sessionDrawer;LinearLayout sessionRows;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=false;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
  private AppPalette palette;
  private EditText sessionSearch;
  private ScrollView sessionList;
  private Button sessionRefresh;
- private TextView appTitle;
+ private TextView appTitle, deviceLabel;
+ private LinearLayout deviceControl;
  private Button sessionsButton, moreButton;
  private LinearLayout composer;
  private FrameLayout canvas;
  private Button welcomeAction;
- private Button suiteButton, promptsButton;
+ private Button workspaceButton, promptsButton;
  private long contextTokens = -1, contextWindow = 0;
  private DialogUi.Sheet actionsSheet;
  private String displayedDeviceState = "";
@@ -68,6 +69,7 @@ public class MainActivity extends Activity {
    conversationTitle = prefs.getString("title:" + selectedDeviceId, "");
    server=prefs.getString("server","");
 
+   if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
    canvas = new FrameLayout(this);
    root = new LinearLayout(this) {
      @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -90,56 +92,56 @@ public class MainActivity extends Activity {
    }
    setContentView(canvas);
 
-   appTitle = text("", 19);
-   appTitle.setTextIsSelectable(false);
-   appTitle.setLetterSpacing(-.015f);
-   appTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-   appTitle.setPadding(dp(4), dp(4), dp(4), 0);
-   appTitle.setSingleLine();
-   appTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-   if (Build.VERSION.SDK_INT >= 28) appTitle.setAccessibilityHeading(true);
-   root.addView(appTitle, new LinearLayout.LayoutParams(-1, -2));
-   updateConversationHeader();
-
    LinearLayout bar = new LinearLayout(this);
    bar.setGravity(Gravity.CENTER_VERTICAL);
    sessionsButton = iconButton("会话", this::openSessions);
-   bar.addView(sessionsButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
+   bar.addView(sessionsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-   deviceButton = button(selectedDeviceId.isEmpty() ? "选择电脑"
-       : prefs.getString("deviceName:" + selectedDeviceId, "选择电脑"), this::devices);
-   deviceButton.setTextSize(14);
-   deviceButton.setMinHeight(dp(44));
-   deviceButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-   deviceButton.setCompoundDrawablePadding(dp(8));
-   deviceButton.setSingleLine();
-   deviceButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
-   deviceButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-   LinearLayout.LayoutParams deviceLayout = new LinearLayout.LayoutParams(0, -2, 1f);
-   deviceLayout.setMarginStart(dp(8));
-   deviceLayout.setMarginEnd(dp(6));
-   bar.addView(deviceButton, deviceLayout);
+   deviceControl = new LinearLayout(this);
+   deviceControl.setOrientation(LinearLayout.VERTICAL);
+   deviceControl.setGravity(Gravity.CENTER_VERTICAL);
+   deviceControl.setPaddingRelative(dp(8), dp(2), dp(8), dp(2));
+   deviceControl.setMinimumHeight(dp(48));
+   deviceControl.setFocusable(true);
+   deviceControl.setOnClickListener(ignored -> devices());
+   appTitle = text("", 16);
+   appTitle.setTextIsSelectable(false);
+   appTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+   appTitle.setSingleLine();
+   appTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   appTitle.setPadding(0, 0, 0, 0);
+   appTitle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+   deviceControl.addView(appTitle, new LinearLayout.LayoutParams(-1, -2));
 
-   suiteButton = button("遥测", this::openWorkbenchSuite);
-   suiteButton.setSingleLine();
-   suiteButton.setMinHeight(dp(40));
-   suiteButton.setPadding(dp(11), dp(4), dp(11), dp(4));
-   LinearLayout.LayoutParams suiteLayout = new LinearLayout.LayoutParams(-2, -2);
-   suiteLayout.setMarginEnd(dp(6));
-   bar.addView(suiteButton, suiteLayout);
+   deviceLabel = new TextView(this);
+   deviceLabel.setText(selectedDeviceId.isEmpty() ? "选择电脑"
+       : prefs.getString("deviceName:" + selectedDeviceId, "选择电脑"));
+   deviceLabel.setTextSize(12);
+   deviceLabel.setCompoundDrawablePadding(dp(4));
+   deviceLabel.setSingleLine();
+   deviceLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   deviceLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+   deviceControl.addView(deviceLabel, new LinearLayout.LayoutParams(-1, -2));
+   bar.addView(deviceControl, new LinearLayout.LayoutParams(0, -2, 1f));
+   updateConversationHeader();
 
+   workspaceButton = button("工作台", this::openWorkspace);
+   workspaceButton.setSingleLine();
+   workspaceButton.setMinimumHeight(dp(48));
+   workspaceButton.setPaddingRelative(dp(10), 0, dp(10), 0);
+   workspaceButton.setContentDescription("协作工作台");
+   workspaceButton.setTooltipText("协作工作台");
+   bar.addView(workspaceButton, new LinearLayout.LayoutParams(-2, -2));
    moreButton = iconButton("更多操作", this::openActions);
-   bar.addView(moreButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
-   LinearLayout.LayoutParams barLayout = new LinearLayout.LayoutParams(-1, -2);
-   barLayout.topMargin = dp(8);
-   root.addView(bar, barLayout);
+   bar.addView(moreButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+   root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
    status = text("请连接服务器并选择电脑", 13);
    status.setTextIsSelectable(false);
    status.setPadding(dp(10), dp(7), dp(10), dp(7));
    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
    LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
-   statusLayout.topMargin = dp(8);
+   statusLayout.topMargin = dp(4);
    statusLayout.bottomMargin = dp(4);
    root.addView(status, statusLayout);
 
@@ -174,15 +176,13 @@ public class MainActivity extends Activity {
    modelButton = button("模型与思考强度 ▾", () -> models.open());
    modelButton.setSingleLine();
    modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
-   modelButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+   modelButton.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
    modelButton.setMinHeight(dp(38));
    modelButton.setPadding(dp(12), dp(4), dp(12), dp(4));
-   composerTools.addView(modelButton, new LinearLayout.LayoutParams(0, -2, 1f));
    models = new ModelUi(popupUi, this::call, modelButton);
    phoneShell = new LocalShellUi(this, popupUi, (action, payload) -> ready ? call(action, payload) : null);
    shellButton = iconButton("手机 Shell", phoneShell::open);
    LinearLayout.LayoutParams shellLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
-   shellLayout.setMarginStart(dp(6));
    composerTools.addView(shellButton, shellLayout);
 
    promptsButton = button("✦", this::openQuickPrompts);
@@ -194,6 +194,10 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams promptLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
    promptLayout.setMarginStart(dp(6));
    composerTools.addView(promptsButton, promptLayout);
+   FrameLayout modelSlot = new FrameLayout(this);
+   modelSlot.addView(modelButton, new FrameLayout.LayoutParams(-1, -2));
+   composerTools.addView(modelSlot, new LinearLayout.LayoutParams(0, -2, 1f));
+
 
    draft = new EditText(this);
    draft.setHint("输入消息…");
@@ -210,6 +214,10 @@ public class MainActivity extends Activity {
    draft.setBackground(null);
    draft.setText(prefs.getString(draftKey(), ""));
    composer.addView(draft, new LinearLayout.LayoutParams(-1, -2));
+   root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+     int lines = bottom - top < dp(400) ? 2 : 5;
+     if (draft.getMaxLines() != lines) draft.setMaxLines(lines);
+   });
    sendButton = iconButton("发送消息", this::submit);
    sendButton.setEnabled(android.text.TextUtils.getTrimmedLength(draft.getText()) != 0);
    setSendPressFeedback();
@@ -395,15 +403,15 @@ public class MainActivity extends Activity {
  private void updateDeviceIndicator() {
    String state = ready ? "电脑已连接" : selectingDevice || connectionBusy ? "正在连接"
        : relayAuthenticated ? "中继已连接" : "未连接";
-   String label = deviceButton.getText().toString();
-   String description = label + "，" + state;
+   String label = deviceLabel.getText().toString();
+   String description = appTitle.getText() + "，" + label + "，" + state + "。切换电脑";
    if (description.equals(displayedDeviceState)) return;
    displayedDeviceState = description;
    int dotColor = ready ? palette.online
        : selectingDevice || connectionBusy || relayAuthenticated ? palette.connecting : palette.hint;
-   deviceButton.setCompoundDrawablesRelative(icon(UiIcon.Shape.DOT, dotColor, 9), null,
-       icon(UiIcon.Shape.CHEVRON_DOWN, palette.muted, 18), null);
-   deviceButton.setContentDescription(description);
+   deviceLabel.setCompoundDrawablesRelative(icon(UiIcon.Shape.DOT, dotColor, 7), null,
+       icon(UiIcon.Shape.CHEVRON_DOWN, palette.muted, 13), null);
+   deviceControl.setContentDescription(description);
  }
 
  private android.graphics.drawable.RippleDrawable buttonSurface(int color, int radius) {
@@ -440,8 +448,10 @@ public class MainActivity extends Activity {
    approvalStatus.setTextColor(choice.accent);
    styleHeaderButton(sessionsButton, false);
    setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
-   styleHeaderButton(deviceButton, false);
-   deviceButton.setTextColor(choice.text);
+   deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
+   deviceLabel.setTextColor(choice.muted);
+   workspaceButton.setBackground(buttonSurface(choice.selectedSurface, 12));
+   workspaceButton.setTextColor(choice.selectedMuted);
    displayedDeviceState = "";
    updateDeviceIndicator();
    styleHeaderButton(moreButton, false);
@@ -465,7 +475,6 @@ public class MainActivity extends Activity {
      promptsButton.setTextColor(choice.accent);
      promptsButton.setBackground(buttonSurface(choice.buttonSurface, 22));
    }
-   updateSuiteButton();
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
  }
@@ -481,10 +490,12 @@ public class MainActivity extends Activity {
      else openAgentInfo();
    });
    addActionRow(sheet, "通知", this::notificationSettings, "停止任务", this::stopTurn);
-   addActionRow(sheet, "主题与遥测", this::openWorkbenchSuite, "快捷指令", this::openQuickPrompts);
-   if(!teamUsername.isEmpty()) addActionRow(sheet, "团队工作台",
-       () -> startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(workspaceUrl()))),
-       "退出团队账号", this::confirmTeamLogout);
+   int usage = contextUsagePercent();
+   addActionRow(sheet, usage < 0 ? "主题与遥测" : "主题与遥测 · " + usage + "%", this::openWorkbenchSuite, "快捷指令", this::openQuickPrompts);
+   if (!teamUsername.isEmpty()) sheet.content.addView(popupUi.actionLink("退出团队账号", null, () -> {
+     sheet.dismiss();
+     confirmTeamLogout();
+   }));
 
    LinearLayout appearance = new LinearLayout(this);
    appearance.setGravity(Gravity.CENTER_VERTICAL);
@@ -501,10 +512,17 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
- private String workspaceUrl() {
-   if (server == null) return "";
-   String base = server.replaceAll("/+$", "");
-   return base.isEmpty() ? "" : base + "/workspace";
+ private void openWorkspace() {
+   if (server.isEmpty()) {
+     connection();
+     return;
+   }
+   android.net.Uri workspace = android.net.Uri.parse(server).buildUpon().path("/workspace").build();
+   try {
+     startActivity(new Intent(Intent.ACTION_VIEW, workspace));
+   } catch (ActivityNotFoundException missingBrowser) {
+     notice("请先安装可打开协作工作台的浏览器");
+   }
  }
 
  private String formatCompactTokens(long tokens) {
@@ -518,18 +536,6 @@ public class MainActivity extends Activity {
    return (int) Math.min(100L, Math.max(0L, Math.round(contextTokens * 100.0 / contextWindow)));
  }
 
- private void updateSuiteButton() {
-   if (suiteButton == null || palette == null) return;
-   int percent = contextUsagePercent();
-   suiteButton.setText(percent >= 0 ? percent + "%" : "遥测");
-   int toneColor = percent >= 85 ? palette.error : percent >= 65 ? palette.connecting : palette.accent;
-   suiteButton.setTextColor(percent >= 0 ? toneColor : palette.text);
-   android.graphics.drawable.GradientDrawable fill = surface(palette.headerButtonSurface, 20);
-   fill.setStroke(dp(1), percent >= 65 ? toneColor : palette.headerButtonBorder);
-   suiteButton.setBackground(new android.graphics.drawable.RippleDrawable(
-       android.content.res.ColorStateList.valueOf(palette.ripple), fill, null));
- }
-
  private void applyPaletteChoice(AppPalette choice) {
    choice.save(this);
    applyPalette(choice);
@@ -540,7 +546,7 @@ public class MainActivity extends Activity {
        contextTokens >= 0
            ? "当前上下文：" + formatCompactTokens(contextTokens)
                + (contextWindow > 0 ? " / " + formatCompactTokens(contextWindow) + " (" + contextUsagePercent() + "%)" : " Token")
-           : "光学主题、紧凑排版、上下文遥测与协作工作台入口。");
+           : null);
    int percent = contextUsagePercent();
    if (percent >= 0) {
      String summary = "上下文占用 " + percent + "% · " + contextTokens + (contextWindow > 0 ? " / " + contextWindow : "") + " Token";
@@ -556,14 +562,6 @@ public class MainActivity extends Activity {
            sheet.dismiss();
            if (accountControlAvailable) accounts.open();
            else openAgentInfo();
-         }));
-   }
-   String ws = workspaceUrl();
-   if (!ws.isEmpty()) {
-     sheet.content.addView(popupUi.actionCard("打开协作工作台 (/workspace)",
-         "在浏览器中查看团队成员、共享文档与直接协同任务", false, () -> {
-           sheet.dismiss();
-           startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(ws)));
          }));
    }
    sheet.content.addView(popupUi.label("光学主题（4 套预设）"));
@@ -689,7 +687,7 @@ public class MainActivity extends Activity {
        notifications.clear();notificationTarget=null;
        historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;
        sessionCatalog=new JSONArray();thread="";conversationTitle="";streamText="";streamTurnId="";
-       contextTokens=-1;contextWindow=0;updateSuiteButton();
+       contextTokens=-1;contextWindow=0;
        draft.setText("");showNoConversation();
        showTeamLogin(e.optBoolean("setup"),e.optBoolean("setupPending"),e.getInt("connection"));return;
      }
@@ -898,7 +896,6 @@ public class MainActivity extends Activity {
        JSONObject usage=document.optJSONObject("contextUsage");
        contextTokens=usage!=null?usage.optLong("tokens",-1L):-1L;
        contextWindow=usage!=null?usage.optLong("contextWindow",0L):0L;
-       updateSuiteButton();
        updateConversationHeader();
        reconcileOutgoing();
        if(!streamText.isEmpty())for(ConversationHistory.Message row:rows)
@@ -1077,11 +1074,11 @@ public class MainActivity extends Activity {
      phoneShell.disconnect(ready);
      prefs.edit().putString(draftKey(),draft.getText().toString()).apply();
      accounts.close();models.select("",false);sends.disconnect(selectedDeviceId);generation++;cancelHistoryPoll();historyRequestId="";historyDirty=false;
-     selectedDeviceId=id;selectingDevice=true;deviceButton.setText(label);
+     selectedDeviceId=id;selectingDevice=true;deviceLabel.setText(label);
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
      sessionCatalog=new JSONArray();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
-     contextTokens=-1;contextWindow=0;updateSuiteButton();
+     contextTokens=-1;contextWindow=0;
      draft.setText(prefs.getString(draftKey(),""));pending.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
@@ -1492,7 +1489,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    prefs.edit().putString(draftKey(),draft.getText().toString()).apply();
    generation++;thread=item.optString("id");conversationTitle=item.optString("title",item.optString("name","会话"));
-   contextTokens=-1;contextWindow=0;updateSuiteButton();
+   contextTokens=-1;contextWindow=0;
    models.select(thread,ready);
    prefs.edit().putString("thread:"+selectedDeviceId,thread).putString("title:"+selectedDeviceId,conversationTitle).apply();
    historyRequestId="";historyDirty=false;historyLoaded=false;historySignature="";
@@ -1609,6 +1606,7 @@ public class MainActivity extends Activity {
    String fallback = "antigravity".equals(agentId) ? "Antigravity · AI Anywhere" : "AI Anywhere";
    appTitle.setText(thread.isEmpty() || conversationTitle.trim().isEmpty()
        ? fallback : conversationTitle);
+   updateDeviceIndicator();
  }
 
  private void showNoConversation() {
@@ -2000,7 +1998,6 @@ protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)mo
    newSessionPendingCwd = "";
    contextTokens = -1;
    contextWindow = 0;
-   updateSuiteButton();
    updateConversationHeader();
  }
 

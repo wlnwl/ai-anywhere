@@ -1,10 +1,22 @@
 package local.ai.anywhere;
 
+import android.content.Context;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.view.Gravity;
 import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
 import android.widget.Button;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.util.ArrayList;
 import java.util.Locale;
 
 /** The model editor and summary follow the currently selected computer and thread. */
@@ -178,36 +190,89 @@ final class ModelUi {
             sheet.setPrimaryEnabled(true);
             return;
         }
-        if (isDesktopTool()) sheet.content.addView(ui.label("模型和思考强度会在下一次兼容发送时应用。"));
-        sheet.content.addView(ui.actionLink("模型 · " + modelName(option, model), null, () -> {
-            if (requestId != null) return;
-            choosingModel = true;
-            render();
-        }));
+        Context context = summary.getContext();
+        AppPalette palette = AppPalette.read(context);
         JSONArray options = option.optJSONArray("supportedReasoningEfforts");
-        if (options != null && options.length() > 0) {
-            sheet.content.addView(ui.label("思考强度"));
-            for (int i = 0; i < options.length(); i++) {
-                JSONObject candidate = options.optJSONObject(i);
-                String id = value(candidate, "reasoningEffort");
-                if (id.isEmpty()) continue;
-                sheet.content.addView(ui.actionCard(effortName(id), value(candidate, "description"), id.equals(effort), () -> {
-                    if (requestId != null) return;
-                    effort = id;
-                    render();
-                }));
+        ArrayList<String> levels = new ArrayList<>();
+        for (int i = 0; options != null && i < options.length(); i++) {
+            String id = value(options.optJSONObject(i), "reasoningEffort");
+            if (!id.isEmpty()) levels.add(id);
+        }
+        LinearLayout toolbar = new LinearLayout(context);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        sheet.content.addView(toolbar);
+
+        Button speed = toolbarButton("ϟ", "快速模式", () -> { fast = !fast; render(); });
+        speed.setVisibility(fastAvailable(option) ? View.VISIBLE : View.INVISIBLE);
+        speed.setEnabled(requestId == null);
+        speed.setSelected(fast);
+        speed.setTextColor(fast ? palette.accent : palette.muted);
+        speed.setContentDescription(fast ? "关闭快速模式" : "开启快速模式");
+        toolbar.addView(speed, ui.dp(48), ui.dp(48));
+
+        String title = modelName(option, model);
+        Button picker = toolbarButton("", "选择模型", () -> { choosingModel = true; render(); });
+        picker.setEnabled(requestId == null);
+        picker.setTextSize(13);
+        picker.setTextColor(palette.text);
+        toolbar.addView(picker, new LinearLayout.LayoutParams(0, -2, 1));
+        String standard = chooseEffort(option, value(option, "defaultReasoningEffort"));
+        int initial = Math.max(0, levels.indexOf(effort));
+        ReasoningSeekBar slider = new ReasoningSeekBar(context, palette, Math.max(0, levels.size() - 1), initial, effort);
+        Button reset = toolbarButton("↻", "恢复模型默认推理强度", () -> slider.setProgress(levels.indexOf(standard)));
+        reset.setTextColor(palette.muted);
+        toolbar.addView(reset, ui.dp(48), ui.dp(48));
+
+        TextView detail = ui.label("");
+        Runnable showSelection = () -> {
+            String label = effort.isEmpty() ? "默认" : effortName(effort);
+            SpannableString heading = new SpannableString(label + "\n" + title + " ›");
+            int accent = ReasoningSeekBar.isPeak(effort) ? (palette.day ? 0xff753caa : 0xffc792ea)
+                    : (palette.day ? 0xff2458a5 : 0xff82aaff);
+            heading.setSpan(new ForegroundColorSpan(accent), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            heading.setSpan(new StyleSpan(Typeface.BOLD), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            picker.setText(heading);
+            picker.setContentDescription("选择模型，" + title + "，" + label);
+            reset.setEnabled(requestId == null && !standard.isEmpty() && !standard.equals(effort));
+            if (Build.VERSION.SDK_INT >= 30) slider.setStateDescription(label);
+            else slider.setContentDescription("推理强度 · " + label);
+            String description = "";
+            for (int i = 0; options != null && i < options.length(); i++) {
+                JSONObject item = options.optJSONObject(i);
+                if (effort.equals(value(item, "reasoningEffort"))) { description = value(item, "description"); break; }
             }
-        }
-        if (fastAvailable(option)) {
-            sheet.content.addView(ui.actionLink("快速模式 · " + (fast ? "开启" : "关闭"), null, () -> {
-                if (requestId != null) return;
-                fast = !fast;
-                render();
-            }));
-        }
+            detail.setText(description);
+            detail.setVisibility(description.isEmpty() ? View.GONE : View.VISIBLE);
+        };
+        slider.setEnabled(requestId == null && levels.size() > 1);
+        if (!levels.isEmpty()) sheet.content.addView(slider, -1, ui.dp(48));
+        sheet.content.addView(detail);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar bar) { slider.trackTouch(true); }
+            public void onStopTrackingTouch(SeekBar bar) { slider.trackTouch(false); }
+            public void onProgressChanged(SeekBar bar, int index, boolean fromUser) {
+                effort = levels.get(index);
+                slider.showLevel(effort);
+                showSelection.run();
+            }
+        });
+        showSelection.run();
+        if (isDesktopTool()) sheet.content.addView(ui.label("模型和思考强度会在下一次兼容发送时应用。"));
         sheet.content.addView(ui.actionLink("重新读取设置", null, this::read));
         sheet.setPrimary("保存", this::save);
         sheet.setPrimaryEnabled(requestId == null && supportsEffort(option, effort));
+    }
+
+    private Button toolbarButton(String text, String description, Runnable click) {
+        Button button = new Button(summary.getContext(), null, android.R.attr.borderlessButtonStyle);
+        button.setText(text);
+        button.setTextSize(21);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setContentDescription(description);
+        button.setOnClickListener(view -> click.run());
+        return button;
     }
 
     private JSONObject findModel(String id) {
