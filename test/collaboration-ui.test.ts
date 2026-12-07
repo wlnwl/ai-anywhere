@@ -28,7 +28,7 @@ test('project review selector targets enabled native AGY members and persists th
     members: agents.map(a => ({ deviceId: a.id, workspace: '/work', enabled: a.id !== 'paused' })) };
   const writes: unknown[] = [];
   const request = async <T,>(action: string, payload: Record<string, unknown>) => {
-    if (action === 'collab.list') return { projects: [project], agentCatalog: agents, botArkMode: 'cloud', botArkNodes: { windows: 'DESKTOP-17', cloud: 'transit-host' },
+    if (action === 'collab.list') return { projects: [project], agentCatalog: agents, botArkMode: 'cloud', botArkNodes: { windows: 'DESKTOP-17', cloud: 'test-transit' },
       channels: [
         { id: 'api:old-dot', name: 'Former Dot', provider: 'botark-dot', model: 'old', enabled: false, baseUrl: '' },
         { id: 'api:pc', name: 'Muse', provider: 'botark-muse', model: 'm', enabled: true, baseUrl: '', botArkMode: 'cloud', botArkNode: 'windows' },
@@ -54,7 +54,7 @@ test('project review selector targets enabled native AGY members and persists th
     assert.match(document.querySelector('[role=log]')!.textContent!, /Mika.*Please verify src.chat.ts/);
     assert.doesNotMatch(document.querySelector('.room-roster')!.textContent!, /Former Dot/);
     assert.match(document.querySelector('.room-roster')!.textContent!, /Muse · DESKTOP-17/);
-    assert.match(document.querySelector('.room-roster')!.textContent!, /Muse · transit-host/);
+    assert.match(document.querySelector('.room-roster')!.textContent!, /Muse · test-transit/);
     await press('分配为任务');
     assert.equal(document.querySelector<HTMLTextAreaElement>('textarea[name=instructions]')?.defaultValue, 'Please verify src/chat.ts');
     assert.equal(document.querySelector('select[name=target] option[value="api:old-dot"]'), null);

@@ -1,24 +1,27 @@
 # Windows native host tunnel
 
-## Private transit through transit-host
+## Optional SSH transit host
 
-The production Windows route can use two SSH connections. Windows forwards its native host to `127.0.0.1:19474` on transit-host. The relay-host relay forwards its own `127.0.0.1:19475` to that transit-host port. The relay uses the existing Windows API credential at `/etc/aianywhere-botark-relay/windows-token`. The transit-host SSH account accepts only the Windows transit public key. Its own native BotArk service retains `127.0.0.1:19473`.
+Use a transit host when Windows needs a separate SSH hop to reach the relay. The Windows SSH connection forwards its native API to loopback port `19474` on the transit host. A second SSH connection forwards relay loopback port `19475` to that transit port. The Windows API credential stays on Windows and the relay. The transit host needs the dedicated public SSH key.
 
-On Windows, set `$transitHost` to the transit-host hostname or address already present in OpenSSH's `known_hosts`. Set `$admin` to the trusted administrative SSH destination for transit-host. If it uses a dedicated administrative identity, add its `-i` option to the provisioning `ssh` and `scp` commands. The long-running Windows supervisor generates and uses its own restricted transit key.
+In the PowerShell example, replace the SSH host and port with values already verified in `known_hosts`. Provisioning requires root access to create the restricted SSH account and install its server configuration. Add `-i` to the provisioning `ssh` and `scp` commands if you use a separate administrative identity. The Windows supervisor uses its own restricted transit key.
 
 ```powershell
-.\deploy\native-botark\windows-tunnel.ps1 -Action prepare -Transit -RelayHost $transitHost -RelayPort 22
+$transitHost = 'transit.example.com'
+$transitPort = 22
+$transitAdmin = 'root@transit.example.com'
+.\deploy\native-botark\windows-tunnel.ps1 -Action prepare -Transit -RelayHost $transitHost -RelayPort $transitPort
 $nativeDir = Join-Path $env:LOCALAPPDATA 'AIAnywhere\BotArkNative'
 $setup = '/run/aianywhere-windows-transit-setup.sh'
-scp -o StrictHostKeyChecking=yes .\deploy\native-botark\windows-tunnel-relay.sh "${admin}:$setup"
+scp -P $transitPort -o StrictHostKeyChecking=yes .\deploy\native-botark\windows-tunnel-relay.sh "${transitAdmin}:$setup"
 if ($LASTEXITCODE -ne 0) { throw 'Transit setup upload failed' }
 Get-Content -LiteralPath (Join-Path $nativeDir 'windows-tunnel-transit-ed25519.pub') |
-    ssh -T -o StrictHostKeyChecking=yes $admin "tr -d '\r' | bash $setup --transit"
+    ssh -p $transitPort -T -o StrictHostKeyChecking=yes $transitAdmin "tr -d '\r' | bash $setup --transit"
 if ($LASTEXITCODE -ne 0) { throw 'Transit SSH setup failed' }
 .\deploy\native-botark\windows-tunnel.ps1 -Action register -Transit
 ```
 
-The **AI Anywhere Windows BotArk Tunnel via transit-host** shortcut starts the transit supervisor when this Windows user logs in. The supervisor retries at 15-second intervals when SSH exits. Both SSH peers detect lost sessions using 20-second keepalives. Verify the second leg on relay-host using the catalog check below with port `19475`. After switching the relay, run `.\deploy\native-botark\windows-tunnel.ps1 -Action disable` to stop the former direct tunnel and remove its startup shortcut. This retains its dedicated key and configuration for recovery with the direct `register` command.
+New installs use the **AI Anywhere Windows BotArk Tunnel (Transit)** shortcut to start the supervisor at Windows logon. An existing shortcut for the same supervisor is reused. The supervisor retries 15 seconds after SSH exits. Both SSH peers detect lost sessions using 20-second keepalives. Configure and verify the [relay-to-transit connection](tunnel.md#route-windows-through-the-botark-host) before switching the relay. If you are replacing a direct tunnel, run `.\deploy\native-botark\windows-tunnel.ps1 -Action disable` after the switch. This stops the direct supervisor and removes its startup shortcut. Run the direct `register` command to reuse its key and configuration.
 
 ## Direct connection to the relay
 
@@ -26,10 +29,10 @@ The native Windows BotArk build listens on `127.0.0.1:19473` and reads its API t
 
 ## Provision
 
-Run these commands in PowerShell from the repository root. Replace `relay-host` with the relay's existing administrative SSH alias. The destination hostname and port must already have a verified entry in Windows OpenSSH's `known_hosts`.
+Run these commands in PowerShell from the repository root. Replace `root@relay.example.com` with your administrative SSH destination. The destination hostname and port must already have a verified entry in Windows OpenSSH's `known_hosts`.
 
 ```powershell
-$relay = 'relay-host'
+$relay = 'root@relay.example.com'
 $sshConfig = ssh -G $relay 2>$null
 $server = (($sshConfig | Where-Object { $_ -match '^hostname ' }) -split ' ',2)[1]
 $port = [int](($sshConfig | Where-Object { $_ -match '^port ' }) -split ' ',2)[1]

@@ -41,7 +41,7 @@ export function LocalAgentPanel({ isOwner, online, request, onApproved }: {
 
   const relayUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
   const setup = [
-    'git clone https://github.com/wlnwl/codex-anywhere-android.git', 'cd codex-anywhere-android',
+    'git clone https://github.com/wlnwl/ai-anywhere.git', 'cd ai-anywhere',
     'npm.cmd ci', 'npm.cmd run build:node',
     '$workspace = (Resolve-Path -LiteralPath (Read-Host "Project folder")).Path',
     '$token = Read-Host "Relay connector token" -AsSecureString',
@@ -59,7 +59,7 @@ export function LocalAgentPanel({ isOwner, online, request, onApproved }: {
         catch { setCopyStatus(t('请选中上方命令并复制。', 'Select and copy the commands above.')); }
       }}>{t('复制安装命令', 'Copy setup commands')}</button>
         {copyStatus && <span role="status">{copyStatus}</span>}</div>
-      <a href="https://github.com/wlnwl/codex-anywhere-android/blob/main/docs/deployment.zh-CN.md" target="_blank" rel="noreferrer">{t('Linux 节点及其他部署方式', 'Linux workers and other deployments')}</a>
+      <a href="https://github.com/wlnwl/ai-anywhere/blob/main/docs/deployment.zh-CN.md" target="_blank" rel="noreferrer">{t('Linux 节点及其他部署方式', 'Linux workers and other deployments')}</a>
     </section>
     {isOwner ? <section className="collab-section"><h3>{t('待批准的连接器', 'Pending connectors')}</h3>
       <button type="button" disabled={!online || saving} onClick={() => setReload(v => v+1)}>{t('刷新申请', 'Refresh requests')}</button>

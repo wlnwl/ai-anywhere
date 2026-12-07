@@ -119,7 +119,7 @@ test('cloud assistant directory distinguishes readiness and account state, uses 
     assert.ok(offlineRow.querySelector('button')?.disabled);
     await act(async () => button('保存助手').click());
     assert.deepEqual(imports, [{ node: 'cloud', platform: 'dot', botId: 'bot', accountId: 'cloud-account' }]);
-    const nodes = { windows: 'DESKTOP-17', cloud: 'transit-host' };
+    const nodes = { windows: 'DESKTOP-17', cloud: 'test-transit' };
     const reads: string[] = [];
     const joins: string[] = [];
     let finishFirstWindowsRead!: (value: typeof directory) => void;
@@ -147,7 +147,7 @@ test('cloud assistant directory distinguishes readiness and account state, uses 
       select.dispatchEvent(new window.Event('change', { bubbles: true }));
     });
     assert.deepEqual(reads, ['windows']);
-    assert.match(select.textContent!, /DESKTOP-17.*transit-host/);
+    assert.match(select.textContent!, /DESKTOP-17.*test-transit/);
     await choose('cloud');
     await act(async () => finishFirstWindowsRead({ ready: true, bots: [{ ...bot, name: 'Stale Windows bot' }] }));
     assert.doesNotMatch(document.body.textContent!, /Stale Windows bot/);

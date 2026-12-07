@@ -41,7 +41,7 @@ Check the native API using the dedicated token file. The token stays out of the 
 ss -ltn '( sport = :15900 or sport = :15980 or sport = :19473 )'
 ```
 
-Set these variables on the relay after the native host is ready. On the existing root-run service, create a dedicated systemd drop-in at `/etc/systemd/system/aianywhere.service.d/90-botark-native.conf`. If your relay runs as a separate user, grant that user search access to the token directory and read access to the API token file alone. The installer starts the native service. Schedule the relay reload with the regular application release.
+On the relay, add these settings to the service configuration after the native host is ready. If systemd manages the relay, use a drop-in for your relay service. If the relay runs as a separate user, grant that user search access to the credential directory and read access to the API token file. The installer starts the native service.
 
 ```ini
 [Service]
@@ -51,10 +51,10 @@ Environment=BRIDGE_BOTARK_NATIVE_TOKEN_FILE=/etc/aianywhere-botark-native/token
 
 ## Connect accounts
 
-Use a Windows machine with a verified SSH host entry and key-based authentication. In this example the administrator's SSH alias for the native host is `transit-host`. Supply your configured SSH destination and identity file when an alias is unavailable. The server administrator can read the generated VNC password in a trusted SSH terminal with `sudo cat /etc/aianywhere-botark-native/vnc-password`. Open this tunnel in PowerShell:
+Verify the BotArk host key and configure key-based SSH access before opening the tunnel. Replace `admin@botark.example.com` with your SSH destination. The server administrator can read the generated VNC password in a trusted SSH terminal with `sudo cat /etc/aianywhere-botark-native/vnc-password`.
 
 ```powershell
-ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:15980:127.0.0.1:15980 transit-host
+ssh -N -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:15980:127.0.0.1:15980 admin@botark.example.com
 ```
 
 Open [the private login desktop](http://127.0.0.1:15980/vnc.html?autoconnect=true&resize=scale) on that machine. Enter the independent VNC password into the noVNC prompt, then complete the Dot or Muse sign-in in BotArk. Select the desired account and conversation there. Press Ctrl+C in PowerShell to close the tunnel. Confirm the selected account appears in `/v1/assistants` and send a test from AI Anywhere.
@@ -65,8 +65,6 @@ The native API listens on loopback port 19473, VNC on loopback port 15900 and no
 
 Once the cloud account is connected and the native API reports its agent, apply the dedicated relay drop-in with `systemctl daemon-reload && systemctl restart aianywhere.service` during a release window. Verify that the relay is active and that a fresh message reaches the selected agent. To restore the previous relay routing, remove the two native environment settings from that dedicated drop-in, reload systemd, and restart the relay. The independent BotArk service and its account data can stay in place for diagnosis.
 
-## transit-host memory settings
+## Tune memory limits
 
-On the 1 GiB Debian 12 host, `/etc/systemd/system/aianywhere-botark-native.service.d/20-capacity.conf` limits the native desktop to `MemoryHigh=180M`, `MemoryMax=320M` and `MemorySwapMax=512M`. A root-owned 0600 file at `/var/lib/aianywherebotark/swapfile` supplies 1 GiB of system swap through the independent `var-lib-aianywherebotark-swapfile.swap` systemd unit. Use `free -h`, `swapon --show`, and `systemctl show aianywhere-botark-native.service -p MemoryCurrent -p MemorySwapCurrent` to check usage after adding accounts.
-
-For removal, stop the native desktop, compare the **used** swap against available RAM and leave sufficient headroom for the other services. When enough memory is available, run `systemctl disable --now var-lib-aianywherebotark-swapfile.swap`, and confirm the file is absent from `swapon --show` before removing the dedicated file and unit. Run `systemctl daemon-reload` after removing the unit. Recheck memory capacity before restarting the desktop.
+Check available memory and service usage with `free -h` and `systemctl show aianywhere-botark-native.service -p MemoryCurrent -p MemoryHigh -p MemoryMax`. If you need different limits, set `MemoryHigh` and `MemoryMax` in a service drop-in based on the host workload. Apply the change during a maintenance window.

@@ -264,10 +264,10 @@ test('an identity replacing a caller cannot claim its queued return', () => {
 test('muse and dot assistants reply directly without @ while other members still require @ or explicit selection', () => {
   const members = [
     ...agents,
-    { id: 'api:botark-muse:1', name: 'Muse · muse · transit-host', aliases: ['muse'], runtime: 'botark-muse', webSearch: false },
-    { id: 'api:botark-dot:1', name: 'Dot · one · transit-host', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
-    { id: 'api:botark-dot:2', name: 'Dot · transit-host', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
-    { id: 'api:botark-cue:1', name: 'Cue · cue · transit-host', aliases: ['cue'], runtime: 'botark-cue', webSearch: false },
+    { id: 'api:botark-muse:1', name: 'Muse · muse · test-transit', aliases: ['muse'], runtime: 'botark-muse', webSearch: false },
+    { id: 'api:botark-dot:1', name: 'Dot · one · test-transit', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
+    { id: 'api:botark-dot:2', name: 'Dot · test-transit', aliases: ['dot'], runtime: 'botark-dot', webSearch: false },
+    { id: 'api:botark-cue:1', name: 'Cue · cue · test-transit', aliases: ['cue'], runtime: 'botark-cue', webSearch: false },
     { id: 'api:deepseek', name: 'deepseek', aliases: [], runtime: 'api', webSearch: false },
   ];
   const { board, projectId, send, identities, resolve } = createRoom(members);

@@ -12,7 +12,7 @@
   ],
   "private": true,
   "license": "MIT",
-  "repository": "github:wlnwl/codex-anywhere-android",
+  "repository": "github:wlnwl/ai-anywhere",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
