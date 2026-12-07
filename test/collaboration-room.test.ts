@@ -160,6 +160,19 @@ test('a replacement connector cannot claim a project bot turn created for the or
   assert.throws(() => board.edit('collab.retryTask', { projectId, taskId: project.tasks[0].id }, resolve), /bot_not_found/);
 });
 
+test('a retried project bot creation keeps its original identity and cannot overwrite a different configuration', () => {
+  const { board, projectId, resolve } = createRoom(agents);
+  const payload = { projectId, name: 'Author', routeId: 'codex', instructions: 'Draft reports', createId: 'bot:' + randomUUID() };
+  const save = (data: Record<string, unknown>) => board.edit('collab.saveBot', data, resolve, agents).project.bots!;
+  const [bot] = save(payload);
+  assert.equal(bot.id, payload.createId);
+  assert.deepEqual(save(payload), [bot]);
+  assert.throws(() => save({ ...payload, instructions: 'Different role' }), /bot_create_conflict/);
+  assert.throws(() => save({ ...payload, id: bot.id }), /bot_invalid_id/);
+  assert.throws(() => save({ ...payload, createId: 'bot:invalid' }), /bot_invalid_id/);
+  assert.deepEqual(board.list().projects[0].bots, [bot]);
+});
+
 test('room resolves human mentions on the relay and preserves the original request for replay after membership changes', () => {
   const { board, send, identities } = createRoom(agents);
   const messageId = randomUUID();

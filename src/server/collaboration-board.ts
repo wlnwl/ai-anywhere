@@ -857,6 +857,17 @@ export class CollaborationBoard {
       if (/[\x00-\x1f\x7f\[\]@]/u.test(name)) throw new Error('collab_bot_invalid_name');
       const instructions = textField(payload.instructions, 2000, true);
       const bots = project.bots ??= [];
+      const createId = payload.createId;
+      if (createId !== undefined) {
+        if (payload.id !== undefined || typeof createId !== 'string' || !/^bot:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(createId)) {
+          throw new Error('collab_bot_invalid_id');
+        }
+        const created = bots.find(bot => bot.id === createId);
+        if (created) {
+          if (created.name !== name || created.instructions !== instructions || created.routeId !== routeId) throw new Error('collab_bot_create_conflict');
+          return { project };
+        }
+      }
       const existing = payload.id === undefined ? undefined : bots.find(bot => bot.id === payload.id);
       if (payload.id !== undefined && (!existing || existing.routeId !== routeId)) throw new Error('collab_bot_not_found');
       const normalized = (s: string) => s.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
@@ -864,7 +875,7 @@ export class CollaborationBoard {
         ...routes.flatMap(agent => [agent.name, agent.roomName ?? '', ...agent.aliases, agent.id])];
       if (occupied.some(label => normalized(label) === normalized(name))) throw new Error('collab_bot_name_taken');
       if (existing) Object.assign(existing, { name, instructions });
-      else bots.push({ id: 'bot:' + randomUUID(), name, routeId, instructions });
+      else bots.push({ id: createId ?? 'bot:' + randomUUID(), name, routeId, instructions });
     } else if (action === 'collab.removeBot') {
       const bot = project.bots?.find(item => item.id === payload.id);
       if (!bot) throw new Error('collab_bot_not_found');

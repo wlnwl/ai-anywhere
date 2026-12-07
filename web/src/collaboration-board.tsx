@@ -24,7 +24,7 @@ import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
-type Commit = (action: string, payload: Record<string, unknown>, onError?: (message: string) => void) => Promise<CollabProject | undefined>;
+type Commit = (action: string, payload: Record<string, unknown>, onError?: (message: string, code: string) => void) => Promise<CollabProject | undefined>;
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
 type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
@@ -39,6 +39,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_bot_name_taken') return t('此名称已被项目成员使用，请换一个。', 'Another project member uses this name. Choose a different name.');
   if (code === 'collab_bot_invalid_name') return t('名称中不能含有 @、方括号或换行。', 'Use a name without @, square brackets or line breaks.');
   if (code === 'collab_bot_not_found') return t('这个 Bot 已被移除。', 'This bot has been removed.');
+  if (code === 'collab_bot_create_conflict') return t('上次创建的 Bot 配置已变更。请在侧栏找到它后继续编辑。', 'The bot from the previous creation attempt has changed. Open it from the sidebar to edit it.');
   if (code === 'collab_bot_busy') return t('这个 Bot 还有待处理的回复，完成后可移除。', 'Wait for this bot’s pending replies before removing it.');
   if (code === 'collab_workspace_absolute_required') return t('请输入执行设备上的绝对路径。', 'Enter an absolute path on the worker.');
   if (code === 'collab_member_busy') return t('设备正在执行任务。完成后可更改它的设置。', 'Wait for the current task to finish before changing this worker.');
@@ -135,7 +136,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
       });
       return updated;
     } catch (error) {
-      onError(errorLabel(error));
+      onError(errorLabel(error), error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
       mutating.current = false;
@@ -438,7 +439,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}
     createBot={canManageChannels ? () => setBotEditor('new') : undefined} editBot={canManageChannels ? setBotEditor : undefined}>
     {botEditor && <ProjectBotDialog key={botEditor} bot={project.bots?.find(bot => bot.id === botEditor)} project={project}
-      busy={busy} commit={commit} routes={projectAgents} close={() => setBotEditor(undefined)} connect={(source, onError) => {
+      busy={busy} commit={commit} refresh={refresh} routes={projectAgents} close={() => setBotEditor(undefined)} connect={(source, onError) => {
         if (source === 'api') return <AgentChannelsPanel channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} project={project}
           request={request} online={!busy} refresh={refresh} initialOpen />;
         if (source === 'assistant') return <BotArkPanel mode={botArkMode} nodes={botArkNodes} project={project} channels={channels} request={request} online={!busy} refresh={refresh} />;
