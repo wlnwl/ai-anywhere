@@ -110,7 +110,7 @@ export function LocalAgentPanel({ isOwner, online, request, onApproved }: {
       <h3>{t('登记服务器公钥', 'Register a server key')}</h3>
       <label>{t('粘贴服务器日志中 Connector registration 后的 JSON', 'Paste the JSON after Connector registration in the server log')}
         <textarea rows={2} maxLength={1024} value={hostRecord} onChange={e => setHostRecord(e.target.value)} spellCheck={false} /></label>
-      {host ? <p>{host.label} · {host.routeDeviceId}<br /><code>{host.fingerprint}</code></p>
+      {host ? <div>{host.label} · {host.routeDeviceId}<pre><code>{host.fingerprint}</code></pre></div>
         : hostRecord.trim() && <p className="collab-help">{t('请复制完整的公钥登记记录。', 'Copy the complete public registration record.')}</p>}
       <button type="submit" disabled={!host || saving || !online}>{t('指纹一致，登记设备', 'Fingerprints match · Register device')}</button>
       {error && <p role="alert" className="collab-error">{error}</p>}{notice && <p role="status">{notice}</p>}
