@@ -2,15 +2,16 @@ package local.ai.anywhere;
 
 import android.app.Dialog;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.text.Editable;
 import android.text.InputFilter;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -30,6 +31,12 @@ import java.util.UUID;
 
 /** Account-scoped relay conversations. Selecting a computer never changes their routing. */
 final class AssistantChats {
+    private static final String[] STARTER_PROMPTS = {
+            "帮我总结一下今天的重点",
+            "用简单易懂的方式解释一个概念",
+            "帮我拆解一个可执行的行动清单"
+    };
+
     private final MainActivity activity;
     private final SharedPreferences drafts;
     private final Handler handler;
@@ -37,8 +44,10 @@ final class AssistantChats {
     private final Map<String, JSONObject> turns = new LinkedHashMap<>();
     private DialogUi.Sheet directory;
     private Dialog chat;
+    private TextView headerSubtitle;
     private TextView status;
     private EditText input;
+    private LinearLayout composerCard;
     private Button send;
     private ScrollView scroll;
     private LinearLayout messages;
@@ -67,7 +76,8 @@ final class AssistantChats {
         listId = historyId = sendId = "";
         handler.removeCallbacks(reload);
         if (chat != null) {
-            status.setText("连接已断开，重新登录后可继续。");
+            setSubtitle("连接已断开");
+            showBanner("连接已断开，重新登录后可继续对话。", true);
             updateSend();
         }
         if (directory != null) drawDirectory();
@@ -97,7 +107,7 @@ final class AssistantChats {
 
     void open() {
         if (directory != null) return;
-        directory = activity.popupUi.create("", "助手", "");
+        directory = activity.popupUi.create("直聊与协作", "助手与资料室", "经加密中继直接对话，不受当前电脑连接影响。");
         DialogUi.Sheet sheet = directory;
         sheet.dialog.setOnDismissListener(ignored -> { if (directory == sheet) directory = null; });
         drawDirectory();
@@ -109,13 +119,15 @@ final class AssistantChats {
         if (directory == null) return;
         DialogUi.Sheet sheet = directory;
         sheet.content.removeAllViews();
-        sheet.content.addView(activity.popupUi.actionLink("资料聊天室", "团队共享项目", () -> {
+        sheet.content.addView(activity.popupUi.label("团队共享"));
+        sheet.content.addView(activity.popupUi.actionLink("资料聊天室", "共享项目讨论 · 多渠道联网查资料与协同回复", () -> {
             sheet.dismiss();
             activity.openResearchRoom();
         }));
-        sheet.content.addView(activity.popupUi.label("私聊助手"));
+        String countHint = online && channels.length() > 0 ? "私聊助手 · " + channels.length() + " 位可用" : "私聊助手";
+        sheet.content.addView(activity.popupUi.label(countHint));
         if (!online) {
-            sheet.content.addView(activity.popupUi.actionLink("连接团队账号", "登录后查看可用助手", () -> {
+            sheet.content.addView(activity.popupUi.actionLink("连接团队账号", "登录后查看可用的私聊助手与资料室", () -> {
                 sheet.dismiss();
                 activity.connection();
             }));
@@ -125,27 +137,36 @@ final class AssistantChats {
             JSONObject channel = channels.optJSONObject(i);
             if (channel == null) continue;
             String title = label(channel), id = channel.optString("id");
-            String source = channel.optString("nodeName");
-            if (source.isEmpty()) source = channel.optString("provider").equals("dot") ? "Dot 事件桥"
-                : channel.optString("provider").equals("openai-compatible") ? "模型 API" : "BotArk";
+            String source = channelSubtitle(channel);
             sheet.content.addView(activity.popupUi.actionLink(title, source, () -> {
                 sheet.dismiss();
                 openChat(id, title);
             }));
         }
         if (channels.length() == 0) sheet.content.addView(activity.popupUi.label(
-                listId.isEmpty() ? "团队尚未开放助手直聊。" : "正在读取助手…"));
+                listId.isEmpty() ? "团队尚未开放助手直聊，可在网页端工作台启用。" : "正在读取可用助手…"));
         sheet.setSecondary("刷新", this::refreshDirectory);
     }
 
+    private static String channelSubtitle(JSONObject channel) {
+        String node = channel.optString("nodeName").trim();
+        String provider = channel.optString("provider");
+        String kind = "dot".equals(provider) ? "Dot 事件桥"
+                : "openai-compatible".equals(provider) ? "模型 API"
+                : "botark-muse".equals(provider) ? "BotArk · Muse"
+                : "botark-dot".equals(provider) ? "BotArk · Dot"
+                : "BotArk";
+        return node.isEmpty() ? kind : kind + " · " + node;
+    }
+
     private String label(JSONObject channel) {
-        String name = channel.optString("name", channel.optString("id"));
+        String channelName = channel.optString("name", channel.optString("id"));
         for (int i = 0; i < channels.length(); i++) {
             JSONObject other = channels.optJSONObject(i);
             if (other != null && !other.optString("id").equals(channel.optString("id"))
-                    && other.optString("name").equals(name)) return name + " · " + channel.optString("id");
+                    && other.optString("name").equals(channelName)) return channelName + " · " + channel.optString("id");
         }
-        return name;
+        return channelName;
     }
 
     private void refreshDirectory() {
@@ -171,38 +192,138 @@ final class AssistantChats {
         authorized = true;
         draftKey = new JSONArray().put(origin).put(account).put(route).toString();
         palette = AppPalette.read(activity);
-        Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+
+        ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, palette);
+        Dialog dialog = screen.dialog;
+        LinearLayout panel = screen.root;
         chat = dialog;
-        LinearLayout panel = new LinearLayout(activity);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(12), dp(4), dp(12), dp(8));
-        panel.setBackgroundColor(palette.canvasStart);
-        panel.setFocusableInTouchMode(true);
+
+        // Top navigation bar
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(action("返回", this::backToDirectory));
-        TextView heading = labelText(name, 18, palette.text);
+        Button backBtn = ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.BACK, "返回助手列表", false, this::backToDirectory);
+        top.addView(backBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        TextView avatar = ChatSurfaceUi.avatarBadge(activity, name, palette.selectedSurface, palette.accent, 34);
+        LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        avatarLp.setMarginStart(dp(10));
+        top.addView(avatar, avatarLp);
+
+        LinearLayout titleBox = new LinearLayout(activity);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = new TextView(activity);
+        heading.setText(name);
+        heading.setTextSize(17);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
-        top.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
-        top.addView(action("刷新", () -> { refreshDirectory(); }));
-        panel.addView(top);
-        status = labelText("正在读取聊天记录…", 13, palette.muted);
+        heading.setTextColor(palette.text);
+        heading.setSingleLine();
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setIncludeFontPadding(false);
+        titleBox.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+
+        headerSubtitle = new TextView(activity);
+        headerSubtitle.setText("一对一直聊");
+        headerSubtitle.setTextSize(12);
+        headerSubtitle.setTextColor(palette.muted);
+        headerSubtitle.setSingleLine();
+        headerSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        headerSubtitle.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+        subLp.topMargin = dp(2);
+        titleBox.addView(headerSubtitle, subLp);
+
+        LinearLayout.LayoutParams titleBoxLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleBoxLp.setMarginStart(dp(10));
+        titleBoxLp.setMarginEnd(dp(8));
+        top.addView(titleBox, titleBoxLp);
+
+        Button refreshBtn = ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.REFRESH, "刷新记录", false, () -> {
+            showBanner("正在同步最新聊天记录…", false);
+            refreshDirectory();
+            history(false);
+        });
+        top.addView(refreshBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(-1, -2);
+        topLp.bottomMargin = dp(6);
+        panel.addView(top, topLp);
+
+        // Conditional status banner (hidden when calm & healthy)
+        status = new TextView(activity);
+        status.setTextSize(12.5f);
+        status.setPadding(dp(12), dp(8), dp(12), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        panel.addView(status);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2);
+        statusLp.bottomMargin = dp(6);
+        panel.addView(status, statusLp);
+        showBanner("正在读取聊天记录…", false);
+
+        // Transcript scroll view
         scroll = new ScrollView(activity);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setClipToPadding(false);
         messages = new LinearLayout(activity);
         messages.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(messages);
+        messages.setPadding(0, dp(4), 0, dp(10));
+        scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
+        scroll.addOnLayoutChangeListener((view, left, topY, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int oldHeight = oldBottom - oldTop;
+            if (oldHeight > bottom - topY && messages.getHeight() - scroll.getScrollY() - oldHeight < dp(120)) {
+                scroll.scrollTo(0, Math.max(0, messages.getHeight() - scroll.getHeight()));
+            }
+        });
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
-        input = activity.popupUi.field("给 " + name + " 发送消息…", drafts.getString("draft:" + draftKey, ""), true);
-        input.setMaxLines(4);
+
+        // Elevated composer card matching MainActivity
+        composerCard = new LinearLayout(activity);
+        composerCard.setOrientation(LinearLayout.HORIZONTAL);
+        composerCard.setGravity(Gravity.BOTTOM);
+        composerCard.setPadding(dp(14), dp(6), dp(6), dp(6));
+        composerCard.setElevation(dp(1));
+        ChatSurfaceUi.styleComposerCard(activity, composerCard, palette, false);
+
+        input = new EditText(activity);
+        input.setHint("给 " + name + " 发消息…");
+        input.setText(drafts.getString("draft:" + draftKey, ""));
+        input.setSelection(input.length());
+        input.setTextColor(palette.text);
+        input.setHintTextColor(palette.hint);
+        input.setHighlightColor(palette.highlight);
+        input.setTextSize(16);
+        input.setMinLines(1);
+        input.setMaxLines(5);
+        input.setMinHeight(dp(44));
+        input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        input.setPadding(dp(2), dp(8), dp(8), dp(8));
+        input.setBackground(null);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64000)});
-        send = action("发送", this::sendMessage);
-        LinearLayout composer = new LinearLayout(activity);
-        composer.setGravity(Gravity.BOTTOM);
-        composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
-        composer.addView(send);
-        panel.addView(composer);
+        ChatSurfaceUi.styleCursor(activity, input, palette);
+        input.setOnFocusChangeListener((view, focused) -> {
+            ChatSurfaceUi.styleComposerCard(activity, composerCard, palette, focused);
+            if (focused && scroll != null && messages.getHeight() - scroll.getScrollY() - scroll.getHeight() < dp(140)) {
+                scroll.post(() -> scroll.scrollTo(0, Math.max(0, messages.getHeight() - scroll.getHeight())));
+            }
+        });
+        composerCard.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        send = ChatSurfaceUi.createSendButton(activity, palette, this::sendMessage);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(-2, dp(44));
+        sendLp.setMarginStart(dp(4));
+        composerCard.addView(send, sendLp);
+
+        LinearLayout.LayoutParams composerLp = new LinearLayout.LayoutParams(-1, -2);
+        composerLp.topMargin = dp(4);
+        panel.addView(composerCard, composerLp);
+
+        panel.addOnLayoutChangeListener((view, left, topY, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int maxLines = bottom - topY < dp(420) ? 2 : 5;
+            if (input != null && input.getMaxLines() != maxLines) input.setMaxLines(maxLines);
+        });
+
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void afterTextChanged(Editable text) {}
@@ -213,11 +334,7 @@ final class AssistantChats {
                 updateSend();
             }
         });
-        dialog.setContentView(panel);
-        Window window = dialog.getWindow();
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        palette.applySystemBars(window);
+
         dialog.setOnCancelListener(ignored -> { closeChat(); open(); });
         dialog.show();
         panel.requestFocus();
@@ -227,22 +344,19 @@ final class AssistantChats {
 
     private int dp(int value) { return activity.dp(value); }
 
-    private TextView labelText(String text, int size, int color) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        view.setPadding(dp(4), dp(5), dp(4), dp(5));
-        return view;
+    private void setSubtitle(String text) {
+        if (headerSubtitle != null && !text.contentEquals(headerSubtitle.getText())) headerSubtitle.setText(text);
     }
 
-    private Button action(String name, Runnable run) {
-        Button button = new Button(activity);
-        button.setText(name);
-        button.setAllCaps(false);
-        button.setTextColor(palette.text);
-        button.setOnClickListener(v -> run.run());
-        return button;
+    private void showBanner(String message, boolean error) {
+        if (status == null) return;
+        if (message == null || message.trim().isEmpty()) {
+            status.setVisibility(View.GONE);
+            return;
+        }
+        status.setText(message);
+        ChatSurfaceUi.styleBanner(activity, status, palette, error);
+        status.setVisibility(View.VISIBLE);
     }
 
     private void backToDirectory() { closeChat(); open(); }
@@ -251,6 +365,13 @@ final class AssistantChats {
         handler.removeCallbacks(reload);
         if (chat != null) chat.dismiss();
         chat = null;
+        headerSubtitle = null;
+        status = null;
+        input = null;
+        composerCard = null;
+        send = null;
+        scroll = null;
+        messages = null;
         route = name = draftKey = historyId = sendId = before = "";
         turns.clear();
         historyLoaded = historyDirty = more = authorized = false;
@@ -279,7 +400,7 @@ final class AssistantChats {
     }
 
     private void sendMessage() {
-        if (!send.isEnabled()) return;
+        if (send == null || !send.isEnabled()) return;
         String text = input.getText().toString();
         String id = drafts.getString("out:" + draftKey, "");
         if (id.isEmpty()) {
@@ -290,18 +411,28 @@ final class AssistantChats {
             sendId = request("direct.send", new JSONObject().put("channelId", route)
                     .put("clientMessageId", id).put("text", text));
         } catch (JSONException e) { throw new IllegalStateException(e); }
-        status.setText("正在发送…");
+        setSubtitle("正在发送…");
+        showBanner("正在发送消息…", false);
         updateSend();
     }
 
     private void updateSend() {
         if (chat == null || send == null || input == null) return;
         boolean uncertain = drafts.contains("out:" + draftKey);
+        boolean retryMode = uncertain && sendId.isEmpty();
         input.setEnabled(!uncertain && authorized);
-        send.setText(uncertain && sendId.isEmpty() ? "重试发送" : "发送");
-        send.setEnabled(online && authorized && historyLoaded && sendId.isEmpty()
+        boolean pendingTurn = turns.values().stream().anyMatch(row -> "pending".equals(row.optString("status")));
+        boolean enabled = online && authorized && historyLoaded && sendId.isEmpty()
                 && !input.getText().toString().trim().isEmpty()
-                && !turns.values().stream().anyMatch(row -> "pending".equals(row.optString("status"))));
+                && !pendingTurn;
+        send.setEnabled(enabled);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) send.getLayoutParams();
+        int desiredWidth = retryMode ? -2 : dp(44);
+        if (lp != null && lp.width != desiredWidth) {
+            lp.width = desiredWidth;
+            send.setLayoutParams(lp);
+        }
+        ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, retryMode);
     }
 
     void event(JSONObject e) {
@@ -317,8 +448,9 @@ final class AssistantChats {
         if (!listId.isEmpty() && id.equals(listId)) {
             listId = "";
             if (!e.optBoolean("ok") || data == null || !account.equals(data.optString("accountId"))) {
-                if (directory != null) directory.setError("读取助手失败 · " + error);
-                if (chat != null) { status.setText("读取助手失败 · " + error); updateSend(); }
+                String friendly = ChatSurfaceUi.friendlyError(error);
+                if (directory != null) directory.setError("读取助手失败 · " + friendly);
+                if (chat != null) { showBanner("读取助手失败 · " + friendly, true); updateSend(); }
                 return;
             }
             channels = data.optJSONArray("channels");
@@ -332,7 +464,7 @@ final class AssistantChats {
                 }
                 if (!found) {
                     backToDirectory();
-                    directory.setError("该助手已从直聊列表移除。");
+                    if (directory != null) directory.setError("该助手已从直聊列表移除。");
                 } else {
                     authorized = true;
                     updateSend();
@@ -351,10 +483,10 @@ final class AssistantChats {
                 render(false);
                 history(false);
             } else {
-                if (!error.equals("direct_delivery_unknown")) drafts.edit().remove("out:" + draftKey).apply();
-                status.setText("发送未确认 · " + error);
-                if (error.equals("direct_channel_unavailable")) refreshDirectory();
-                else if (error.equals("direct_delivery_unknown")) history(false);
+                if (!"direct_delivery_unknown".equals(error)) drafts.edit().remove("out:" + draftKey).apply();
+                showBanner(ChatSurfaceUi.friendlyError(error), !"direct_delivery_unknown".equals(error));
+                if ("direct_channel_unavailable".equals(error)) refreshDirectory();
+                else if ("direct_delivery_unknown".equals(error)) history(false);
             }
             updateSend();
         } else if (!historyId.isEmpty() && id.equals(historyId)) {
@@ -379,8 +511,8 @@ final class AssistantChats {
                 reconcile();
                 render(older);
             } else {
-                status.setText("读取聊天记录失败 · " + error);
-                if (error.equals("direct_channel_unavailable")) { authorized = false; refreshDirectory(); }
+                showBanner("读取聊天记录失败 · " + ChatSurfaceUi.friendlyError(error), true);
+                if ("direct_channel_unavailable".equals(error)) { authorized = false; refreshDirectory(); }
             }
             updateSend();
             if (historyDirty) { historyDirty = false; history(false); }
@@ -391,45 +523,224 @@ final class AssistantChats {
         String submitted = drafts.getString("out:" + draftKey, "");
         if (!submitted.isEmpty() && turns.containsKey(submitted)) {
             drafts.edit().remove("out:" + draftKey).apply();
-            input.setText("");
+            if (input != null) input.setText("");
         }
     }
 
     private void render(boolean older) {
+        if (chat == null || scroll == null || messages == null) return;
         final ScrollView current = scroll;
         int oldHeight = messages.getHeight(), oldY = current.getScrollY();
-        boolean following = !current.canScrollVertically(1) || oldY + current.getHeight() + dp(40) >= oldHeight;
+        boolean following = messages.getChildCount() == 0
+                || !current.canScrollVertically(1)
+                || oldY + current.getHeight() + dp(40) >= oldHeight;
         messages.removeAllViews();
-        if (more) messages.addView(action("查看更早的消息", () -> history(true)));
-        boolean pending = false;
-        for (JSONObject row : sorted()) {
-            addBody("你", row.optString("text"), true);
-            String state = row.optString("status");
-            pending |= state.equals("pending");
-            String reply = state.equals("completed") ? row.optString("reply") : state.equals("pending")
-                    ? "正在回复…" : "回复失败 · " + row.optString("error");
-            addBody(name, reply, false);
+
+        if (more) {
+            Button loadOlder = ChatSurfaceUi.pillButton(activity, palette, "查看更早的消息", false, false, () -> history(true));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.gravity = Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = dp(4);
+            lp.bottomMargin = dp(10);
+            messages.addView(loadOlder, lp);
         }
-        status.setText(drafts.contains("out:" + draftKey) && sendId.isEmpty() ? "尚未查到发送回执，可用原消息重试。"
-                : turns.isEmpty() ? "还没有消息" : "一对一直聊");
-        current.post(() -> { if (chat != null && current == scroll)
-            current.scrollTo(0, older ? oldY + messages.getHeight() - oldHeight : following ? messages.getHeight() : oldY);
+
+        List<JSONObject> ordered = sorted();
+        boolean pending = false;
+        if (ordered.isEmpty()) {
+            addEmptyState();
+        } else {
+            for (JSONObject row : ordered) {
+                long createdAt = row.optLong("createdAt", 0L);
+                addUserBubble(row.optString("text"), createdAt);
+                String state = row.optString("status");
+                pending |= "pending".equals(state);
+                addAssistantBubble(state, row.optString("reply"), row.optString("error"),
+                        row.optLong("completedAt", createdAt));
+            }
+        }
+
+        if (drafts.contains("out:" + draftKey) && sendId.isEmpty()) {
+            setSubtitle("发送待确认");
+            showBanner("尚未查到发送回执，可点击右侧「重试」重新投递原消息。", false);
+        } else if (pending) {
+            setSubtitle("正在回复…");
+            showBanner("", false);
+        } else {
+            setSubtitle(ordered.isEmpty() ? "一对一直聊 · 就绪" : "一对一直聊 · " + ordered.size() + " 轮对话");
+            showBanner("", false);
+        }
+
+        current.post(() -> {
+            if (chat != null && current == scroll) {
+                current.scrollTo(0, older
+                        ? Math.max(0, oldY + messages.getHeight() - oldHeight)
+                        : following ? Math.max(0, messages.getHeight() - current.getHeight()) : oldY);
+            }
         });
         handler.removeCallbacks(reload);
         if (pending && activity.foreground) handler.postDelayed(reload, 6000);
     }
 
-    private void addBody(String who, String text, boolean own) {
+    private void addEmptyState() {
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(24), dp(20), dp(20));
+        box.setBackground(ChatSurfaceUi.rounded(activity, palette.cardSurface, palette.softBorder, 20));
+
+        TextView bigAvatar = ChatSurfaceUi.avatarBadge(activity, name, palette.selectedSurface, palette.accent, 52);
+        box.addView(bigAvatar, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+        TextView title = new TextView(activity);
+        title.setText(name);
+        title.setTextSize(18);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(palette.text);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-1, -2);
+        titleLp.topMargin = dp(12);
+        box.addView(title, titleLp);
+
+        TextView hint = new TextView(activity);
+        hint.setText("一对一私聊 · 直接发消息或点下方示例快速开始");
+        hint.setTextSize(13);
+        hint.setTextColor(palette.muted);
+        hint.setGravity(Gravity.CENTER);
+        hint.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
+        hintLp.topMargin = dp(6);
+        hintLp.bottomMargin = dp(16);
+        box.addView(hint, hintLp);
+
+        for (String prompt : STARTER_PROMPTS) {
+            Button chip = ChatSurfaceUi.pillButton(activity, palette, "✦ " + prompt, false, false, () -> {
+                if (input == null || !input.isEnabled()) return;
+                input.setText(prompt);
+                input.setSelection(prompt.length());
+                input.requestFocus();
+            });
+            chip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(-1, -2);
+            chipLp.bottomMargin = dp(8);
+            box.addView(chip, chipLp);
+        }
+
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(-1, -2);
+        boxLp.topMargin = dp(20);
+        messages.addView(box, boxLp);
+    }
+
+    private void addUserBubble(String text, long createdAt) {
+        if (text == null || text.isEmpty()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(10), dp(4), dp(10), dp(6));
-        card.setBackgroundColor(own ? palette.userBubble : palette.assistantBubble);
-        card.addView(labelText(who, 12, own ? palette.onAccent : palette.muted));
-        TextView message = labelText(text, 16, own ? palette.onAccent : palette.text);
-        message.setTextIsSelectable(true);
-        card.addView(message);
+        card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
+        card.setPadding(dp(15), dp(10), dp(15), dp(10));
+
+        TextView body = new TextView(activity);
+        body.setTextSize(15.5f);
+        body.setTextColor(palette.onAccent);
+        body.setLineSpacing(dp(3), 1.05f);
+        body.setTextIsSelectable(true);
+        body.setHighlightColor(palette.highlight);
+        ChatSurfaceUi.applyLinks(activity, body, text, palette.onAccent);
+        card.addView(body, new LinearLayout.LayoutParams(-2, -2));
+
+        String stamp = ChatSurfaceUi.formatTime(createdAt);
+        if (!stamp.isEmpty()) {
+            TextView meta = new TextView(activity);
+            meta.setText(stamp);
+            meta.setTextSize(10.5f);
+            meta.setTextColor(ChatSurfaceUi.withAlpha(palette.onAccent, 185));
+            meta.setGravity(Gravity.END);
+            LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
+            metaLp.topMargin = dp(4);
+            card.addView(meta, metaLp);
+        }
+
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
+        layout.gravity = Gravity.END;
+        layout.setMarginStart(dp(48));
+        layout.topMargin = dp(4);
+        layout.bottomMargin = dp(8);
+        messages.addView(card, layout);
+    }
+
+    private void addAssistantBubble(String state, String reply, String error, long timestamp) {
+        boolean pending = "pending".equals(state);
+        boolean failed = !"completed".equals(state) && !pending;
+
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        if (failed) {
+            card.setBackground(ChatSurfaceUi.rounded(activity, palette.errorSurface, palette.errorBorder, 18));
+        } else {
+            card.setBackground(ChatSurfaceUi.bubble(activity, palette, false));
+        }
+        card.setPadding(dp(14), dp(10), dp(14), dp(11));
+
+        // Meta header: mini avatar + name + status badge + time
+        LinearLayout metaRow = new LinearLayout(activity);
+        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView miniAvatar = ChatSurfaceUi.avatarBadge(activity, name,
+                failed ? ChatSurfaceUi.withAlpha(palette.error, 38) : palette.selectedSurface,
+                failed ? palette.error : palette.accent, 22);
+        metaRow.addView(miniAvatar, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        TextView who = new TextView(activity);
+        who.setText(name);
+        who.setTextSize(12.5f);
+        who.setTypeface(Typeface.DEFAULT_BOLD);
+        who.setTextColor(failed ? palette.error : palette.muted);
+        who.setSingleLine();
+        who.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams whoLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        whoLp.setMarginStart(dp(8));
+        metaRow.addView(who, whoLp);
+
+        if (pending) {
+            metaRow.addView(ChatSurfaceUi.statusPill(activity, "思考中",
+                    palette.selectedSurface, palette.accent, Color.TRANSPARENT));
+        } else if (failed) {
+            metaRow.addView(ChatSurfaceUi.statusPill(activity, "失败",
+                    ChatSurfaceUi.withAlpha(palette.error, 36), palette.error, Color.TRANSPARENT));
+        } else {
+            String stamp = ChatSurfaceUi.formatTime(timestamp);
+            if (!stamp.isEmpty()) {
+                TextView timeView = new TextView(activity);
+                timeView.setText(stamp);
+                timeView.setTextSize(11);
+                timeView.setTextColor(palette.hint);
+                metaRow.addView(timeView);
+            }
+        }
+        card.addView(metaRow, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView body = new TextView(activity);
+        body.setTextSize(15.5f);
+        body.setLineSpacing(dp(4), 1.05f);
+        body.setTextIsSelectable(true);
+        body.setHighlightColor(palette.highlight);
+        if (pending) {
+            body.setTextColor(palette.muted);
+            body.setText("正在生成回复，请稍候…");
+        } else if (failed) {
+            body.setTextColor(palette.error);
+            body.setText("回复失败：" + ChatSurfaceUi.friendlyError(error));
+        } else {
+            body.setTextColor(palette.text);
+            ChatSurfaceUi.applyLinks(activity, body, reply.isEmpty() ? "（无正文内容）" : reply, palette.accent);
+        }
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(-1, -2);
+        bodyLp.topMargin = dp(6);
+        card.addView(body, bodyLp);
+
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
-        layout.bottomMargin = dp(6);
+        layout.gravity = Gravity.START;
+        layout.setMarginEnd(dp(18));
+        layout.topMargin = dp(2);
+        layout.bottomMargin = dp(10);
         messages.addView(card, layout);
     }
 }

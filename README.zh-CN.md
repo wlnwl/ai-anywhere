@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**自托管、端到端加密的多 Agent 开发工作台**，覆盖桌面端网页、手机浏览器、Chrome 扩展与原生 Android 客户端（`0.8.7`）。无需将个人电脑暴露到公网，即可随时随地操控本机与云端的 **Codex**、**Antigravity（`agy acp`）**、**Claude Code**、**BotArk（`Muse` / `Dot` / `Cue`）** 及模型 API 节点。中继与协议基线：**v0.4.5**（[发布说明](docs/release-0.4.5.zh-CN.md) · [文档索引](docs/README.zh-CN.md)）。
+**自托管、端到端加密的多 Agent 开发工作台**，覆盖桌面端网页、手机浏览器、Chrome 扩展与原生 Android 客户端（`0.8.8`）。无需将个人电脑暴露到公网，即可随时随地操控本机与云端的 **Codex**、**Antigravity（`agy acp`）**、**Claude Code**、**BotArk（`Muse` / `Dot` / `Cue`）** 及模型 API 节点。中继与协议基线：**v0.4.5**（[发布说明](docs/release-0.4.5.zh-CN.md) · [文档索引](docs/README.zh-CN.md)）。
 
 [![Android Release](https://img.shields.io/badge/Android-APK%20(local.ai.anywhere)-0a84ff?style=flat-square)](mobile-android/README.md)
 [![Relay Baseline](https://img.shields.io/badge/Relay-v0.4.5-30d158?style=flat-square)](docs/release-0.4.5.zh-CN.md)
@@ -19,7 +19,7 @@
 
 ## 设计与体验亮点
 
-AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（`AIAnywhere-0.8.7.apk`）**四端遵循一致的 **Apple Human Interface Guidelines（HIG）** 与 **Liquid Glass** 分层设计语言：
+AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（`AIAnywhere-0.8.8.apk`）**四端遵循一致的 **Apple Human Interface Guidelines（HIG）** 与 **Liquid Glass** 分层设计语言：
 
 - **清晰的双层材质体系**：悬浮导航栏（`.topbar`）、弹窗菜单、运行状态条、底部交互面板与移动端抽屉采用高饱和透光模糊层；对话内容、消息气泡与代码阅读区保持高对比度实底，并完整适配 `prefers-reduced-transparency` 与 `prefers-contrast` 无障碍设置。
 - **日间 / 夜间双主题**：日间（`#f2f2f7` / `#ffffff`）与夜间（`#0b0b0d` / `#1c1c1e`）配合 Apple 系统蓝强调色与标准语义状态色，网页与安卓端各自持久化保存。
@@ -47,7 +47,7 @@ AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（
 - **文件传输与丰富的本地预览**：支持最大 `100 MB` 分块上传、`Ctrl+V` / `⌘+V` 截图粘贴、轮次级代码 Diff 视图（含窄屏换行）、高亮源码与 Markdown、Mermaid 图表、SVG/HTML 预览与断点续传下载。
 - **Chrome 浏览器控制扩展（实验性）**：侧栏伴随页面快照、截图、缩放、点击输入与新页签跟随（详见 [extension/README.zh-CN.md](extension/README.zh-CN.md) 与 [docs/browser-agent.zh-CN.md](docs/browser-agent.zh-CN.md)）。
 
-### 原生 Android 客户端（`0.8.7`）
+### 原生 Android 客户端（`0.8.8`）
 - 采用独立包名 **`local.ai.anywhere`**（应用名 **AI Anywhere**），可与旧版 `Codex Anywhere`（`local.codex.anywhere`）同机并存安装、独立登录团队账号。
 - 原生胶囊输入栏、iOS 风格定向消息气泡、底部弹层体系（设备选择、会话抽屉与搜索、模型与思考强度、权限模式、交互审批、团队登录、扫码配对、Codex 账号与额度）、前台任务系统通知，以及支持可选 `su` 授权与电脑下发确认的 **手机 Shell**（`scripts/phone-shell.mjs`）。
 - [下载最新公开版 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [发布记录](https://github.com/wlnwl/ai-anywhere/releases) · [Android 配置与编译说明](mobile-android/README.md)。

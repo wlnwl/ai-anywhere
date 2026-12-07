@@ -550,14 +550,13 @@ a.sidebar-collab, a.sidebar-connect-agent { text-decoration: none; }
   &:disabled { cursor: default; opacity: .32; }
 }
 .model-config-model-select .custom-select-trigger {
-  display: flex; align-items: center; justify-content: center; height: auto; min-height: 37px;
-  padding: 2px 4px; border-color: transparent; background: transparent; text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 6px; height: auto; min-height: 40px;
+  padding: 5px 10px; border: 1px solid var(--appearance-border); border-radius: 10px; background: var(--appearance-control); text-align: center;
   > span { min-width: 0; display: grid; justify-items: center; gap: 1px; }
   em { font-size: 13px; line-height: 16px; font-style: normal; font-weight: 650; }
-  strong { max-width: 100%; min-width: 0; @include truncate; font-size: 11px; font-weight: 550; color: var(--appearance-text); }
-  strong::after { content: ''; display: inline-block; margin: 0 2px 1px 5px; width: 4px; height: 4px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(-45deg); }
-  > svg { display: none; }
-  @include interaction.hover { background: var(--appearance-control); }
+  strong { max-width: 100%; min-width: 0; @include truncate; font-size: 11.5px; font-weight: 550; color: var(--appearance-text); }
+  > svg { display: block; flex: none; width: 14px; height: 14px; }
+  @include interaction.hover { border-color: var(--appearance-accent); background: color-mix(in srgb, var(--appearance-accent) 10%, var(--appearance-control)); }
 }
 .model-config-model-select .custom-select-menu { min-width: 240px; }
 .custom-select { position: relative; width: 100%; min-width: 0; }

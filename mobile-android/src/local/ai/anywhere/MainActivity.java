@@ -183,41 +183,51 @@ public class MainActivity extends Activity {
 
    composer = new LinearLayout(this);
    composer.setOrientation(LinearLayout.VERTICAL);
-   composer.setPadding(dp(10), dp(6), dp(8), dp(8));
+   composer.setPadding(dp(10), dp(8), dp(8), dp(8));
    composer.setElevation(dp(1));
-   LinearLayout composerTools = new LinearLayout(this);
-   composerTools.setGravity(Gravity.CENTER_VERTICAL);
    images = new ImageComposer(this);
    if (b != null) images.pickerScope = b.getString("imagePickerScope");
    composer.addView(images.chip);
+
+   LinearLayout composerMeta = new LinearLayout(this);
+   composerMeta.setGravity(Gravity.CENTER_VERTICAL);
+   composerMeta.setPadding(dp(2), 0, dp(2), dp(4));
+   modelButton = button("模型与思考强度 ▾", () -> models.open());
+   modelButton.setSingleLine();
+   modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   modelButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+   modelButton.setMinHeight(dp(36));
+   modelButton.setMinimumHeight(dp(36));
+   modelButton.setPadding(dp(12), dp(4), dp(12), dp(4));
+   models = new ModelUi(popupUi, this::call, modelButton);
+   FrameLayout modelSlot = new FrameLayout(this);
+   modelSlot.addView(modelButton, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+   composerMeta.addView(modelSlot, new LinearLayout.LayoutParams(0, -2, 1f));
+
+   promptsButton = button("✦ 指令", this::openQuickPrompts);
+   promptsButton.setContentDescription("快捷指令");
+   promptsButton.setTooltipText("快捷指令");
+   promptsButton.setTextSize(12.5f);
+   promptsButton.setMinHeight(dp(36));
+   promptsButton.setMinimumHeight(dp(36));
+   promptsButton.setPadding(dp(11), dp(4), dp(11), dp(4));
+   LinearLayout.LayoutParams promptLayout = new LinearLayout.LayoutParams(-2, -2);
+   promptLayout.setMarginStart(dp(6));
+   composerMeta.addView(promptsButton, promptLayout);
+   composer.addView(composerMeta, new LinearLayout.LayoutParams(-1, -2));
+
+   LinearLayout composerTools = new LinearLayout(this);
+   composerTools.setGravity(Gravity.CENTER_VERTICAL);
    imageButton = button("＋", images::pick);
    imageButton.setTextSize(22); imageButton.setPadding(0,0,0,0);
    imageButton.setContentDescription("添加图片"); imageButton.setTooltipText("添加图片");
    composerTools.addView(imageButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
-   modelButton = button("模型与思考强度 ▾", () -> models.open());
-   modelButton.setSingleLine();
-   modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
-   modelButton.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-   modelButton.setMinHeight(dp(38));
-   modelButton.setPadding(dp(12), dp(4), dp(12), dp(4));
-   models = new ModelUi(popupUi, this::call, modelButton);
    phoneShell = new LocalShellUi(this, popupUi, (action, payload) -> ready ? call(action, payload) : null);
    shellButton = iconButton("手机 Shell", phoneShell::open);
    LinearLayout.LayoutParams shellLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
+   shellLayout.setMarginStart(dp(4));
    composerTools.addView(shellButton, shellLayout);
-
-   promptsButton = button("✦", this::openQuickPrompts);
-   promptsButton.setContentDescription("快捷指令");
-   promptsButton.setTooltipText("快捷指令");
-   promptsButton.setTextSize(15);
-   promptsButton.setMinHeight(dp(44));
-   promptsButton.setPadding(dp(10), 0, dp(10), 0);
-   LinearLayout.LayoutParams promptLayout = new LinearLayout.LayoutParams(dp(44), dp(44));
-   promptLayout.setMarginStart(dp(6));
-   composerTools.addView(promptsButton, promptLayout);
-   FrameLayout modelSlot = new FrameLayout(this);
-   modelSlot.addView(modelButton, new FrameLayout.LayoutParams(-1, -2));
-   composerTools.addView(modelSlot, new LinearLayout.LayoutParams(0, -2, 1f));
+   composerTools.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
 
    draft = new EditText(this);
@@ -472,9 +482,9 @@ public class MainActivity extends Activity {
    setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
    deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
    deviceLabel.setTextColor(choice.muted);
-   assistantsButton.setBackground(buttonSurface(choice.headerButtonSurface, 12));
+   assistantsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 18));
    assistantsButton.setTextColor(choice.text);
-   workspaceButton.setBackground(buttonSurface(choice.selectedSurface, 12));
+   workspaceButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 18));
    workspaceButton.setTextColor(choice.selectedMuted);
    displayedDeviceState = "";
    updateDeviceIndicator();
@@ -491,13 +501,14 @@ public class MainActivity extends Activity {
      draft.setTextCursorDrawable(cursor);
    }
    styleSendButton();
-   styleButton(modelButton);
+   modelButton.setTextColor(choice.text);
+   modelButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.buttonSurface, choice.border, 18));
    styleButton(shellButton);
    shellButton.setBackground(buttonSurface(choice.buttonSurface, 22));
    setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.muted, 22);
    if (promptsButton != null) {
      promptsButton.setTextColor(choice.accent);
-     promptsButton.setBackground(buttonSurface(choice.buttonSurface, 22));
+     promptsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.softBorder, 18));
    }
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
@@ -946,6 +957,7 @@ public class MainActivity extends Activity {
        JSONObject usage=document.optJSONObject("contextUsage");
        contextTokens=usage!=null?usage.optLong("tokens",-1L):-1L;
        contextWindow=usage!=null?usage.optLong("contextWindow",0L):0L;
+       if(ready&&!thread.isEmpty())models.ensureSelected(thread);
        updateConversationHeader();
        reconcileOutgoing();
        if(!streamText.isEmpty())for(ConversationHistory.Message row:rows)
@@ -1825,7 +1837,7 @@ public class MainActivity extends Activity {
    body.addView(card, layout);
  }
 
- private void openMessageLink(String address) {
+ void openMessageLink(String address) {
    String url = MessageLinks.webUrl(address);
    if (url == null) return;
    try {

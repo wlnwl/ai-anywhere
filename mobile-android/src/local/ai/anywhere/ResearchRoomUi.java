@@ -1,43 +1,57 @@
 package local.ai.anywhere;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputFilter;
+import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.util.Linkify;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
-import android.widget.*;
-import org.json.*;
-import java.util.*;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 
 /** The same account-scoped project room used by the web workbench. */
 final class ResearchRoomUi {
     private final MainActivity activity;
     private final SharedPreferences prefs;
     private final LinkedHashSet<String> targets = new LinkedHashSet<>();
-    private final LinkedHashMap<String,JSONObject> catalog = new LinkedHashMap<>();
+    private final LinkedHashMap<String, JSONObject> catalog = new LinkedHashMap<>();
     private String account = "", origin = "", key = "", requestId = "", action = "";
-    private boolean settingUp, dirty, ready, restoring;
+    private boolean settingUp, dirty, ready, restoring, searchOn;
     private JSONArray bindings = new JSONArray();
     private int nextBinding, visibleCount;
     private final List<String> bindingErrors = new ArrayList<>();
     private JSONObject directory, project, outbox;
     private Dialog dialog;
-    private AlertDialog picker;
+    private DialogUi.Sheet pickerSheet;
     private AppPalette colors;
-    private TextView status;
-    private LinearLayout transcript, composer;
+    private TextView headerSubtitle, status, targetSummary, setupHint;
+    private LinearLayout searchBar, setupCard, transcript, composer;
     private ScrollView scroll;
     private EditText draft, historyFilter;
-    private Button setup, recipients, send;
-    private CheckBox search;
+    private Button searchToggleBtn, clearSearchBtn, setupBtn, recipients, webSearchBtn, send;
     private final Runnable reload = () -> {
         if (dialog != null && ready && requestId.isEmpty()) request("collab.list", new JSONObject());
     };
@@ -69,6 +83,7 @@ final class ResearchRoomUi {
     void resume() { if (dialog != null) schedule(); }
 
     void destroy() {
+        if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
         if (dialog != null) dialog.dismiss();
         activity.syncHandler.removeCallbacks(reload);
     }
@@ -80,76 +95,237 @@ final class ResearchRoomUi {
         visibleCount = 30;
         targets.clear();
         targets.addAll(prefs.getStringSet(key + "targets", Collections.emptySet()));
+        searchOn = prefs.getBoolean(key + "search", false);
         String saved = prefs.getString(key + "outbox", "");
         try { outbox = saved.isEmpty() ? null : new JSONObject(saved); }
         catch (JSONException ignored) { outbox = null; }
-        dialog = new Dialog(activity, colors.day ? android.R.style.Theme_Material_Light_NoActionBar : android.R.style.Theme_Material_NoActionBar);
-        LinearLayout page = column();
-        page.setBackgroundColor(colors.canvasStart);
-        page.setPadding(dp(12), dp(4), dp(12), dp(8));
+
+        ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, colors);
+        dialog = screen.dialog;
+        LinearLayout page = screen.root;
+
+        // Top navigation bar
         LinearLayout bar = row();
-        bar.addView(button("返回", () -> dialog.dismiss()));
-        TextView title = label("资料聊天室", 19, true);
-        bar.addView(title, weight());
-        bar.addView(button("查记录", () -> {
-            boolean open = historyFilter.getVisibility() == View.GONE;
-            historyFilter.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open) historyFilter.requestFocus(); else historyFilter.setText("");
-        }));
-        bar.addView(button("刷新", () -> { dirty = true; schedule(); }));
-        page.addView(bar);
+        Button backBtn = ChatSurfaceUi.headerIconButton(activity, colors, UiIcon.Shape.BACK, "返回", false, () -> dialog.dismiss());
+        bar.addView(backBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        LinearLayout titleStack = column();
+        titleStack.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(activity);
+        title.setText("资料聊天室");
+        title.setTextSize(17);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(colors.text);
+        title.setSingleLine();
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setIncludeFontPadding(false);
+        titleStack.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        headerSubtitle = new TextView(activity);
+        headerSubtitle.setText("正在读取项目…");
+        headerSubtitle.setTextSize(12);
+        headerSubtitle.setTextColor(colors.muted);
+        headerSubtitle.setSingleLine();
+        headerSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        headerSubtitle.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+        subLp.topMargin = dp(2);
+        titleStack.addView(headerSubtitle, subLp);
+
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleLp.setMarginStart(dp(10));
+        titleLp.setMarginEnd(dp(6));
+        bar.addView(titleStack, titleLp);
+
+        searchToggleBtn = ChatSurfaceUi.headerIconButton(activity, colors, UiIcon.Shape.SEARCH, "查找记录", false, this::toggleSearchBar);
+        LinearLayout.LayoutParams searchBtnLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        searchBtnLp.setMarginEnd(dp(6));
+        bar.addView(searchToggleBtn, searchBtnLp);
+
+        Button refreshBtn = ChatSurfaceUi.headerIconButton(activity, colors, UiIcon.Shape.REFRESH, "刷新", false, () -> {
+            showBanner("正在同步资料聊天室…", false);
+            dirty = true;
+            schedule();
+        });
+        bar.addView(refreshBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
+        barLp.bottomMargin = dp(6);
+        page.addView(bar, barLp);
+
+        // Collapsible search pill
+        searchBar = row();
+        searchBar.setPadding(dp(12), dp(2), dp(6), dp(2));
+        searchBar.setBackground(ChatSurfaceUi.rounded(activity, colors.inputSurface, colors.border, 18));
+        TextView searchIcon = new TextView(activity);
+        searchIcon.setCompoundDrawablesRelative(ChatSurfaceUi.icon(activity, UiIcon.Shape.SEARCH, colors.muted, 16), null, null, null);
+        searchBar.addView(searchIcon, new LinearLayout.LayoutParams(-2, -2));
+
         historyFilter = new EditText(activity);
-        historyFilter.setSingleLine(); historyFilter.setHint("查找问题、回复或来源链接");
-        historyFilter.setTextColor(colors.text); historyFilter.setHintTextColor(colors.hint);
-        historyFilter.setVisibility(View.GONE); page.addView(historyFilter);
+        historyFilter.setSingleLine();
+        historyFilter.setHint("查找问题、回复或来源链接…");
+        historyFilter.setTextSize(14.5f);
+        historyFilter.setTextColor(colors.text);
+        historyFilter.setHintTextColor(colors.hint);
+        historyFilter.setHighlightColor(colors.highlight);
+        historyFilter.setBackground(null);
+        historyFilter.setMinHeight(dp(40));
+        historyFilter.setPadding(dp(8), dp(6), dp(6), dp(6));
+        historyFilter.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        ChatSurfaceUi.styleCursor(activity, historyFilter, colors);
+        historyFilter.setOnFocusChangeListener((v, focused) ->
+                searchBar.setBackground(ChatSurfaceUi.rounded(activity,
+                        focused ? colors.focusedSurface : colors.inputSurface,
+                        focused ? colors.accent : colors.border, 18)));
+        searchBar.addView(historyFilter, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        clearSearchBtn = ChatSurfaceUi.pillButton(activity, colors, "×", false, false, () -> historyFilter.setText(""));
+        clearSearchBtn.setMinHeight(dp(32));
+        clearSearchBtn.setMinimumHeight(dp(32));
+        clearSearchBtn.setPadding(dp(10), 0, dp(10), 0);
+        clearSearchBtn.setVisibility(View.GONE);
+        searchBar.addView(clearSearchBtn, new LinearLayout.LayoutParams(-2, dp(32)));
+
+        searchBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams searchBarLp = new LinearLayout.LayoutParams(-1, -2);
+        searchBarLp.bottomMargin = dp(6);
+        page.addView(searchBar, searchBarLp);
+
         historyFilter.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
+                clearSearchBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
                 if (dialog != null && project != null) render();
             }
             public void afterTextChanged(Editable value) {}
         });
-        status = label("正在读取项目…", 13, false);
-        status.setTextColor(colors.muted);
-        page.addView(status);
-        setup = button("创建资料项目", () -> {
+
+        // Conditional status banner
+        status = new TextView(activity);
+        status.setTextSize(12.5f);
+        status.setPadding(dp(12), dp(8), dp(12), dp(8));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2);
+        statusLp.bottomMargin = dp(6);
+        page.addView(status, statusLp);
+        showBanner("正在读取项目与渠道…", false);
+
+        // Setup CTA card (only shown when project missing or owner has unbound channels)
+        setupCard = column();
+        setupCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        setupCard.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 16));
+        setupHint = new TextView(activity);
+        setupHint.setTextSize(13);
+        setupHint.setTextColor(colors.muted);
+        setupHint.setLineSpacing(dp(3), 1f);
+        setupCard.addView(setupHint, new LinearLayout.LayoutParams(-1, -2));
+
+        setupBtn = ChatSurfaceUi.pillButton(activity, colors, "创建资料项目并加入渠道", true, false, () -> {
             if (!requestId.isEmpty()) return;
             settingUp = true;
             bindingErrors.clear();
+            showBanner("正在配置资料项目渠道…", false);
             request("collab.list", new JSONObject());
         });
-        page.addView(setup);
-        setup.setVisibility(View.GONE);
+        LinearLayout.LayoutParams setupBtnLp = new LinearLayout.LayoutParams(-1, dp(44));
+        setupBtnLp.topMargin = dp(10);
+        setupCard.addView(setupBtn, setupBtnLp);
+        setupCard.setVisibility(View.GONE);
+        LinearLayout.LayoutParams setupCardLp = new LinearLayout.LayoutParams(-1, -2);
+        setupCardLp.bottomMargin = dp(8);
+        page.addView(setupCard, setupCardLp);
+
+        // Discussion transcript
         scroll = new ScrollView(activity);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setClipToPadding(false);
         transcript = column();
-        scroll.addView(transcript);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        transcript.setPadding(0, dp(2), 0, dp(10));
+        scroll.addView(transcript, new ScrollView.LayoutParams(-1, -2));
+        scroll.addOnLayoutChangeListener((view, left, topY, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int oldHeight = oldBottom - oldTop;
+            if (oldHeight > bottom - topY && transcript.getHeight() - scroll.getScrollY() - oldHeight < dp(120)) {
+                scroll.scrollTo(0, Math.max(0, transcript.getHeight() - scroll.getHeight()));
+            }
+        });
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Elevated composer card matching MainActivity
         composer = column();
+        composer.setPadding(dp(12), dp(8), dp(8), dp(8));
+        composer.setElevation(dp(1));
+        ChatSurfaceUi.styleComposerCard(activity, composer, colors, false);
+
+        targetSummary = new TextView(activity);
+        targetSummary.setTextSize(12);
+        targetSummary.setSingleLine();
+        targetSummary.setEllipsize(TextUtils.TruncateAt.END);
+        targetSummary.setPadding(dp(4), dp(2), dp(4), dp(4));
+        targetSummary.setOnClickListener(ignored -> { if (recipients != null && recipients.isEnabled()) pickTargets(); });
+        composer.addView(targetSummary, new LinearLayout.LayoutParams(-1, -2));
+
         draft = new EditText(activity);
         draft.setHint("在项目里提问或分享资料…");
         draft.setTextColor(colors.text);
         draft.setHintTextColor(colors.hint);
-        draft.setMinLines(1); draft.setMaxLines(4);
-        draft.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        draft.setHighlightColor(colors.highlight);
+        draft.setTextSize(16);
+        draft.setMinLines(1);
+        draft.setMaxLines(4);
+        draft.setMinHeight(dp(42));
+        draft.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        draft.setPadding(dp(4), dp(4), dp(4), dp(6));
+        draft.setBackground(null);
+        draft.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        draft.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         draft.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4000)});
         draft.setText(outbox == null ? prefs.getString(key + "draft", "") : outbox.optString("text"));
         draft.setSelection(draft.length());
-        composer.addView(draft);
+        ChatSurfaceUi.styleCursor(activity, draft, colors);
+        draft.setOnFocusChangeListener((v, focused) -> {
+            ChatSurfaceUi.styleComposerCard(activity, composer, colors, focused);
+            if (focused && scroll != null && transcript.getHeight() - scroll.getScrollY() - scroll.getHeight() < dp(140)) {
+                scroll.post(() -> scroll.scrollTo(0, Math.max(0, transcript.getHeight() - scroll.getHeight())));
+            }
+        });
+        composer.addView(draft, new LinearLayout.LayoutParams(-1, -2));
+
         LinearLayout actions = row();
-        recipients = button("@ 渠道", this::pickTargets);
-        actions.addView(recipients);
-        search = new CheckBox(activity);
-        search.setText("联网搜索"); search.setTextColor(colors.text);
-        search.setChecked(prefs.getBoolean(key + "search", false));
-        search.setOnClickListener(v -> prefs.edit().putBoolean(key + "search", search.isChecked()).apply());
-        actions.addView(search, weight());
-        send = button("发送", this::submit);
-        actions.addView(send);
-        composer.addView(actions);
+        actions.setPadding(0, dp(4), 0, 0);
+
+        recipients = ChatSurfaceUi.pillButton(activity, colors, "@ 渠道 ▾", false, false, this::pickTargets);
+        actions.addView(recipients, new LinearLayout.LayoutParams(-2, dp(38)));
+
+        webSearchBtn = ChatSurfaceUi.pillButton(activity, colors, "联网搜索", false, false, () -> {
+            searchOn = !searchOn;
+            prefs.edit().putBoolean(key + "search", searchOn).apply();
+            updateControls();
+        });
+        webSearchBtn.setCompoundDrawablePadding(dp(5));
+        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(-2, dp(38));
+        webLp.setMarginStart(dp(6));
+        actions.addView(webSearchBtn, webLp);
+
+        View spacer = new View(activity);
+        actions.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        send = ChatSurfaceUi.createSendButton(activity, colors, this::submit);
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        sendLp.setMarginStart(dp(6));
+        actions.addView(send, sendLp);
+
+        composer.addView(actions, new LinearLayout.LayoutParams(-1, -2));
         composer.setVisibility(View.GONE);
-        page.addView(composer);
-        page.setFocusableInTouchMode(true);
-        page.requestFocus();
+        LinearLayout.LayoutParams composerLp = new LinearLayout.LayoutParams(-1, -2);
+        composerLp.topMargin = dp(4);
+        page.addView(composer, composerLp);
+
+        page.addOnLayoutChangeListener((view, left, topY, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int maxLines = bottom - topY < dp(420) ? 2 : 4;
+            if (draft != null && draft.getMaxLines() != maxLines) draft.setMaxLines(maxLines);
+        });
+
         draft.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -158,9 +334,9 @@ final class ResearchRoomUi {
             }
             public void afterTextChanged(Editable value) {}
         });
-        dialog.setContentView(page);
+
         dialog.setOnDismissListener(x -> {
-            if (picker != null) { picker.dismiss(); picker = null; }
+            if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
             dialog = null;
             activity.syncHandler.removeCallbacks(reload);
             requestId = action = "";
@@ -169,13 +345,31 @@ final class ResearchRoomUi {
             catalog.clear();
             bindingErrors.clear();
         });
-        Window window = dialog.getWindow();
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-        window.setStatusBarColor(colors.canvasStart);
-        window.setNavigationBarColor(colors.canvasStart);
+
         dialog.show();
-        window.setLayout(-1, -1);
+        page.requestFocus();
+        updateControls();
         request("collab.list", new JSONObject());
+    }
+
+    private void toggleSearchBar() {
+        if (searchBar == null || historyFilter == null) return;
+        boolean open = searchBar.getVisibility() == View.GONE;
+        searchBar.setVisibility(open ? View.VISIBLE : View.GONE);
+        ChatSurfaceUi.styleHeaderIconButton(activity, searchToggleBtn, colors, UiIcon.Shape.SEARCH, open);
+        if (open) historyFilter.requestFocus();
+        else historyFilter.setText("");
+    }
+
+    private void showBanner(String message, boolean error) {
+        if (status == null) return;
+        if (message == null || message.trim().isEmpty()) {
+            status.setVisibility(View.GONE);
+            return;
+        }
+        status.setText(message);
+        ChatSurfaceUi.styleBanner(activity, status, colors, error);
+        status.setVisibility(View.VISIBLE);
     }
 
     private void request(String op, JSONObject payload) {
@@ -183,7 +377,7 @@ final class ResearchRoomUi {
         if (op.equals("collab.list")) dirty = false;
         requestId = UUID.randomUUID().toString();
         activity.js("researchRequest(" + JSONObject.quote(op) + "," + payload + "," + JSONObject.quote(requestId)
-            + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
+                + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
         updateControls();
     }
 
@@ -204,17 +398,17 @@ final class ResearchRoomUi {
             String error = e.optString("error", "请求失败");
             if (op.equals("collab.configureMember") && settingUp) {
                 JSONObject member = bindings.optJSONObject(nextBinding - 1);
-                bindingErrors.add(channelName(member.optString("deviceId")) + "（" + error + "）");
+                bindingErrors.add(channelName(member.optString("deviceId")) + "（" + ChatSurfaceUi.friendlyError(error) + "）");
                 configureNext();
                 return;
             }
             settingUp = false;
             if (op.equals("collab.room.send") && "room_delivery_unknown".equals(error)) {
-                status.setText("发送结果待确认，正在核对原消息。");
+                showBanner("发送结果待确认，正在自动核对原消息…", false);
                 schedule();
             } else {
                 if (op.equals("collab.room.send") && !"relay_disconnected".equals(error)) forgetOutbox(false);
-                status.setText("请求失败 · " + error + "。可点刷新重试。");
+                showBanner("请求失败 · " + ChatSurfaceUi.friendlyError(error) + "（可点右上角刷新重试）", true);
             }
             updateControls();
             return;
@@ -254,7 +448,7 @@ final class ResearchRoomUi {
 
     private void configureNext() {
         if (nextBinding < bindings.length()) {
-            status.setText("正在加入渠道 " + (nextBinding + 1) + " / " + bindings.length());
+            showBanner("正在加入渠道 " + (nextBinding + 1) + " / " + bindings.length() + "…", false);
             request("collab.configureMember", bindings.optJSONObject(nextBinding++));
             return;
         }
@@ -266,7 +460,9 @@ final class ResearchRoomUi {
         outbox = null;
         SharedPreferences.Editor edit = prefs.edit().remove(key + "outbox");
         if (clearDraft) {
-            restoring = true; draft.setText(""); restoring = false;
+            restoring = true;
+            if (draft != null) draft.setText("");
+            restoring = false;
             edit.remove(key + "draft");
         }
         edit.apply();
@@ -287,38 +483,67 @@ final class ResearchRoomUi {
     }
 
     private void render() {
+        if (dialog == null || directory == null) return;
         List<String> ids = members();
         targets.retainAll(ids);
         boolean owner = directory.optBoolean("canManageChannels");
-        boolean missing = project == null || ResearchProjectProvisioner.missingMembers(directory, project).length() > 0;
-        setup.setVisibility(owner && missing ? View.VISIBLE : View.GONE);
-        setup.setText(project == null ? "创建资料项目并加入渠道" : "补齐项目渠道");
+        int missingCount = project == null ? 0 : ResearchProjectProvisioner.missingMembers(directory, project).length();
+        boolean missing = project == null || missingCount > 0;
+
+        if (owner && missing) {
+            setupCard.setVisibility(View.VISIBLE);
+            setupHint.setText(project == null
+                    ? "创建一个团队共享的资料项目，并把已配置的助手渠道自动加入房间。"
+                    : "还有 " + missingCount + " 个可用助手渠道尚未加入本资料室，点击一键补齐。");
+            setupBtn.setText(project == null ? "创建资料项目并加入渠道" : "补齐项目渠道（+" + missingCount + "）");
+        } else {
+            setupCard.setVisibility(View.GONE);
+        }
         composer.setVisibility(project == null ? View.GONE : View.VISIBLE);
+
         if (project == null) {
+            headerSubtitle.setText("尚未创建资料项目");
             transcript.removeAllViews();
-            status.setText(owner ? "创建后，团队成员可在这里共同查资料。" : "团队尚未建立资料项目，请团队所有者创建。");
+            showBanner(owner ? "" : "团队尚未建立资料项目，请联系团队所有者创建。", false);
+            addEmptyCard("等待建立资料项目", owner
+                    ? "点击上方按钮创建资料项目后，团队成员与多位 AI 助手即可在此共同查资料。"
+                    : "资料项目创建完成后，可点击右上角刷新进入。");
+            updateControls();
             return;
         }
-        String info = ids.size() + " / " + catalog.size() + " 个渠道已加入";
+
+        String projectName = project.optString("name", "资料聊天室").trim();
+        headerSubtitle.setText(projectName + " · " + ids.size() + " / " + catalog.size() + " 渠道");
+
+        List<String> notices = new ArrayList<>();
         List<String> blocked = new ArrayList<>();
         JSONArray unbound = ResearchProjectProvisioner.unboundMembers(directory, project);
         for (int i = 0; i < unbound.length(); i++) {
             JSONObject agent = unbound.optJSONObject(i);
             if (agent != null) blocked.add(channelName(agent.optString("id")));
         }
-        if (!blocked.isEmpty()) info += " · 待绑定工作目录：" + android.text.TextUtils.join("、", blocked);
-        if (!bindingErrors.isEmpty()) info += " · 加入失败：" + android.text.TextUtils.join("、", bindingErrors);
+        if (!blocked.isEmpty()) notices.add("待绑定工作目录：" + TextUtils.join("、", blocked));
+        if (!bindingErrors.isEmpty()) notices.add("加入失败：" + TextUtils.join("、", bindingErrors));
+
         List<JSONObject> messages = rows(project, "roomMessages");
         messages.removeIf(message -> !message.optString("workspaceId").isEmpty());
         if (outbox != null) {
-            for (JSONObject item : messages) if (outbox.optString("messageId").equals(item.optString("id"))) { forgetOutbox(true); break; }
-            if (outbox != null) info += " · 上次发送尚未确认，可用原消息重试";
+            for (JSONObject item : messages) {
+                if (outbox.optString("messageId").equals(item.optString("id"))) { forgetOutbox(true); break; }
+            }
+            if (outbox != null) notices.add("上次发送待确认，可点击右侧「重试」重新发送原消息");
         }
-        status.setText(info);
+        if (!notices.isEmpty()) {
+            showBanner(TextUtils.join(" · ", notices), !bindingErrors.isEmpty());
+        } else {
+            showBanner("", false);
+        }
+
         int oldY = scroll.getScrollY();
         boolean atBottom = transcript.getChildCount() == 0 || !scroll.canScrollVertically(1);
         transcript.removeAllViews();
-        Map<String,List<JSONObject>> replies = new HashMap<>();
+
+        Map<String, List<JSONObject>> replies = new HashMap<>();
         for (JSONObject task : rows(project, "tasks")) {
             String id = task.optString("roomMessageId");
             if (!id.isEmpty()) {
@@ -326,97 +551,342 @@ final class ResearchRoomUi {
                 replies.get(id).add(task);
             }
         }
+
         String query = historyFilter.getText().toString().trim().toLowerCase(Locale.ROOT);
-        if (!query.isEmpty()) messages.removeIf(m -> {
-            if ((m.optString("authorName") + " " + m.optString("text")).toLowerCase(Locale.ROOT).contains(query)) return false;
-            for (JSONObject file : rows(m, "attachments")) if (file.optString("name").toLowerCase(Locale.ROOT).contains(query)) return false;
-            List<JSONObject> thread = replies.get(m.optString("id"));
-            if (thread != null) for (JSONObject reply : thread) {
-                String value = reply.optString("roomAgentName", channelName(reply.optString("targetDeviceId"))) + " " + reply.optString("result");
-                if (value.toLowerCase(Locale.ROOT).contains(query)) return false;
-            }
-            return true;
-        });
-        if (messages.isEmpty()) transcript.addView(label(query.isEmpty() ? "还没有资料，发个问题开始讨论。" : "没有找到匹配的讨论。", 15, false));
-        int start = Math.max(0, messages.size() - visibleCount);
-        if (start > 0) transcript.addView(button("查看更早的消息", () -> { visibleCount += 30; render(); }));
-        for (int i = start; i < messages.size(); i++) {
-            JSONObject m = messages.get(i);
-            LinearLayout card = column();
-            GradientDrawable bg = new GradientDrawable(); bg.setColor(colors.cardSurface); bg.setCornerRadius(dp(12));
-            card.setBackground(bg); card.setPadding(dp(12), dp(8), dp(12), dp(8));
-            card.addView(label(m.optString("authorName", "成员"), 14, true));
-            if (!m.optString("text").isEmpty()) card.addView(body(m.optString("text")));
-            for (JSONObject file : rows(m, "attachments")) {
-                String size = android.text.format.Formatter.formatShortFileSize(activity, file.optLong("size"));
-                Button open = button("附件 · " + file.optString("name") + " · " + size, this::openProjectFiles);
-                open.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                card.addView(open);
-            }
-            List<JSONObject> thread = replies.get(m.optString("id"));
-            if (thread != null) for (JSONObject task : thread) {
-                String who = task.optString("roomAgentName", channelName(task.optString("targetDeviceId")));
-                TextView head = label("↳ " + who + " · " + taskStatus(task.optString("status")), 13, true);
-                head.setTextColor(colors.accent); card.addView(head);
-                if (!task.optString("result").isEmpty()) card.addView(body(task.optString("result")));
-            }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(8);
-            transcript.addView(card, lp);
+        if (!query.isEmpty()) {
+            messages.removeIf(m -> {
+                if ((m.optString("authorName") + " " + m.optString("text")).toLowerCase(Locale.ROOT).contains(query)) return false;
+                for (JSONObject file : rows(m, "attachments")) {
+                    if (file.optString("name").toLowerCase(Locale.ROOT).contains(query)) return false;
+                }
+                List<JSONObject> thread = replies.get(m.optString("id"));
+                if (thread != null) for (JSONObject reply : thread) {
+                    String value = reply.optString("roomAgentName", channelName(reply.optString("targetDeviceId")))
+                            + " " + reply.optString("result");
+                    if (value.toLowerCase(Locale.ROOT).contains(query)) return false;
+                }
+                return true;
+            });
         }
+
+        if (messages.isEmpty()) {
+            addEmptyCard(
+                    query.isEmpty() ? "开始你的第一条资料讨论" : "没有找到匹配的记录",
+                    query.isEmpty()
+                            ? "直接在下方提问，默认直答助手会自动回复；也可以点「@ 渠道」一次邀请最多 4 位助手。"
+                            : "试试换一个关键词，或清空顶部查找框查看全部讨论。");
+        } else {
+            int start = Math.max(0, messages.size() - visibleCount);
+            if (start > 0) {
+                Button olderBtn = ChatSurfaceUi.pillButton(activity, colors,
+                        "查看更早的讨论（还有 " + start + " 条）", false, false, () -> {
+                            visibleCount += 30;
+                            render();
+                        });
+                LinearLayout.LayoutParams olderLp = new LinearLayout.LayoutParams(-2, -2);
+                olderLp.gravity = Gravity.CENTER_HORIZONTAL;
+                olderLp.topMargin = dp(4);
+                olderLp.bottomMargin = dp(10);
+                transcript.addView(olderBtn, olderLp);
+            }
+            for (int i = start; i < messages.size(); i++) {
+                addDiscussionCard(messages.get(i), replies.get(messages.get(i).optString("id")));
+            }
+        }
+
         scroll.post(() -> {
             if (dialog == null) return;
-            if (atBottom) scroll.scrollTo(0, transcript.getHeight()); else scroll.scrollTo(0, oldY);
+            if (atBottom) scroll.scrollTo(0, Math.max(0, transcript.getHeight() - scroll.getHeight()));
+            else scroll.scrollTo(0, oldY);
         });
         updateControls();
+    }
+
+    private void addEmptyCard(String heading, String detail) {
+        LinearLayout card = column();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(20), dp(24), dp(20), dp(24));
+        card.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 20));
+
+        TextView iconBadge = ChatSurfaceUi.avatarBadge(activity, "#", colors.selectedSurface, colors.accent, 44);
+        card.addView(iconBadge, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        TextView title = new TextView(activity);
+        title.setText(heading);
+        title.setTextSize(16.5f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(colors.text);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, -2);
+        tLp.topMargin = dp(12);
+        card.addView(title, tLp);
+
+        TextView copy = new TextView(activity);
+        copy.setText(detail);
+        copy.setTextSize(13.5f);
+        copy.setTextColor(colors.muted);
+        copy.setGravity(Gravity.CENTER);
+        copy.setLineSpacing(dp(4), 1f);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
+        cLp.topMargin = dp(6);
+        card.addView(copy, cLp);
+
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.topMargin = dp(20);
+        transcript.addView(card, cardLp);
+    }
+
+    private void addDiscussionCard(JSONObject message, List<JSONObject> thread) {
+        LinearLayout card = column();
+        card.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 18));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        // Author header
+        String author = message.optString("authorName", "成员");
+        LinearLayout postHead = row();
+        TextView avatar = ChatSurfaceUi.avatarBadge(activity, author, colors.selectedSurface, colors.accent, 26);
+        postHead.addView(avatar, new LinearLayout.LayoutParams(dp(26), dp(26)));
+
+        TextView authorView = new TextView(activity);
+        authorView.setText(author);
+        authorView.setTextSize(14);
+        authorView.setTypeface(Typeface.DEFAULT_BOLD);
+        authorView.setTextColor(colors.text);
+        authorView.setSingleLine();
+        authorView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        aLp.setMarginStart(dp(8));
+        postHead.addView(authorView, aLp);
+
+        String stamp = ChatSurfaceUi.formatTime(message.optLong("createdAt", 0L));
+        if (!stamp.isEmpty()) {
+            TextView timeView = new TextView(activity);
+            timeView.setText(stamp);
+            timeView.setTextSize(11);
+            timeView.setTextColor(colors.hint);
+            postHead.addView(timeView);
+        }
+        card.addView(postHead, new LinearLayout.LayoutParams(-1, -2));
+
+        // Message body
+        String text = message.optString("text");
+        if (!text.isEmpty()) {
+            TextView postBody = bodyText(text, colors.text);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(-1, -2);
+            bLp.topMargin = dp(8);
+            card.addView(postBody, bLp);
+        }
+
+        // Attachment chips
+        for (JSONObject file : rows(message, "attachments")) {
+            String size = android.text.format.Formatter.formatShortFileSize(activity, file.optLong("size"));
+            Button chip = ChatSurfaceUi.pillButton(activity, colors,
+                    file.optString("name") + " · " + size + "  ›", false, false, this::openProjectFiles);
+            chip.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            chip.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            chip.setCompoundDrawablesRelative(ChatSurfaceUi.icon(activity, UiIcon.Shape.PAPERCLIP, colors.accent, 15), null, null, null);
+            chip.setCompoundDrawablePadding(dp(7));
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
+            fLp.topMargin = dp(8);
+            card.addView(chip, fLp);
+        }
+
+        // Nested AI replies with semantic status badges
+        if (thread != null && !thread.isEmpty()) {
+            for (JSONObject task : thread) {
+                card.addView(buildReplyBlock(task));
+            }
+        }
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
+        transcript.addView(card, lp);
+    }
+
+    private View buildReplyBlock(JSONObject task) {
+        String who = task.optString("roomAgentName", channelName(task.optString("targetDeviceId")));
+        String taskStatusCode = task.optString("status");
+        boolean failed = "failed".equals(taskStatusCode);
+        boolean active = "running".equals(taskStatusCode) || "queued".equals(taskStatusCode);
+        boolean done = "completed".equals(taskStatusCode);
+
+        int toneColor = failed ? colors.error : active ? colors.connecting : done ? colors.online : colors.muted;
+        int fill = failed ? colors.errorSurface : colors.statusSurface;
+        int stroke = failed ? colors.errorBorder : colors.softBorder;
+
+        LinearLayout outer = row();
+        outer.setBackground(ChatSurfaceUi.rounded(activity, fill, stroke, 13));
+        outer.setPadding(dp(10), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(-1, -2);
+        outerLp.topMargin = dp(10);
+        outer.setLayoutParams(outerLp);
+
+        // Left semantic accent indicator bar
+        View accentBar = new View(activity);
+        accentBar.setBackground(ChatSurfaceUi.rounded(activity, toneColor, Color.TRANSPARENT, 3));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(3), -1);
+        barLp.setMarginEnd(dp(10));
+        outer.addView(accentBar, barLp);
+
+        LinearLayout content = column();
+        LinearLayout head = row();
+
+        TextView agentBadge = ChatSurfaceUi.avatarBadge(activity, who,
+                ChatSurfaceUi.withAlpha(toneColor, 34), toneColor, 20);
+        head.addView(agentBadge, new LinearLayout.LayoutParams(dp(20), dp(20)));
+
+        TextView nameView = new TextView(activity);
+        nameView.setText(who);
+        nameView.setTextSize(13.5f);
+        nameView.setTypeface(Typeface.DEFAULT_BOLD);
+        nameView.setTextColor(failed ? colors.error : colors.text);
+        nameView.setSingleLine();
+        nameView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        nLp.setMarginStart(dp(7));
+        nLp.setMarginEnd(dp(6));
+        head.addView(nameView, nLp);
+
+        head.addView(ChatSurfaceUi.statusPill(activity, taskStatus(taskStatusCode),
+                ChatSurfaceUi.withAlpha(toneColor, 32), toneColor, Color.TRANSPARENT));
+        content.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        String result = task.optString("result");
+        if (!result.isEmpty()) {
+            TextView replyBody = bodyText(result, failed ? colors.error : colors.text);
+            replyBody.setTextSize(15);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+            rLp.topMargin = dp(6);
+            content.addView(replyBody, rLp);
+        } else if (active) {
+            TextView pendingHint = new TextView(activity);
+            pendingHint.setText("queued".equals(taskStatusCode) ? "已进入队列，等待助手响应…" : "正在整理资料并生成回复…");
+            pendingHint.setTextSize(13.5f);
+            pendingHint.setTextColor(colors.muted);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, -2);
+            pLp.topMargin = dp(5);
+            content.addView(pendingHint, pLp);
+        } else if (failed) {
+            String err = task.optString("error");
+            TextView failHint = new TextView(activity);
+            failHint.setText("回复失败：" + ChatSurfaceUi.friendlyError(err));
+            failHint.setTextSize(13.5f);
+            failHint.setTextColor(colors.error);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
+            fLp.topMargin = dp(5);
+            content.addView(failHint, fLp);
+        }
+
+        outer.addView(content, new LinearLayout.LayoutParams(0, -2, 1f));
+        return outer;
     }
 
     private void pickTargets() {
         final Dialog room = dialog;
         final String openedKey = key;
         List<String> ids = members();
-        String[] names = new String[ids.size()]; boolean[] checked = new boolean[ids.size()];
+        if (ids.isEmpty()) return;
+        if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
+
         LinkedHashSet<String> picked = new LinkedHashSet<>(targets);
-        for (int i = 0; i < ids.size(); i++) {
-            String id = ids.get(i);
-            JSONObject agent = catalog.get(id);
-            names[i] = channelName(id) + (agent.optBoolean("online") ? "" : " · 离线") + (agent.optBoolean("webSearch") ? " · 可联网" : "");
-            checked[i] = picked.contains(id);
-        }
-        picker = new AlertDialog.Builder(room.getContext()).setTitle("选择回复渠道（最多 4 个）")
-            .setMultiChoiceItems(names, checked, (box, i, on) -> {
-                String id = ids.get(i);
-                if (!on) picked.remove(id);
-                else if (picked.size() < 4) picked.add(id);
-                else { ((AlertDialog)box).getListView().setItemChecked(i, false); Toast.makeText(activity, "一次最多选择 4 个渠道", Toast.LENGTH_SHORT).show(); }
-            }).setNegativeButton("取消", null).setPositiveButton("确定", (box, w) -> {
-                if (room != dialog || !room.isShowing() || !openedKey.equals(key)) return;
-                targets.clear(); targets.addAll(picked);
-                prefs.edit().putStringSet(key + "targets", new LinkedHashSet<>(targets)).apply();
-                updateControls();
-            }).create();
-        picker.setOnDismissListener(box -> { if (picker == box) picker = null; });
-        picker.show();
+        DialogUi.Sheet sheet = activity.popupUi.create("资料聊天室", "选择回复渠道", "最多选择 4 个渠道；不选则由默认直答助手自动回复。");
+        pickerSheet = sheet;
+        sheet.dialog.setOnDismissListener(ignored -> { if (pickerSheet == sheet) pickerSheet = null; });
+
+        LinearLayout listBox = column();
+        sheet.content.addView(listBox, new LinearLayout.LayoutParams(-1, -2));
+
+        Runnable[] draw = new Runnable[1];
+        draw[0] = () -> {
+            listBox.removeAllViews();
+            for (String id : ids) {
+                JSONObject agent = catalog.get(id);
+                boolean onlineAgent = agent != null && agent.optBoolean("online");
+                boolean webCapable = agent != null && agent.optBoolean("webSearch");
+                String detail = (onlineAgent ? "在线" : "离线") + (webCapable ? " · 支持联网搜索" : "");
+                boolean selected = picked.contains(id);
+                listBox.addView(activity.popupUi.actionCard(channelName(id), detail, selected, () -> {
+                    if (selected) {
+                        picked.remove(id);
+                    } else if (picked.size() < 4) {
+                        picked.add(id);
+                    } else {
+                        Toast.makeText(activity, "一次最多选择 4 个渠道", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    draw[0].run();
+                }));
+            }
+        };
+        draw[0].run();
+
+        sheet.setSecondary("清空选择", () -> {
+            picked.clear();
+            draw[0].run();
+        });
+        sheet.setPrimary("确定", () -> {
+            sheet.dismiss();
+            if (room != dialog || !room.isShowing() || !openedKey.equals(key)) return;
+            targets.clear();
+            targets.addAll(picked);
+            prefs.edit().putStringSet(key + "targets", new LinkedHashSet<>(targets)).apply();
+            updateControls();
+        });
+        sheet.show();
     }
 
     private void openProjectFiles() {
+        if (project == null) return;
         android.net.Uri link = android.net.Uri.parse(origin).buildUpon().path("/workspace")
                 .appendQueryParameter("project", project.optString("id")).build();
         try { activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, link)); }
-        catch (android.content.ActivityNotFoundException e) { status.setText("请安装浏览器以打开项目附件。"); }
+        catch (android.content.ActivityNotFoundException e) { showBanner("请安装浏览器以打开项目附件。", true); }
     }
 
     private void updateControls() {
         if (dialog == null || send == null) return;
         boolean locked = outbox != null, writing = requestId.length() > 0 && !action.equals("collab.list");
         draft.setEnabled(!locked && !writing);
-        recipients.setEnabled(!locked && !writing && !members().isEmpty());
-        recipients.setText(targets.isEmpty() ? "@ 渠道" : "@ " + targets.size() + " 个渠道");
+
+        boolean canPick = !locked && !writing && !members().isEmpty();
+        recipients.setEnabled(canPick);
+        boolean hasTargets = !targets.isEmpty();
+        if (!hasTargets) {
+            recipients.setText("@ 渠道 ▾");
+            targetSummary.setText("默认由直答助手回复 · 点下方 @ 渠道指定成员");
+            targetSummary.setTextColor(colors.muted);
+        } else {
+            List<String> names = new ArrayList<>();
+            for (String id : targets) names.add(channelName(id));
+            recipients.setText(targets.size() == 1 ? "@ " + names.get(0) + " ▾" : "@ " + targets.size() + " 个渠道 ▾");
+            targetSummary.setText("已选回复渠道：" + TextUtils.join("、", names));
+            targetSummary.setTextColor(colors.accent);
+        }
+        ChatSurfaceUi.stylePillButton(activity, recipients, colors, false, hasTargets, canPick);
+
         boolean capable = !targets.isEmpty();
-        for (String id : targets) if (!catalog.containsKey(id) || !catalog.get(id).optBoolean("webSearch")) capable = false;
-        if (project != null) search.setChecked(capable && prefs.getBoolean(key + "search", false));
-        search.setEnabled(capable && !writing && !locked);
-        send.setText(locked ? "重试" : "发送");
-        send.setEnabled(project != null && ready && requestId.isEmpty() && !draft.getText().toString().trim().isEmpty());
+        for (String id : targets) {
+            if (!catalog.containsKey(id) || !catalog.get(id).optBoolean("webSearch")) capable = false;
+        }
+        boolean activeSearch = capable && searchOn;
+        boolean searchEnabled = capable && !writing && !locked;
+        webSearchBtn.setEnabled(searchEnabled);
+        ChatSurfaceUi.stylePillButton(activity, webSearchBtn, colors, false, activeSearch, searchEnabled);
+        webSearchBtn.setCompoundDrawablesRelative(
+                ChatSurfaceUi.icon(activity, UiIcon.Shape.GLOBE,
+                        !searchEnabled ? colors.hint : activeSearch ? colors.accent : colors.muted, 15),
+                null, null, null);
+
+        boolean canSend = project != null && ready && requestId.isEmpty()
+                && !draft.getText().toString().trim().isEmpty();
+        send.setEnabled(canSend);
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) send.getLayoutParams();
+        int desiredWidth = locked ? -2 : dp(44);
+        if (lp != null && lp.width != desiredWidth) {
+            lp.width = desiredWidth;
+            send.setLayoutParams(lp);
+        }
+        ChatSurfaceUi.styleSendButton(activity, send, colors, canSend, locked);
     }
 
     private void submit() {
@@ -426,13 +896,13 @@ final class ResearchRoomUi {
             if (text.isEmpty()) return;
             try {
                 outbox = new JSONObject().put("projectId", project.getString("id")).put("messageId", UUID.randomUUID().toString())
-                    .put("text", text).put("targetDeviceIds", new JSONArray(targets));
-                if (search.isChecked()) outbox.put("webSearch", true);
+                        .put("text", text).put("targetDeviceIds", new JSONArray(targets));
+                if (webSearchBtn.isEnabled() && searchOn) outbox.put("webSearch", true);
             } catch (JSONException e) { throw new IllegalStateException(e); }
             prefs.edit().putString(key + "outbox", outbox.toString()).apply();
         }
         if (project.optString("id").equals(outbox.optString("projectId"))) request("collab.room.send", outbox);
-        else { forgetOutbox(false); status.setText("项目已变更，请重新选择渠道并发送。"); updateControls(); }
+        else { forgetOutbox(false); showBanner("项目已变更，请重新选择渠道并发送。", true); updateControls(); }
     }
 
     private static String taskStatus(String status) {
@@ -445,33 +915,28 @@ final class ResearchRoomUi {
             default: return status;
         }
     }
+
     private static List<JSONObject> rows(JSONObject obj, String field) {
         List<JSONObject> result = new ArrayList<>();
         JSONArray items = obj.optJSONArray(field);
-        if (items != null) for (int i = 0; i < items.length(); i++) if (items.optJSONObject(i) != null) result.add(items.optJSONObject(i));
+        if (items != null) for (int i = 0; i < items.length(); i++) {
+            if (items.optJSONObject(i) != null) result.add(items.optJSONObject(i));
+        }
         return result;
     }
-    private TextView body(String text) {
-        TextView view = label(text, 16, false);
-        view.setTextIsSelectable(true); view.setLinkTextColor(colors.accent);
-        Linkify.addLinks(view, Linkify.WEB_URLS);
-        return view;
-    }
-    private TextView label(String text, int size, boolean bold) {
+
+    private TextView bodyText(String text, int color) {
         TextView view = new TextView(activity);
-        view.setText(text); view.setTextSize(size); view.setTextColor(colors.text);
-        if (bold) view.setTypeface(null, Typeface.BOLD);
-        view.setPadding(0, dp(4), 0, dp(4));
+        view.setTextSize(15.5f);
+        view.setTextColor(color);
+        view.setLineSpacing(dp(4), 1.05f);
+        view.setTextIsSelectable(true);
+        view.setHighlightColor(colors.highlight);
+        ChatSurfaceUi.applyLinks(activity, view, text, colors.accent);
         return view;
     }
-    private Button button(String name, Runnable click) {
-        Button b = new Button(activity, null, android.R.attr.borderlessButtonStyle);
-        b.setText(name); b.setTextColor(colors.accent); b.setAllCaps(false);
-        b.setMinWidth(0); b.setMinimumWidth(0); b.setOnClickListener(v -> click.run());
-        return b;
-    }
+
     private LinearLayout column() { LinearLayout l = new LinearLayout(activity); l.setOrientation(LinearLayout.VERTICAL); return l; }
     private LinearLayout row() { LinearLayout l = new LinearLayout(activity); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0,-2,1); }
     private int dp(int n) { return activity.dp(n); }
 }

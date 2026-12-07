@@ -213,9 +213,14 @@ final class ModelUi {
         String title = modelName(option, model);
         Button picker = toolbarButton("", "选择模型", () -> { choosingModel = true; render(); });
         picker.setEnabled(requestId == null);
-        picker.setTextSize(13);
+        picker.setTextSize(13.5f);
         picker.setTextColor(palette.text);
-        toolbar.addView(picker, new LinearLayout.LayoutParams(0, -2, 1));
+        picker.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        picker.setBackground(ChatSurfaceUi.ripple((MainActivity) context, palette, palette.buttonSurface, palette.border, 14));
+        LinearLayout.LayoutParams pickerLp = new LinearLayout.LayoutParams(0, -2, 1);
+        pickerLp.setMarginStart(ui.dp(6));
+        pickerLp.setMarginEnd(ui.dp(6));
+        toolbar.addView(picker, pickerLp);
         String standard = chooseEffort(option, value(option, "defaultReasoningEffort"));
         int initial = Math.max(0, levels.indexOf(effort));
         ReasoningSeekBar slider = new ReasoningSeekBar(context, palette, Math.max(0, levels.size() - 1), initial, effort);
@@ -226,7 +231,7 @@ final class ModelUi {
         TextView detail = ui.label("");
         Runnable showSelection = () -> {
             String label = effort.isEmpty() ? "默认" : effortName(effort);
-            SpannableString heading = new SpannableString(label + "\n" + title + " ›");
+            SpannableString heading = new SpannableString(label + "\n" + title + "  ▾");
             int accent = ReasoningSeekBar.isPeak(effort) ? (palette.day ? 0xff753caa : 0xffc792ea)
                     : (palette.day ? 0xff2458a5 : 0xff82aaff);
             heading.setSpan(new ForegroundColorSpan(accent), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);

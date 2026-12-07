@@ -6,20 +6,22 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 /** Native line icons drawn at the same optical size across the chat controls. */
 final class UiIcon extends Drawable {
-    enum Shape { SESSIONS, MORE, TERMINAL, SEND, DOT, CHEVRON_DOWN }
+    enum Shape { SESSIONS, MORE, TERMINAL, SEND, DOT, CHEVRON_DOWN, BACK, SEARCH, REFRESH, GLOBE, PAPERCLIP }
 
     private final Shape shape;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final RectF arcBounds = new RectF();
 
     UiIcon(Shape shape, int color) {
         this.shape = shape;
         paint.setColor(color);
-        paint.setStrokeWidth(1.7f);
+        paint.setStrokeWidth(1.75f);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
 
@@ -39,6 +41,29 @@ final class UiIcon extends Drawable {
             path.moveTo(6.5f, 9.5f);
             path.lineTo(12, 15);
             path.lineTo(17.5f, 9.5f);
+        } else if (shape == Shape.BACK) {
+            path.moveTo(14.5f, 6.5f);
+            path.lineTo(9, 12);
+            path.lineTo(14.5f, 17.5f);
+        } else if (shape == Shape.SEARCH) {
+            path.moveTo(15.6f, 15.6f);
+            path.lineTo(19.5f, 19.5f);
+        } else if (shape == Shape.REFRESH) {
+            path.moveTo(18.5f, 5.5f);
+            path.lineTo(18.5f, 10f);
+            path.lineTo(14f, 10f);
+        } else if (shape == Shape.GLOBE) {
+            path.moveTo(4.5f, 12f);
+            path.lineTo(19.5f, 12f);
+        } else if (shape == Shape.PAPERCLIP) {
+            path.moveTo(16.5f, 8.5f);
+            path.lineTo(9.8f, 15.2f);
+            path.quadTo(8.2f, 16.8f, 6.6f, 15.2f);
+            path.quadTo(5f, 13.6f, 6.6f, 12f);
+            path.lineTo(14.2f, 4.4f);
+            path.quadTo(16.8f, 1.8f, 19.4f, 4.4f);
+            path.quadTo(22f, 7f, 19.4f, 9.6f);
+            path.lineTo(11.6f, 17.4f);
         }
     }
 
@@ -60,6 +85,18 @@ final class UiIcon extends Drawable {
             if (shape == Shape.SESSIONS) {
                 canvas.drawRoundRect(3.5f, 5, 20.5f, 19, 2.75f, 2.75f, paint);
                 canvas.drawLine(10, 5, 10, 19, paint);
+            } else if (shape == Shape.SEARCH) {
+                canvas.drawCircle(10.8f, 10.8f, 6f, paint);
+                canvas.drawPath(path, paint);
+            } else if (shape == Shape.REFRESH) {
+                arcBounds.set(5.5f, 5.5f, 18.5f, 18.5f);
+                canvas.drawArc(arcBounds, 28f, 292f, false, paint);
+                canvas.drawPath(path, paint);
+            } else if (shape == Shape.GLOBE) {
+                canvas.drawCircle(12f, 12f, 7.5f, paint);
+                arcBounds.set(8.4f, 4.5f, 15.6f, 19.5f);
+                canvas.drawOval(arcBounds, paint);
+                canvas.drawPath(path, paint);
             } else {
                 canvas.drawPath(path, paint);
             }
