@@ -6,6 +6,8 @@ import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { CollaborationRoom, type RoomAgent } from './collaboration-room';
 import { publicationIssue } from './room-publication';
 import { PublicationWorkbench } from './publication-workbench';
+import { OrcaWorkspaceDock } from './orca-workspace-dock';
+import { OrcaWorktreeInspector } from './orca-worktree-inspector';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
 import { BotArkPanel } from './botark-panel';
@@ -260,6 +262,9 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     const section = new URLSearchParams(window.location?.search).get('section');
     return !runId && (section === 'room' || section === 'tasks' || section === 'settings') ? section : 'runs';
   });
+  const [dock, setDock] = useState<{ primary: 'runs' | 'room'; focusRequest: number }>(() => ({
+    primary: tab === 'room' ? 'room' : 'runs', focusRequest: 0,
+  }));
   const [taskDraft, setTaskDraft] = useState<{ text: string; target?: string }>();
   const titleField = useRef<HTMLInputElement>(null);
   const [fileIds, setFileIds] = useState<string[]>([]);
@@ -342,6 +347,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     setRunId(id);
     setRunExecution(section === 'execution');
     setTab('runs');
+    setDock(previous => ({ primary: 'runs', focusRequest: previous.focusRequest + 1 }));
     if (!window.location?.href) return;
     const url = new URL(window.location.href);
     url.searchParams.delete('section');
@@ -354,6 +360,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   function selectTab(value: ProjectSection) {
     if (value === 'runs' && runId) { openRun(runId, runExecution ? 'execution' : undefined); return; }
     setTab(value);
+    if (value === 'runs' || value === 'room') setDock(previous => ({ primary: value, focusRequest: previous.focusRequest + 1 }));
     if (!window.location?.href) return;
     const url = new URL(window.location.href);
     url.searchParams.delete('run');
@@ -372,14 +379,20 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
         .map(([value, label]) => <button key={value} data-section={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => selectTab(value)}>
           {label}</button>)}
     </nav>, navSlot)}
-    <div className="workspace-room-pane" hidden={tab !== 'room'}><CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit} assign={assignMessage}
-      configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined} openRun={openRun} request={request}
-      useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }}
-      agents={projectAgents} /></div>
-    {tab === 'runs' && <PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={projectAgents} busy={busy} viewerId={viewerId} initialExecution={runExecution}
-      selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch} openSection={selectTab}
-      navWidth={navWidth} resizeNav={setNavWidth}
-      request={request} attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
+    <div className="workspace-dock-region" hidden={tab !== 'runs' && tab !== 'room'}>
+      <OrcaWorkspaceDock projectId={project.id} primary={dock.primary} focusRequest={dock.focusRequest}
+        run={<PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={projectAgents} busy={busy} viewerId={viewerId}
+          initialExecution={runExecution} selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch}
+          openSection={selectTab} navWidth={navWidth} resizeNav={setNavWidth} request={request}
+          attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
+        room={<div className="workspace-room-pane">
+          <CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit}
+            assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
+            openRun={openRun} request={request} agents={projectAgents}
+            useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }} />
+        </div>}
+        inspect={<OrcaWorktreeInspector project={project} request={request} selectedRunId={runId || undefined} name={name} />} />
+    </div>
     <section className="workspace-form-pane" hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
       loadPatch={loadPatch}

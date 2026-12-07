@@ -93,6 +93,7 @@
 .workspace-page:not([data-workspace-view='board']) .collab-body { max-width: 1100px; padding: 10px 16px 18px; }
 .workspace-page .collab-body > * { flex: none; }
 .workspace-page .collab-body > :is([role='alert'], [role='status']) { margin: 6px 14px; }
+.workspace-page .collab-body:has(> .workspace-dock-region:not([hidden])) { overflow: hidden; scrollbar-gutter: auto; }
 .workspace-page .workspace-room-pane:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workspace-page .workspace-form-pane,
 .workspace-page[data-workspace-view='board'] .collab-body > form.collab-section {
@@ -254,6 +255,13 @@
   .workspace-back-label { display: none; }
   .workspace-page .collab-body { padding-bottom: var(--app-safe-bottom, env(safe-area-inset-bottom)); }
   .workspace-page:not([data-workspace-view='board']) .collab-body { padding-inline: 10px; }
+  .workspace-page .room-composer textarea,
+  .workspace-page .collab-section input:not([type=checkbox]),
+  .workspace-page .collab-section textarea,
+  .workspace-page .collab-section select { font-size: 16px; }
+  .workspace-page .room-actions button { min-height: 34px; }
+}
+@container orca-pane (max-width: 740px) {
   .project-room { display: flex; flex-direction: column; }
   .room-conversation { height: auto; }
   .room-heading { padding: 5px 9px; }
@@ -263,12 +271,7 @@
   .room-history { padding: 12px 8px; flex: 1 1 0; min-height: 64px; }
   .room-response { margin-inline-start: 7px; padding-inline-start: 7px; }
   .room-composer { width: calc(100% - 14px); margin: 0 auto 7px; padding: 6px 8px; }
-  .workspace-page .room-composer textarea,
-  .workspace-page .collab-section input:not([type=checkbox]),
-  .workspace-page .collab-section textarea,
-  .workspace-page .collab-section select { font-size: 16px; }
   .workspace-page .room-composer textarea { field-sizing: content; min-height: 40px; max-height: min(104px, 24vh); }
-  .workspace-page .room-actions button { min-height: 34px; }
 }
 @media (max-width: 740px) and (max-height: 580px) {
   .workspace-head-inner { min-height: 42px; }
