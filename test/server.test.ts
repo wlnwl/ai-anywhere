@@ -418,6 +418,35 @@ test('published goals wait for their author to confirm before API work and indep
   assert.ok(done.project.tasks.every((row: { publicationId?: string; status: string }) => row.publicationId === messageId && row.status === 'completed'));
 });
 
+test('only the approved connector supplies Bot models and project host; missing capabilities cannot run a pinned turn', async t => {
+  const relay = createBridgeServer({ connectorToken: TOKEN, requireAccount: true });
+  t.after(() => relay.close());
+  const address = await relay.listen(0, '127.0.0.1'), url = 'ws://127.0.0.1:' + address.port + '/ws';
+  const registry = relay.deviceRegistry;
+  const setup = await authenticateSocket({ url, role: 'client', registry });
+  assert.equal((await rpc(setup.socket, 'team.bootstrap', { username: 'owner', password: 'fixture owner password' })).ok, true);
+  const { socket: client } = await authenticateSocket({ url, role: 'client', registry, identity: setup.identity });
+  const { socket: connector } = await authenticateSocket({ url, role: 'connector', registry, deviceId: 'worker', token: TOKEN });
+  const projectId = (await rpc(client, 'collab.createProject', { name: 'Team' })).data.project.id;
+  const caps = { runtimeName: 'codex', botHost: 'repo.example', botModels: [{ id: 'fast', label: 'Fast', efforts: ['low', 'high'] }] };
+  const catalog = async () => (await rpc(client, 'collab.list', { projectId })).data.agentCatalog.find((row: { id: string }) => row.id === 'worker');
+  assert.equal((await rpc(connector, 'collab.claim', { ...caps, botModels: [{ id: '', efforts: [] }] })).error, 'invalid_bot_model_catalog');
+  assert.equal((await rpc(connector, 'collab.claim', caps)).ok, true);
+  assert.equal((await catalog()).host, undefined);
+  assert.equal((await rpc(client, 'collab.configureMember', { projectId, deviceId: 'worker', workspace: '/repo', enabled: true })).ok, true);
+  assert.deepEqual((await catalog()).botModels, caps.botModels);
+  assert.equal((await catalog()).host, 'repo.example');
+  const bot = { projectId, name: 'Reviewer', routeId: 'worker', model: 'fast', reasoningEffort: 'high' };
+  assert.equal((await rpc(client, 'collab.saveBot', { ...bot, model: 'other' })).error, 'collab_bot_model_unavailable');
+  const { id } = (await rpc(client, 'collab.saveBot', bot)).data.project.bots[0];
+  const post = await rpc(client, 'collab.room.send', { projectId, messageId: crypto.randomUUID(), text: 'Check this', targetDeviceIds: [id] });
+  assert.equal(post.ok, true);
+  const turn = await rpc(connector, 'collab.claim', { runtimeName: 'codex', botHost: 'wrong\nhost' });
+  assert.equal(turn.data.assignment, null);
+  assert.equal((await catalog()).host, undefined);
+  assert.equal((await rpc(client, 'collab.list')).data.projects[0].tasks[0].result, 'collab_bot_model_unavailable');
+});
+
 test('native publication dispatch uses the signed connector’s current project workspace and pinned Git revision', async t => {
   const relay = createBridgeServer({ connectorToken: TOKEN });
   t.after(() => relay.close());

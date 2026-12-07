@@ -13,8 +13,8 @@ import { defaultRoomResponders, resolveRoomMentions, roomAgentCalls, type AgentM
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
-import { projectRoomBots } from '../shared/project-bots.js';
-import type { ProjectBot } from '../shared/collaboration.js';
+import { botSelectionIssue, projectRoomBots } from '../shared/project-bots.js';
+import type { BotModelOption, ProjectBot, ProjectWorkspace } from '../shared/collaboration.js';
 
 const RESULT_BYTES = 32 * 1024;
 const ROOM_BYTES = 1024 * 1024;
@@ -55,7 +55,8 @@ function roomTask(messageId: string, callerName: string, agent: AgentMentionTarg
   const now = Date.now();
   return { id: randomUUID(), roomMessageId: messageId, roomAgentName: agent.roomName ?? agent.name, ...(webSearch && { webSearch }),
     title: 'Group chat · ' + callerName, instructions, targetDeviceId: agent.bot?.routeId ?? agent.id, worktreeMode: 'off',
-    ...(agent.bot && { roomBotId: agent.bot.id, scope: agent.bot.instructions }),
+    ...(agent.bot && { roomBotId: agent.bot.id, scope: agent.bot.instructions,
+      ...(agent.bot.model && { botModel: agent.bot.model }), ...(agent.bot.reasoningEffort && { botReasoningEffort: agent.bot.reasoningEffort }) }),
     workspaceEdits: false, status: 'queued', deviceId: null, fileIds: [], result: '', createdAt: now, updatedAt: now };
 }
 
@@ -117,6 +118,31 @@ function getProject(state: BoardState, id: unknown) {
   const project = state.projects.find(item => item.id === id);
   if (!project) throw new Error('collab_project_not_found');
   return project;
+}
+
+function projectWorkspace(project: CollabProject, workspaceId: unknown) {
+  if (workspaceId === undefined) return undefined;
+  const workspace = project.workspaces?.find(item => item.id === workspaceId);
+  if (!workspace) throw new Error('collab_workspace_not_found');
+  return workspace;
+}
+
+// Targets have already passed project membership and connector identity checks in roomTargets.
+function workspaceAgent(workspace: ProjectWorkspace, targets: ReturnType<typeof roomTargets>, bindings: Record<string, string>) {
+  const { routeId, agentId } = workspace;
+  if (!routeId && !agentId) return;
+  const route = targets.find(target => target.id === routeId && !target.bot && !target.id.startsWith('api:'));
+  if (!route) throw new Error('collab_workspace_host_unavailable');
+  const boundHost = bindings[workspace.id + ':host'];
+  if (boundHost && boundHost !== bindings['route:' + route.id]) throw new Error('collab_workspace_host_unavailable');
+  if (!agentId) return;
+  const agent = targets.find(target => target.id === agentId);
+  const agentRoute = agent?.bot?.routeId ?? agent?.id;
+  const boundAgent = bindings[workspace.id + ':agent'];
+  if (!agent || !agentRoute || agentRoute.startsWith('api:') ||
+      (agentRoute !== route.id && (!route.host || route.host !== agent.host)) ||
+      (boundAgent && boundAgent !== bindings['route:' + agentRoute])) throw new Error('collab_workspace_agent_unavailable');
+  return agent;
 }
 
 function getTask(project: CollabProject, id: unknown) {
@@ -232,7 +258,7 @@ function previousResults(project: CollabProject, current: CollabTask, materializ
     const messages = project.roomMessages ?? [];
     const index = messages.findIndex(message => message.id === current.roomMessageId);
     if (index < 0) throw new Error('collab_room_message_missing');
-    const prior = messages.slice(0, index);
+    const prior = messages.slice(0, index).filter(message => message.workspaceId === messages[index].workspaceId);
     const priorIds = new Set(prior.map(message => message.id));
     const history = [
       ...prior.map(message => ({ at: message.createdAt, author: message.authorName, text: message.text })),
@@ -335,8 +361,22 @@ export class CollaborationBoard {
     return files;
   }
 
+  orcaWorkspaceHostMatches(project: CollabProject, workspaceId: unknown, routeId: string, identity: string) {
+    if (workspaceId === undefined) return true;
+    const workspace = project.workspaces?.find(row => row.id === workspaceId);
+    return !!workspace && workspace.routeId === routeId && this.state.bindings[project.id]?.[workspace.id + ':host'] === identity;
+  }
+
   orcaWorktreeTarget(payload: Payload, approvedIdentityForRoute: RoomDirectory['identityForRoute']) {
-    return resolveOrcaWorktreeTarget(this.state, payload, approvedIdentityForRoute);
+    const target = resolveOrcaWorktreeTarget(this.state, payload, approvedIdentityForRoute);
+    const project = getProject(this.state, target.projectId);
+    const task = getTask(project, target.taskId);
+    const publication = project.publications?.find(row => row.id === task.publicationId);
+    if (publication?.workspaceId !== payload.workspaceId ||
+        !this.orcaWorkspaceHostMatches(project, payload.workspaceId, target.deviceId, target.deviceIdentity)) {
+      throw new Error('orca_worktree_unavailable');
+    }
+    return target;
   }
 
   publicationWorkspaces(deviceId: string, identity: string) {
@@ -485,6 +525,7 @@ export class CollaborationBoard {
     let pub = publications.find((p) => p.id === id);
     if (pub && pub.authorId !== author.id) throw new Error('collab_publication_author_required');
     if (publishing) {
+      const workspace = projectWorkspace(project, payload.workspaceId);
       const goal = textField(payload.goal, 4000),
         constraints = payload.constraints === undefined || payload.constraints === '' ? '' : textField(payload.constraints, 2000, true),
         acceptance = payload.acceptance === undefined ? '' : textField(payload.acceptance, 2000);
@@ -493,7 +534,7 @@ export class CollaborationBoard {
       if (payload.manual !== undefined && typeof payload.manual !== 'boolean') throw new Error('collab_publication_invalid_plan');
       const explicitCoordinator = payload.coordinatorId === undefined ? undefined : textField(payload.coordinatorId, 128);
       if (pub) {
-        if (pub.goal !== goal || pub.constraints !== constraints || pub.acceptance !== acceptance ||
+        if (pub.workspaceId !== workspace?.id || pub.goal !== goal || pub.constraints !== constraints || pub.acceptance !== acceptance ||
             pub.mode !== payload.mode || Boolean(pub.manual) !== (payload.manual === true) ||
             (explicitCoordinator !== undefined && pub.coordinatorId !== explicitCoordinator))
           throw new Error('collab_room_message_conflict');
@@ -506,6 +547,7 @@ export class CollaborationBoard {
       }
       const coordinatorId = explicitCoordinator ?? project.coordinatorId;
       pub = {
+        ...(workspace && { workspaceId: workspace.id }),
         ...(coordinatorId && { coordinatorId }),
         ...(payload.mode === 'compare' && { mode: 'compare' }),
         ...(payload.manual === true && { manual: true }),
@@ -523,6 +565,7 @@ export class CollaborationBoard {
       messages.push({
         id,
         publicationId: id,
+        ...(workspace && { workspaceId: workspace.id }),
         authorId: author.id,
         authorName: author.name,
         text: goal,
@@ -778,6 +821,7 @@ export class CollaborationBoard {
     identityForRoute: (id: string) => string | undefined, attachments: RoomAttachment[] = []) {
     const state = structuredClone(this.state);
     const project = getProject(state, payload.projectId);
+    const workspace = projectWorkspace(project, payload.workspaceId);
     const messages = project.roomMessages ??= [];
     const id = textField(payload.messageId, 36);
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) throw new Error('collab_room_invalid_id');
@@ -790,7 +834,7 @@ export class CollaborationBoard {
     const webSearch = wantsWebSearch(payload.webSearch);
     const existing = messages.find(message => message.id === id);
     if (existing) {
-      if (existing.publicationId) throw new Error('collab_room_message_conflict');
+      if (existing.publicationId || existing.workspaceId !== workspace?.id) throw new Error('collab_room_message_conflict');
       if (existing.authorId !== author.id || existing.text !== (existing.explicitTargetDeviceIds ? text : text.trim()) || Boolean(existing.webSearch) !== webSearch ||
           JSON.stringify(existing.attachments?.map(file => file.id) ?? []) !== JSON.stringify(attachments.map(file => file.id)) ||
           JSON.stringify(existing.explicitTargetDeviceIds ?? existing.targetDeviceIds) !== JSON.stringify(targets)) {
@@ -800,6 +844,11 @@ export class CollaborationBoard {
     }
     const members = roomTargets(project, state.bindings[project.id], agents, identityForRoute);
     const explicitIds = [...new Set([...targets, ...resolveRoomMentions(text, members)])];
+    if (!explicitIds.length && workspace?.agentId && text.trim()) {
+      const fallback = workspaceAgent(workspace, members, state.bindings[project.id]);
+      if (!fallback) throw new Error('collab_workspace_agent_unavailable');
+      explicitIds.push(fallback.id);
+    }
     if (explicitIds.length > COLLAB_ROOM_MAX_TARGETS) throw new Error('collab_room_invalid_targets');
     const explicit = explicitIds.map(target => {
       const agent = members.find(item => item.id === target);
@@ -811,6 +860,7 @@ export class CollaborationBoard {
     const ids = invited.map(agent => agent.id);
     const createdAt = Date.now();
     messages.push({ id, authorId: author.id, authorName: author.name, text, createdAt, targetDeviceIds: ids,
+      ...(workspace && { workspaceId: workspace.id }),
       explicitTargetDeviceIds: targets, ...(attachments.length && { attachments }), ...(webSearch && { webSearch }) });
     for (const agent of invited) {
       project.tasks.push(roomTask(id, author.name, agent, text, webSearch));
@@ -849,14 +899,47 @@ export class CollaborationBoard {
       return { project };
     }
     const project = getProject(state, payload.projectId);
+    if (action === 'collab.createWorkspace') {
+      const id = payload.createId;
+      if (typeof id !== 'string' || !/^workspace:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+        throw new Error('collab_workspace_invalid_id');
+      }
+      const name = textField(payload.name, 120);
+      if (/[\x00-\x1f\x7f]/.test(name)) throw new Error('collab_workspace_invalid_name');
+      const routeId = payload.routeId === undefined ? undefined : textField(payload.routeId, 128);
+      const agentId = payload.agentId === undefined ? undefined : textField(payload.agentId, 128);
+      const workspaces = project.workspaces ??= [];
+      const existing = workspaces.find(item => item.id === id);
+      if (existing) {
+        if (existing.name !== name || existing.routeId !== routeId || existing.agentId !== agentId) throw new Error('collab_workspace_create_conflict');
+        return { project, workspace: existing };
+      }
+      if (workspaces.some(item => item.name.normalize('NFKC').toLowerCase() === name.normalize('NFKC').toLowerCase())) {
+        throw new Error('collab_workspace_name_taken');
+      }
+      const bindings = state.bindings[project.id];
+      const workspace = { id, name, ...(routeId && { routeId }), ...(agentId && { agentId }), createdAt: Date.now() };
+      const targets = roomTargets(project, bindings, agents, identityForRoute);
+      const agent = workspaceAgent(workspace, targets, bindings);
+      if (routeId) bindings[id + ':host'] = bindings['route:' + routeId];
+      if (agent) bindings[id + ':agent'] = bindings['route:' + (agent.bot?.routeId ?? agent.id)];
+      workspaces.push(workspace);
+      this.commit(state);
+      return { project, workspace };
+    }
     if (action === 'collab.saveBot') {
       const routeId = textField(payload.routeId, 128);
       const routes = roomMembers(project, state.bindings[project.id], agents, identityForRoute);
-      if (!routes.some(agent => agent.id === routeId)) throw new Error('collab_bot_route_unavailable');
+      const route = routes.find(agent => agent.id === routeId);
+      if (!route) throw new Error('collab_bot_route_unavailable');
       const name = textField(payload.name, 64);
       if (/[\x00-\x1f\x7f\[\]@]/u.test(name)) throw new Error('collab_bot_invalid_name');
       const instructions = textField(payload.instructions, 2000, true);
       const bots = project.bots ??= [];
+      const existing = payload.id === undefined ? undefined : bots.find(bot => bot.id === payload.id);
+      if (payload.id !== undefined && (!existing || existing.routeId !== routeId)) throw new Error('collab_bot_not_found');
+      const model = payload.model === undefined ? existing?.model : payload.model === null ? undefined : textField(payload.model, 200);
+      const reasoningEffort = payload.reasoningEffort === undefined ? existing?.reasoningEffort : payload.reasoningEffort === null ? undefined : textField(payload.reasoningEffort, 48);
       const createId = payload.createId;
       if (createId !== undefined) {
         if (payload.id !== undefined || typeof createId !== 'string' || !/^bot:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(createId)) {
@@ -864,18 +947,22 @@ export class CollaborationBoard {
         }
         const created = bots.find(bot => bot.id === createId);
         if (created) {
-          if (created.name !== name || created.instructions !== instructions || created.routeId !== routeId) throw new Error('collab_bot_create_conflict');
+          if (created.name !== name || created.instructions !== instructions || created.routeId !== routeId || created.model !== model || created.reasoningEffort !== reasoningEffort) throw new Error('collab_bot_create_conflict');
           return { project };
         }
       }
-      const existing = payload.id === undefined ? undefined : bots.find(bot => bot.id === payload.id);
-      if (payload.id !== undefined && (!existing || existing.routeId !== routeId)) throw new Error('collab_bot_not_found');
+      if (existing?.model !== model || existing?.reasoningEffort !== reasoningEffort) {
+        const issue = botSelectionIssue(route.botModels, model, reasoningEffort);
+        if (issue) throw new Error(issue);
+      }
       const normalized = (s: string) => s.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
       const occupied = [...bots.filter(bot => bot !== existing).map(bot => bot.name),
         ...routes.flatMap(agent => [agent.name, agent.roomName ?? '', ...agent.aliases, agent.id])];
       if (occupied.some(label => normalized(label) === normalized(name))) throw new Error('collab_bot_name_taken');
-      if (existing) Object.assign(existing, { name, instructions });
-      else bots.push({ id: createId ?? 'bot:' + randomUUID(), name, routeId, instructions });
+      const updated = { id: existing?.id ?? createId ?? 'bot:' + randomUUID(), name, routeId, instructions,
+        ...(model && { model }), ...(reasoningEffort && { reasoningEffort }) };
+      if (existing) bots[bots.indexOf(existing)] = updated;
+      else bots.push(updated);
     } else if (action === 'collab.removeBot') {
       const bot = project.bots?.find(item => item.id === payload.id);
       if (!bot) throw new Error('collab_bot_not_found');
@@ -1075,7 +1162,7 @@ export class CollaborationBoard {
     return { project };
   }
 
-  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
+  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { botModels?: BotModelOption[]; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
     const refreshed = this.refreshPublications();
     const { taskReview: canReview, largePatches: supportsLargePatches = true, resumeWorktree: supportsResume = true } = capabilities;
     let selected: { project: CollabProject; task: CollabTask; workspace: string } | undefined;
@@ -1125,6 +1212,14 @@ export class CollaborationBoard {
     const state = structuredClone(this.state);
     const project = getProject(state, selected.project.id);
     const task = getTask(project, selected.task.id);
+    if (task.botModel || task.botReasoningEffort) {
+      const issue = botSelectionIssue(capabilities.botModels, task.botModel, task.botReasoningEffort);
+      if (issue) {
+        failTask(task, issue);
+        this.commit(state);
+        return { assignment: null, changed: true };
+      }
+    }
     if (task.publicationRole === 'work') {
       try {
         files = this.publicationInputs(project.id, task.fileIds, task.publicationAttachmentIds);

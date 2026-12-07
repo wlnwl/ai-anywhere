@@ -7,8 +7,8 @@ import { canSteerOwnedTurn, canStopOwnedTurn } from '../web/src/app-utils.js';
 import { initialConversationExecution, patchConversationExecution, resetConversationExecutionPresentation } from '../web/src/conversation-execution.js';
 import { restoreOwnedTurn } from '../web/src/owned-turn.js';
 
-function fixture(desktop = false, managedSessions?: Pick<ManagedSessions, 'has' | 'add'>) {
-  const codex = new CodexAppServer({ runtimeCwd: process.cwd(), releaseRuntimeAfterTurn: desktop, managedSessions });
+function fixture(desktop = false, managedSessions?: Pick<ManagedSessions, 'has' | 'add'>, botModel?: {model: string; reasoningEffort?: string}) {
+  const codex = new CodexAppServer({ runtimeCwd: process.cwd(), releaseRuntimeAfterTurn: desktop, managedSessions, botModel });
   codex.ensureStarted = async () => {};
   const calls: Array<{ method: string; params: any }> = [];
   const events: any[] = [];
@@ -35,6 +35,17 @@ function fixture(desktop = false, managedSessions?: Pick<ManagedSessions, 'has' 
   });
   return { codex, calls, events, writes, start, notification, approve };
 }
+
+test('a Codex bot opens its thread and turn on its chosen model and sends the selected reasoning effort', async () => {
+  const { codex, calls } = fixture(false, undefined, { model: 'fixture-model', reasoningEffort: 'high' });
+  await codex.startTurn({ cwd: process.cwd(), text: 'Reply to the room' });
+  const thread = calls.find(call => call.method === 'thread/start')!.params;
+  const turn = calls.find(call => call.method === 'turn/start')!.params;
+  assert.equal(thread.model, 'fixture-model');
+  assert.equal(turn.model, 'fixture-model');
+  assert.equal(turn.effort, 'high');
+  await codex.close();
+});
 
 test('publication Codex sessions turn off registered MCPs and approvals and report only completed test executions in their own turn', async () => {
   for (const readOnly of [true, false]) {

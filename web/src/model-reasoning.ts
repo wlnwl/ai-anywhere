@@ -3,7 +3,7 @@ import type { ModelOption } from './app-types';
 
 export function reasoningEffortLabel(value: string) {
   const labels: Record<string, [string, string]> = {
-    none: ['无', 'None'], minimal: ['轻度', 'Light'], low: ['轻度', 'Light'], medium: ['中', 'Medium'],
+    off: ['关闭', 'Off'], on: ['开启', 'On'], none: ['无', 'None'], minimal: ['最低', 'Minimal'], low: ['低', 'Low'], medium: ['中', 'Medium'],
     high: ['高', 'High'], xhigh: ['极高', 'X-high'], max: ['最大', 'Max'], ultra: ['超强', 'Ultra'],
   };
   return labels[value] ? t(...labels[value]) : value;

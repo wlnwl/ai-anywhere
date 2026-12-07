@@ -51,7 +51,7 @@ import {
   readRolloutTurnDiff,
   type TurnDiffDocument,
 } from './turn-diffs.js';
-import { loadSessionModelSettings, saveSessionModelSettings } from './session-model-settings.js';
+import { loadSessionModelSettings, saveSessionModelSettings, type BotTurnModel } from './session-model-settings.js';
 import type { ManagedSessions } from './managed-sessions.js';
 import { observedPublicationTest, publicationEnvironment } from './publication-execution.js';
 
@@ -72,6 +72,7 @@ function isUnloadedThread(error: unknown, id: string) {
   return message === 'thread not loaded' || message === `thread not loaded: ${id}`;
 }
 type CodexAppServerOptions = {
+  botModel?: BotTurnModel;
   releaseRuntimeAfterTurn?: boolean;
   bin?: string;
   runtimeCwd?: string;
@@ -137,6 +138,7 @@ export class CodexAppServer extends EventEmitter {
   allowedRoots: string[];
   networkAccess: boolean;
   private readonly webSearch: boolean;
+  private readonly botModel: CodexAppServerOptions['botModel'];
   private readonly readOnly: boolean;
   private readonly publication: boolean;
   allowFullAccess: boolean;
@@ -173,6 +175,7 @@ export class CodexAppServer extends EventEmitter {
     this.allowedRoots = configuredRoots.length ? configuredRoots : [this.runtimeCwd];
     this.networkAccess = options.networkAccess === true;
     this.webSearch = options.webSearch === true;
+    this.botModel = options.botModel;
     this.readOnly = options.readOnly === true;
     this.publication = options.publication === true;
     this.allowFullAccess = options.allowFullAccess === true;
@@ -906,6 +909,15 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async listModels(options: { allowStale?: boolean } = {}): Promise<ModelOption[]> {
+    return (await this.availableModels(options)).filter(model => model.supportedReasoningEfforts.length > 0);
+  }
+
+  async listBotModels() {
+    const models = await this.availableModels();
+    return models.map(m => ({ id: m.model, label: m.displayName, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort) }));
+  }
+
+  private async availableModels(options: { allowStale?: boolean } = {}): Promise<ModelOption[]> {
     if (this.modelCatalogCache && this.modelCatalogCache.expiresAt > Date.now()) {
       return this.modelCatalogCache.models;
     }
@@ -940,7 +952,7 @@ export class CodexAppServer extends EventEmitter {
       })).filter((tier: { id: string }) => tier.id),
       defaultServiceTier: model.defaultServiceTier == null ? null : String(model.defaultServiceTier),
       isDefault: model.isDefault === true,
-    })).filter((model: ModelOption) => model.model && model.supportedReasoningEfforts.length);
+    })).filter((model: ModelOption) => model.model);
     this.modelCatalogCache = { expiresAt: Date.now() + 5 * 60_000, models };
     return models;
   }
@@ -1016,6 +1028,7 @@ export class CodexAppServer extends EventEmitter {
       } : appliedPermissionMode ? permissionSettings(appliedPermissionMode, turnCwd, this.networkAccess) : null;
       const threadParams = isNewThread && permissions
         ? { cwd: turnCwd, ...permissions.thread } : { cwd: turnCwd };
+      if (this.botModel) Object.assign(threadParams, { model: this.botModel.model });
       if (this.publication && permissions) {
         const { config } = await this.rpcRaw('config/read', { cwd: turnCwd });
         if (!config || typeof config !== 'object') throw new Error('collab_publication_runtime_policy_unavailable');
@@ -1086,6 +1099,7 @@ export class CodexAppServer extends EventEmitter {
         threadId: resolvedThreadId,
         input,
         cwd: turnCwd,
+        ...(this.botModel && { model: this.botModel.model, effort: this.botModel.reasoningEffort }),
         ...(permissions ? permissions.turn : {}),
       });
       const turnId = String(startResult?.turn?.id || startResult?.turnId || '').trim();

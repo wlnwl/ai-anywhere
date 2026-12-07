@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { CollabAssignment } from '../shared/collaboration.js';
+import type { BotModelOption, CollabAssignment } from '../shared/collaboration.js';
+import type { BotTurnModel } from './session-model-settings.js';
 import type { PermissionMode } from '../shared/permission-mode.js';
 import { publicError, type BridgeFrame } from '../shared/protocol.js';
 import type { CodexAppServer } from './codex-app-server.js';
@@ -32,7 +33,8 @@ type WorkerOptions = {
   antigravityBin?: string;
   collaborationPermissionMode?: PermissionMode;
   publicationWrite?: boolean;
-  createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean): CollaborationRuntime;
+  listBotModels?(signal: AbortSignal): Promise<BotModelOption[]>;
+  createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean, botModel?: BotTurnModel): CollaborationRuntime;
   isBusy(): boolean;
   send(frame: BridgeFrame): boolean;
 };
@@ -192,9 +194,17 @@ export class CollaborationWorker {
     const baselines = new PublicationBaselines();
     const publicationWrite = this.options.publicationWrite !== false && this.options.collaborationPermissionMode !== 'ask';
     let workspaces: PublicationWorkspace[] = [];
+    let botModels: BotModelOption[] = [];
+    let nextCatalogRead = 0;
     while (!signal.aborted) {
       if (!this.options.isBusy()) {
+        if (this.options.listBotModels && Date.now() >= nextCatalogRead) {
+          botModels = await this.options.listBotModels(signal).catch(() => []);
+          if (signal.aborted) return;
+          nextCatalogRead = Date.now() + (botModels.length ? 300_000 : 30_000);
+        }
         const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
+          botHost: hostname(), botModels,
           publicationRead: true, publicationWrite, workerReplies: true, workerArtifacts: !!this.options.relayUrl, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,
@@ -241,6 +251,15 @@ export class CollaborationWorker {
               }
               ({ result, reviewDecision } = await reviewFailedTask(this.options.antigravityBin || 'agy', cwd, assignment, taskSignal));
             } else {
+              let botModel: BotTurnModel | undefined;
+              if (assignment.task.botModel || assignment.task.botReasoningEffort) {
+                const available = botModels.find(m => m.id === assignment.task.botModel);
+                if (!assignment.task.roomBotId || !assignment.task.roomMessageId || !available) throw new Error('collab_bot_model_unavailable');
+                if (assignment.task.botReasoningEffort && !available.efforts.includes(assignment.task.botReasoningEffort)) {
+                  throw new Error('collab_bot_reasoning_effort_unavailable');
+                }
+                botModel = { model: available.id, reasoningEffort: assignment.task.botReasoningEffort };
+              }
               if (assignment.task.roomMessageId) roomDirectory = await mkdtemp(join(tmpdir(), 'aianywhere-room-'));
               else tree = await prepareTaskWorktree(cwd, assignment, taskSignal, this.options.worktreeStore);
               if (tree) {
@@ -256,8 +275,8 @@ export class CollaborationWorker {
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
                   writable ?? [], taskSignal);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
-                  !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable);
-                return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access), taskCwd, assignment, taskSignal, tree, permissionMode,
+                  !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
+                return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access, botModel), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
                     taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests);
               };

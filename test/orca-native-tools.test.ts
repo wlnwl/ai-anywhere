@@ -25,6 +25,7 @@ test('Orca resumes the browser session unless the user explicitly applies the pa
   const request = async <T,>(action: string, payload: Record<string, unknown>): Promise<T> => {
     assert.equal(action, 'collab.openOrcaWorktree');
     assert.equal(payload.projectId, 'project');
+    assert.equal(payload.workspaceId, 'space');
     launches++;
     return { webUrl: pairingUrl, path: 'D:/fixture' } as T;
   };
@@ -36,7 +37,7 @@ test('Orca resumes the browser session unless the user explicitly applies the pa
   const frameSource = () => container.querySelector('iframe')?.getAttribute('src');
   const separateWindow = () => container.querySelector('a[target="_blank"]')?.getAttribute('href');
   try {
-    await act(async () => root.render(createElement(OrcaNativeTools, { projectId: 'project', request })));
+    await act(async () => root.render(createElement(OrcaNativeTools, { projectId: 'project', workspaceId: 'space', request })));
     assert.equal(frameSource(), undefined);
 
     await click('连接 Orca');

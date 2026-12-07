@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { AgentChannels } from '../src/server/agent-channels.js';
 
+import { channelBotModels } from '../src/server/channel-bot-models.js';
+
 const channel = { provider: 'deepseek', name: 'Test route', apiKey: 'fixture-key', model: 'alpha' };
 
 test('a model selection survives reload and uses the original key when testing its own route', async t => {
@@ -45,4 +47,25 @@ test('model lists validate both imports and edits while single-model channels re
   assert.throws(() => store.save({ id: imported.id, models: ['other'] }), /agent_model_not_in_list/);
   assert.deepEqual(store.get(imported.id), imported);
   assert.deepEqual(store.save({ id: imported.id, model: 'other', models: ['other'] }).models, ['other']);
+});
+
+test('owner-declared efforts follow models, do not cross endpoint changes and round-trip separately per channel', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-models-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'gateways.json');
+  const store = new AgentChannels(file);
+  const models = ['fast', 'base'], modelEfforts = { fast: ['low', 'high'] };
+  const gateway = store.save({ ...channel, provider: 'amd', model: 'base', models, modelEfforts });
+  assert.deepEqual(channelBotModels(new AgentChannels(file).get(gateway.id)!), [{ id: 'fast', efforts: ['low', 'high'] }, { id: 'base', efforts: [] }]);
+  for (const invalid of [null, ['low'], { other: ['low'] }, { fast: 'low' }, { fast: ['x', 'x'] }, { fast: ['low high'] }]) {
+    assert.throws(() => store.save({ id: gateway.id, modelEfforts: invalid }), /invalid_agent_model_efforts/);
+  }
+  assert.deepEqual(channelBotModels(store.save({ id: gateway.id, modelEfforts: {} })), [{ id: 'fast', efforts: [] }, { id: 'base', efforts: [] }]);
+  store.save({ id: gateway.id, modelEfforts });
+  assert.deepEqual(channelBotModels(store.save({ id: gateway.id, models: ['base'] })), [{ id: 'base', efforts: [] }]);
+  store.save({ id: gateway.id, models, modelEfforts });
+  const changed = store.save({ id: gateway.id, provider: 'deepseek', model: 'basic', baseUrl: '', apiKey: 'replacement-fixture' });
+  assert.equal(changed.models, undefined);
+  assert.equal(changed.modelEfforts, undefined);
+  assert.deepEqual(channelBotModels(changed), [{ id: 'basic', efforts: [] }]);
 });

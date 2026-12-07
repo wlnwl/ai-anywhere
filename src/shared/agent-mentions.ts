@@ -1,4 +1,6 @@
-export type AgentMentionTarget = { id: string; name: string; roomName?: string; aliases: readonly string[]; runtime?: string; webSearch?: boolean };
+import type { BotModelOption } from './collaboration.js';
+
+export type AgentMentionTarget = { id: string; name: string; roomName?: string; aliases: readonly string[]; runtime?: string; host?: string; webSearch?: boolean; botModels?: BotModelOption[] };
 
 export function isAutoRoomResponder(agent: Pick<AgentMentionTarget, 'runtime'>) {
   return agent.runtime === 'botark-muse' || agent.runtime === 'botark-dot';

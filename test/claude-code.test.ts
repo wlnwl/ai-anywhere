@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { runClaudeCode } from '../src/connector/claude-code.js';
+import { listClaudeBotModels, runClaudeCode } from '../src/connector/claude-code.js';
 import { CollaborationWorker } from '../src/connector/collaboration-worker.js';
 import { loadConnectorConfig } from '../src/connector/config.js';
 import type { BridgeFrame } from '../src/shared/protocol.js';
@@ -17,6 +17,25 @@ async function fixture(t: TestContext, body: string) {
   return { bin, cwd };
 }
 const live = new AbortController().signal;
+test('Claude bot models come from the read-only initialization response and the selected settings reach the CLI', async t => {
+  const { bin, cwd } = await fixture(t, `
+    let input = ''; for await (const chunk of process.stdin) input += chunk;
+    if (process.argv.includes('stream-json')) {
+      const message = JSON.parse(input);
+      if (message.type !== 'control_request' || message.request?.subtype !== 'initialize') process.exit(1);
+      console.log(JSON.stringify({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: {
+        models: [{ value: 'opus', displayName: 'Opus', supportsEffort: true, supportedEffortLevels: ['low','high'] },
+          { value: 'quick', displayName: 'Quick', supportsEffort: false }]
+      } } }));
+    } else console.log(JSON.stringify({ type: 'result', subtype:'success', result:JSON.stringify(process.argv.slice(2)) }));
+  `);
+  assert.deepEqual(await listClaudeBotModels(bin, live), [
+    {id:'opus',label:'Opus',efforts:['low','high']}, {id:'quick',label:'Quick',efforts:[]}]);
+  const args: string[] = JSON.parse(await runClaudeCode(bin, cwd, 'Check', false, live, false, undefined, {model:'opus',reasoningEffort:'low'}));
+  assert.equal(args[args.indexOf('--model')+1], 'opus');
+  assert.equal(args[args.indexOf('--effort')+1], 'low');
+  assert.equal(args[args.indexOf('--permission-mode')+1], 'dontAsk');
+});
 const fake = `
 import {writeFileSync} from 'node:fs';
 let prompt = ''; for await (const x of process.stdin) prompt += x;

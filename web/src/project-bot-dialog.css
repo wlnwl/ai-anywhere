@@ -1,23 +1,56 @@
 .project-bot-dialog {
   box-sizing: border-box;
-  width: min(440px, calc(100vw - 24px));
+  width: min(480px, calc(100vw - 24px));
   max-height: min(90dvh, 740px);
   margin: auto;
   padding: 0;
   border: 1px solid var(--workspace-border);
   border-radius: 11px;
-  background: var(--workspace-pane, var(--appearance-card));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--workspace-pane, var(--appearance-card)) 80%, #acc8db) 0, transparent 85px), var(--workspace-pane, var(--appearance-card));
   color: var(--appearance-text);
   box-shadow: 0 16px 64px #0006;
 }
 .project-bot-dialog::backdrop { background: rgb(0 0 0 / 48%); }
-.project-bot-dialog > header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 18px; border-bottom:1px solid var(--workspace-border); }
+.project-bot-dialog > header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px 4px; }
 .project-bot-dialog > header h2 { margin:0; font-size:15px; font-weight:600; }
 .project-bot-dialog .project-bot-close { font-size:18px; background:transparent; border:0; }
-.project-bot-form, .project-bot-source { display:grid; gap:15px; padding:18px; min-width:0; }
+.project-bot-form, .project-bot-source { display:grid; gap:12px; padding:10px 19px 18px; min-width:0; }
 .project-bot-form label { display:grid; gap:6px; font-size:13px; }
 .project-bot-form :is(input,select,textarea) { box-sizing:border-box; width:100%; min-width:0; }
-.project-bot-form textarea { resize:vertical; }
+.project-bot-form > textarea { min-height: 116px; resize: vertical; border-radius: 8px; padding:10px 12px; }
+.project-bot-identity { display:flex; align-items:center; gap:12px; min-width:0; }
+.project-bot-avatar { display:grid; place-items:center; flex:0 0 62px; height:62px; border-radius:12px; box-shadow:inset 0 0 0 1px #0003; background:linear-gradient(145deg,#c1e5fa,#91c2df); font:43px/1 "Segoe UI Emoji","Apple Color Emoji",sans-serif; }
+.workspace-page .project-bot-identity input[name=name] { width:100%; padding:6px 2px; background:transparent; color:var(--appearance-text); border:0; border-radius:4px; font-size:20px; font-weight:650; }
+.project-bot-selectors { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.project-bot-field-label { display:block; color:var(--workspace-muted); font-size:12px; margin:2px 0 5px; font-weight:600; }
+.project-bot-selectors > div { min-width:0; }
+.project-bot-form .project-bot-agent-trigger { width:100%; min-height:36px; border-radius:7px; display:flex; align-items:center; text-align:start; gap:8px; padding:6px 11px; border:1px solid var(--workspace-border); background:var(--workspace-chrome,var(--appearance-card)); }
+.project-bot-agent-trigger span:nth-child(2), .bot-agent-default small { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-bot-agent-trigger i { margin-inline-start:auto; margin-right:2px; width:6px; height:6px; flex:none; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(45deg) translateY(-2px); }
+.bot-agent-dot { flex:none; width:7px; height:7px; border-radius:50%; background:currentColor; opacity:.55; }
+.bot-agent-popup { position:fixed; inset:auto; z-index:30; box-sizing:border-box; margin:0; padding:0;
+  display:flex; flex-direction:column; max-width:calc(100vw - 16px); overflow:auto; border:1px solid var(--workspace-border);
+  border-radius:10px; color:var(--appearance-text); background:var(--workspace-pane,var(--appearance-card)); box-shadow:0 12px 32px #0006; font-size:12px; }
+.bot-agent-popup .bot-agent-default { display:flex; align-items:center; text-align:start; gap:8px; width:100%; padding:8px 12px; border:0; border-bottom:1px solid var(--workspace-border); border-radius:0; background:transparent; font-weight:600; }
+.bot-agent-popup b { margin-inline-start:auto; font-weight:500; }
+.bot-agent-default small { color:var(--workspace-muted); font-weight:400; }
+.bot-agent-search { display:flex; align-items:center; gap:6px; margin:8px; padding-inline:7px 2px; border-radius:6px; background:var(--workspace-tabstrip,var(--workspace-surface)); }
+.bot-agent-search > span { font-size:17px; color:var(--workspace-muted); }
+.workspace-page .bot-agent-search input { min-height:30px; padding:3px 1px; border:0; border-radius:0; background:transparent; font-size:12px; }
+.bot-agent-search > button { border:0; background:transparent; min-width:28px; }
+.bot-agent-list { flex:1 1 auto; min-height:32px; max-height:226px; overflow:auto; overscroll-behavior:contain; padding:0 7px 5px; }
+.bot-agent-group, .bot-agent-list > p { color:var(--workspace-muted); font-size:11px; padding:5px 7px 3px; margin:0; }
+.workspace-page .bot-agent-list [role=option] { display:flex; align-items:center; gap:7px; text-align:start; width:100%; min-height:29px; padding:4px 9px; border:0; border-radius:4px; color:inherit; background:transparent; font-size:13px; overflow-wrap:anywhere; }
+.bot-agent-list [role=option][aria-selected=true], .bot-agent-list [role=option]:focus-visible { background:color-mix(in srgb, currentColor 10%, transparent); }
+.bot-agent-options { flex:none; display:grid; gap:8px; padding:8px 11px; border-top:1px solid var(--workspace-border); background:var(--workspace-chrome,var(--appearance-card)); }
+.project-bot-form .bot-effort { display:flex; align-items:center; gap:7px; min-width:0; font-size:12px; }
+.bot-effort > span, .bot-agent-permission > span { flex:none; color:var(--workspace-muted); }
+.workspace-page .bot-effort input[type=range] { width:auto; max-width:200px; min-width:40px; min-height:24px; flex:1; padding:0; accent-color:var(--appearance-accent); }
+.bot-effort output { font-size:12px; font-variant-numeric:tabular-nums; }
+.bot-agent-permission { display:flex; align-items:center; justify-content:space-between; gap:7px; }
+.bot-agent-permission strong { font-size:11px; font-weight:500; padding:3px 7px; background:var(--workspace-pane); border:1px solid var(--workspace-border); border-radius:5px; }
+@media (max-width: 360px) { .project-bot-form, .project-bot-source {padding-inline:12px;} }
+@media (hover: hover) and (pointer: fine) { .workspace-page .bot-agent-list [role=option]:hover { background:color-mix(in srgb, currentColor 8%, transparent); } }
 .project-bot-dialog .project-bot-connect, .project-bot-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .project-bot-connect span { width:100%; font-size:12px; color:var(--workspace-muted); }
 .project-bot-actions { justify-content:flex-end; margin-top:4px; }

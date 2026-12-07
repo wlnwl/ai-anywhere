@@ -6,10 +6,12 @@ import { agentProviders, botArkPlatform, botArkProviders, isAgentProvider, isBot
 import { botArkBaseUrl, type BotArkBot, type BotArkPairing } from './botark-pairing.js';
 import { botArkMode, botArkNodes, botArkTurnTimeout, nativeBotArkAssistants, requestedBotArkNode, runNativeBotArkAgent, type BotArkMode, type BotArkNode } from './botark-native.js';
 import { runBotArkAgent } from '../connector/botark.js';
+import { botSelectionIssue } from '../shared/project-bots.js';
+import { channelBotModels } from './channel-bot-models.js';
 import type { CollabAssignment } from '../shared/collaboration.js';
 
 export type { AgentProvider } from '../shared/agent-providers.js';
-export type AgentChannel = { id: string; name: string; provider: AgentProvider; model: string; models?: string[]; baseUrl: string; enabled: boolean; directChat?: boolean; webSearch?: boolean; botArkMode?: BotArkMode; botArkNode?: BotArkNode };
+export type AgentChannel = { id: string; name: string; provider: AgentProvider; model: string; models?: string[]; modelEfforts?: Record<string, string[]>; baseUrl: string; enabled: boolean; directChat?: boolean; webSearch?: boolean; botArkMode?: BotArkMode; botArkNode?: BotArkNode };
 type StoredChannel = AgentChannel & { apiKey: string; botArkAccountId?: string };
 type ChannelOptions = { allowedOrigins?: string[]; fetch?: typeof fetch };
 type Citation = { url?: string };
@@ -29,7 +31,7 @@ function field(value: unknown, limit: number, error: string) {
   return value.trim();
 }
 
-function publicChannel({ id, name, provider, model, models, baseUrl, enabled, directChat, botArkMode: source, botArkNode }: StoredChannel): AgentChannel {
+function publicChannel({ id, name, provider, model, models, modelEfforts, baseUrl, enabled, directChat, botArkMode: source, botArkNode }: StoredChannel): AgentChannel {
   if (isBotArkProvider(provider)) {
     const mode = source ?? 'desktop';
     if (mode === 'cloud') {
@@ -39,7 +41,7 @@ function publicChannel({ id, name, provider, model, models, baseUrl, enabled, di
     return { id, name, provider, model, baseUrl, enabled: enabled && mode === botArkMode(), botArkMode: mode };
   }
   const webSearch = (provider === 'anthropic' || provider === 'openai-compatible') && baseUrl === agentProviders[provider].baseUrl;
-  return { id, name, provider, model, ...(models && { models: [...models] }), baseUrl, enabled,
+  return { id, name, provider, model, ...(models && { models: [...models] }), ...(modelEfforts && { modelEfforts: structuredClone(modelEfforts) }), baseUrl, enabled,
     ...(directChat && { directChat: true }), ...(webSearch && { webSearch: true }) };
 }
 
@@ -122,15 +124,33 @@ export class AgentChannels {
     const name = field(input.name ?? previous?.name, 120, 'invalid_agent_name');
     const model = field(input.model ?? previous?.model, 200, 'invalid_agent_model');
     if (provider === 'dot' && !/^[A-Za-z0-9_.-]{1,128}$/.test(model)) throw new Error('invalid_dot_channel');
-    let models = previous?.models;
+    const baseUrl = this.baseUrl(provider, input.baseUrl ?? (provider === previous?.provider ? previous.baseUrl : undefined));
+    const sameTarget = provider === previous?.provider && baseUrl === previous.baseUrl;
+    let models = sameTarget ? previous.models : undefined;
     if (input.models !== undefined) {
       if (!Array.isArray(input.models) || input.models.length < 1 || input.models.length > 100) throw new Error('invalid_agent_models');
       models = input.models.map(value => field(value, 200, 'invalid_agent_models'));
       if (new Set(models).size !== models.length) throw new Error('invalid_agent_models');
     }
     if (models && !models.includes(model)) throw new Error('agent_model_not_in_list');
-    const baseUrl = this.baseUrl(provider, input.baseUrl ?? (provider === previous?.provider ? previous.baseUrl : undefined));
-    const sameTarget = provider === previous?.provider && baseUrl === previous.baseUrl;
+
+    let modelEfforts = sameTarget ? previous.modelEfforts : undefined;
+    if (input.modelEfforts !== undefined) {
+      const source = input.modelEfforts;
+      if ((provider !== 'openai-compatible' && provider !== 'amd') || !source || typeof source !== 'object' || Array.isArray(source)) {
+        throw new Error('invalid_agent_model_efforts');
+      }
+      const declarations = Object.entries(source);
+      for (const [key, efforts] of declarations) {
+        if (!(models ?? [model]).includes(key) || !Array.isArray(efforts) || efforts.length > 16 ||
+            !efforts.every(item => typeof item === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(item)) || efforts.length !== new Set(efforts).size) {
+          throw new Error('invalid_agent_model_efforts');
+        }
+      }
+      modelEfforts = declarations.length ? structuredClone(source) as Record<string, string[]> : undefined;
+    } else if (modelEfforts) {
+      modelEfforts = Object.fromEntries(Object.entries(modelEfforts).filter(([key]) => (models ?? [model]).includes(key)));
+    }
     const apiKey = field(input.apiKey || (sameTarget ? previous.apiKey : undefined), 2048, 'agent_api_key_required');
     if (!/^[!-~]+$/.test(apiKey)) throw new Error('invalid_agent_api_key');
     const enabled = input.enabled ?? previous?.enabled ?? true;
@@ -138,7 +158,7 @@ export class AgentChannels {
     const directChat = input.directChat === undefined ? sameTarget && previous.directChat === true : input.directChat;
     if (typeof directChat !== 'boolean' || (directChat && !supportsDirectApiChat(provider))) throw new Error('invalid_agent_direct_chat');
     if (!previous && this.channels.length >= 64) throw new Error('agent_channel_limit');
-    const channel = { id: previous?.id ?? 'api:' + randomUUID(), name, model, ...(models && { models }), baseUrl, provider, enabled,
+    const channel = { id: previous?.id ?? 'api:' + randomUUID(), name, model, ...(models && { models }), ...(modelEfforts && { modelEfforts }), baseUrl, provider, enabled,
       ...(directChat && { directChat: true }), apiKey } satisfies StoredChannel;
     this.persist(previous ? this.channels.map(row => row === previous ? channel : row) : [...this.channels, channel]);
     return publicChannel(channel);
@@ -249,6 +269,12 @@ export class AgentChannels {
       if (!channel.directChat) throw new Error('direct_channel_unavailable');
     }
     if (!testing && !channel.enabled) throw new Error('agent_channel_disabled');
+    const model = task?.botModel ?? channel.model;
+    const effort = task?.botReasoningEffort;
+    if (task?.botModel || effort) {
+      const issue = botSelectionIssue(channelBotModels(channel), task?.botModel, effort);
+      if (issue) throw new Error(issue);
+    }
     const publicationRole = task?.publicationRole === 'planner'
       ? 'Propose a plan using the supplied project roster and JSON schema. The publisher must confirm it. You may only propose steps.'
       : task?.publicationRole === 'review'
@@ -288,16 +314,22 @@ export class AgentChannels {
     let body: Record<string, unknown>;
     if (responses) {
       path = '/responses';
-      body = { model: channel.model, input: prompt, max_output_tokens: maxTokens, stream: false };
+      body = { model, input: prompt, max_output_tokens: maxTokens, stream: false };
       if (!testing) Object.assign(body, { instructions, store: false });
     } else if (anthropic) {
       path = '/messages';
-      body = { model: channel.model, messages, system: [{ type: 'text', text: instructions }], max_tokens: maxTokens };
+      body = { model, messages, system: [{ type: 'text', text: instructions }], max_tokens: maxTokens };
     } else {
       path = '/chat/completions';
-      body = { model: channel.model, messages: direct ? messages : [{ role: 'system', content: instructions }, ...messages],
+      body = { model, messages: direct ? messages : [{ role: 'system', content: instructions }, ...messages],
         [new URL(baseUrl).origin === 'https://api.openai.com' ? 'max_completion_tokens' : 'max_tokens']: maxTokens };
       if (channel.provider === 'longcat' && testing) body.thinking = { type: 'disabled' };
+    }
+    if (effort) {
+      if (channel.provider === 'longcat') body.thinking = { type: effort === 'on' ? 'enabled' : 'disabled' };
+      else if (responses) body.reasoning = { effort };
+      else if (anthropic) body.output_config = { effort };
+      else body.reasoning_effort = effort;
     }
     if (search) body.tools = anthropic ? [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }] : [{ type: 'web_search' }];
     const headers: Record<string, string> = { 'content-type': 'application/json', authorization: 'Bearer ' + channel.apiKey };

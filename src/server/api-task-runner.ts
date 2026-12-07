@@ -1,3 +1,4 @@
+import { channelBotModels } from './channel-bot-models.js';
 import { publicError } from '../shared/protocol.js';
 import type { AgentChannels } from './agent-channels.js';
 import { botArkTurnTimeout } from './botark-native.js';
@@ -20,7 +21,7 @@ export class ApiTaskRunner {
       if (!channel.enabled || this.active.has(channel.id) || this.channelOccupied?.(channel.id)) continue;
       let assignment;
       try {
-        const claim = this.board.claim(channel.id, channel.id, true, { webSearch: channel.webSearch === true, publicationRead: true });
+        const claim = this.board.claim(channel.id, channel.id, true, { botModels: channelBotModels(channel), webSearch: channel.webSearch === true, publicationRead: true });
         assignment = claim.assignment;
         if (claim.changed && !assignment) this.changed();
       }

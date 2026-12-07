@@ -6,8 +6,9 @@ import './orca-native-tools.css';
 type NativeLaunch = { webUrl: string; path: string; branch?: string };
 type FrameState = 'loading' | 'opened' | 'unavailable';
 
-export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, onShowWorktree }: {
+export function OrcaNativeTools({ projectId, workspaceId, taskId, attempt, request, onClose, onShowWorktree }: {
   projectId: string;
+  workspaceId?: string;
   taskId?: string;
   attempt?: number;
   request: RoomAttachmentRequest;
@@ -32,7 +33,7 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, 
     setPending(true);
     setError('');
     try {
-      const tool = await request<NativeLaunch>('collab.openOrcaWorktree', { projectId, taskId, attempt });
+      const tool = await request<NativeLaunch>('collab.openOrcaWorktree', { projectId, ...(workspaceId && { workspaceId }), taskId, attempt });
       if (new URL(tool.webUrl).origin === window.location.origin) throw new Error('orca_runtime_same_origin');
       setFrame('loading');
       setLaunch(tool);

@@ -29,6 +29,9 @@ type RailProps = {
   createRun(): void;
   selectWorktree(task: CollabTask): void;
   selectAgent(id: string): void;
+  currentWorkspaceId?: string;
+  selectWorkspace?(id: string): void;
+  createWorkspace?(): void;
   createBot?(): void;
   editBot?(id: string): void;
   selectTool(tool: ProjectTool): void;
@@ -39,7 +42,7 @@ type RailProps = {
 const narrow = () => typeof window !== 'undefined' && window.innerWidth <= 760;
 
 export function FusionProjectRail({ project, agents, currentRunId, currentWorktreeId, creatingRun, busy, activeTool,
-  openChat, selectRun, createRun, selectWorktree, selectAgent, createBot, editBot, selectTool, name, children }: RailProps) {
+  openChat, selectRun, createRun, selectWorktree, selectAgent, currentWorkspaceId, selectWorkspace, createWorkspace, createBot, editBot, selectTool, name, children }: RailProps) {
   const [expanded, setExpanded] = useState(() => !narrow());
   const [width, setWidth] = useState(240);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -73,6 +76,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
   }
 
   const searchItems: SearchItem[] = searchOpen ? [
+    ...(project.workspaces ?? []).map(space => ({ id: space.id, label: space.name, detail: t('工作区', 'Workspace'), run: () => navigate(() => selectWorkspace?.(space.id)) })),
     ...agents.map(agent => ({ id: 'agent-' + agent.id, label: agent.name, detail: agent.group === 'api' ? 'API' : agent.group === 'device' ? t('设备', 'Device') : 'Bot', run: () => navigate(() => selectAgent(agent.id)) })),
     ...runs.map(run => ({ id: 'run-' + run.id, label: run.goal, detail: t('作业', 'Run'), run: () => navigate(() => selectRun(run.id)) })),
     ...project.tasks.filter(task => task.worktree).map(task => ({ id: 'tree-' + task.id, label: task.worktree!.branch, detail: t('工作树', 'Worktree'), run: () => navigate(() => selectWorktree(task)) })),
@@ -101,8 +105,8 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
           onClick={() => setSearchOpen(true)}>{t('搜索', 'Search')}<kbd>Ctrl K</kbd></button>
       </header>
       <div id={railId} className="fusion-rail-scroll" hidden={!expanded}>
-        <button type="button" className="fusion-rail-chat" aria-current={activeTool === 'room' ? 'page' : undefined}
-          onClick={() => navigate(openChat)}>{t('协作聊天室', 'Team chat')}</button>
+        <button type="button" className="fusion-rail-chat" aria-current={activeTool === 'room' && !currentWorkspaceId ? 'page' : undefined}
+          onClick={() => navigate(currentWorkspaceId && selectWorkspace ? () => selectWorkspace('') : openChat)}>{t('协作聊天室', 'Team chat')}</button>
         <nav className="fusion-rail-agents" aria-label="Bots">
           <div className="fusion-bots-heading"><h3>Bots</h3>
             {createBot && <button type="button" className="fusion-bots-create" disabled={busy} onClick={createBot}
@@ -133,6 +137,16 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
             </details>;
           })}
         </nav>
+        {createWorkspace && <nav className="fusion-rail-agents fusion-rail-workspaces" aria-label={t('工作区', 'Workspaces')}>
+          <div className="fusion-bots-heading"><h3>{t('工作区', 'Workspaces')}</h3>
+            <button className="fusion-bots-create" type="button" disabled={busy} onClick={createWorkspace}>
+              <span aria-hidden="true">＋</span> {t('创建工作区', 'Create workspace')}</button></div>
+          <ul>{(project.workspaces ?? []).map(space => <li key={space.id}><button type="button"
+            aria-current={currentWorkspaceId === space.id ? 'page' : undefined} title={space.name}
+            onClick={() => navigate(() => currentWorkspaceId === space.id ? openChat() : selectWorkspace?.(space.id))}>
+            <span className="fusion-space-icon" aria-hidden="true">▱</span><strong>{space.name}</strong>
+          </button></li>)}</ul>
+        </nav>}
         <RunSidebar project={project} runs={runs} currentId={currentRunId} currentWorktreeId={currentWorktreeId}
           creating={creatingRun} busy={busy} name={name}
           onCreate={() => navigate(createRun)} select={id => navigate(() => selectRun(id))}

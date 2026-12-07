@@ -229,6 +229,20 @@ test('the dedicated ACP runtime skips permission prompts only with local full ac
   }
 });
 
+test('ACP applies a room bot’s model and effort before its prompt and reports only listed efforts', async t => {
+  const harness = createMockAcpHarness();
+  const runtime = new AntigravityAcpServer({ ...harness, botModel: { model: 'gemini-4-neon', reasoningEffort: 'low' } });
+  t.after(() => runtime.close());
+  assert.deepEqual(await runtime.listBotModels(), [
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['high'] }, { id: 'orchestrator', label: 'Orchestrator', efforts: [] },
+  ]);
+  await runtime.startTurn({ cwd: process.cwd(), text: 'Review' });
+  const settings = harness.rpcCalls.filter(call => call.method === 'session/set_config_option');
+  assert.deepEqual(settings.filter(call => call.params.configId !== 'mode').map(call => [call.params.configId, call.params.value]),
+    [['model','gemini-4-neon'], ['thought_level','low']]);
+  assert.ok(harness.rpcCalls.findIndex(call => call.method === 'session/prompt') > harness.rpcCalls.indexOf(settings.at(-1)!));
+});
+
 test('an ACP full-access chat selects one-time approval without a phone prompt or a process-wide override', { timeout: 4000 }, async () => {
   let selected: string | undefined;
   const harness = createMockAcpHarness({ onPrompt: async ({ params, sendServerRequest }) => {

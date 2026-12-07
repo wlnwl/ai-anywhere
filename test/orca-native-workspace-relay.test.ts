@@ -99,7 +99,15 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
     version: 1,
     projects: [{
       id: 'project', name: 'Fixture', context: '', members: [{ deviceId: 'worker', enabled: true, workspace }], createdAt: 1,
-      tasks: [{ id: 'task', title: 'Worktree', status: 'completed', deviceId: 'worker', workerAttempt: 2, worktree }],
+      workspaces: [
+        { id: 'named', name: 'Named', routeId: 'worker', createdAt: 1 },
+        { id: 'empty', name: 'Empty', routeId: 'worker', createdAt: 2 },
+        { id: 'stale', name: 'Old host', routeId: 'worker', createdAt: 3 },
+        { id: 'auto', name: 'Auto', createdAt: 4 },
+      ],
+      publications: [{ id: 'pub', workspaceId: 'named' }],
+      tasks: [{ id: 'task', title: 'Worktree', status: 'completed', deviceId: 'worker', workerAttempt: 2, worktree },
+        { id: 'scoped-task', title: 'Scoped worktree', publicationId: 'pub', status: 'completed', deviceId: 'worker', workerAttempt: 2, worktree }],
     }, {
       id: 'new-project', name: 'New project', context: '', members: [{ deviceId: 'worker', enabled: true, workspace }], createdAt: 2, tasks: [],
     }, {
@@ -110,13 +118,13 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
       id: 'different-checkout', name: 'Different checkout', context: '', members: [{ deviceId: 'worker', enabled: true, workspace: workspace + '-other' }], createdAt: 5, tasks: [],
     }],
     bindings: {
-      project: { 'route:worker': worker.id },
+      project: { 'route:worker': worker.id, 'named:host': worker.id, 'empty:host': worker.id, 'stale:host': 'replaced-identity' },
       'new-project': { 'route:worker': worker.id },
       'unbound-project': {},
       'disabled-project': { 'route:worker': worker.id },
       'different-checkout': { 'route:worker': worker.id },
     },
-    claims: { task: { deviceIdentity: worker.id } },
+    claims: { task: { deviceIdentity: worker.id }, 'scoped-task': { deviceIdentity: worker.id } },
   }));
   await mkdir(publicDir);
   await writeFile(join(publicDir, 'index.html'), '<!doctype html><title>Test workspace</title>');
@@ -165,6 +173,20 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
   }
   assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project', taskId: 'task' })).error, 'collab_task_not_found');
   assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project', attempt: 2 })).error, 'orca_worktree_attempt_changed');
+  const scope = { projectId: 'project', workspaceId: 'named' };
+  const native = async (workspaceId: string) =>
+    ((await rpc(ownerSocket, 'collab.list', { ...scope, workspaceId })).data as { nativeWorkspace?: unknown }).nativeWorkspace;
+  assert.deepEqual(await native('named'), { ...scope, taskId: 'scoped-task' });
+  assert.deepEqual(await native('empty'), { ...scope, workspaceId: 'empty' });
+  assert.deepEqual((await rpc(ownerSocket, action, { ...scope, taskId: 'scoped-task' })).data, response.data);
+  assert.deepEqual((await rpc(ownerSocket, action, { ...scope, workspaceId: 'empty' })).data, rootLaunch.data);
+  assert.equal((await rpc(ownerSocket, action, { ...scope, taskId: 'task' })).error, 'orca_worktree_unavailable');
+  assert.equal((await rpc(ownerSocket, action, { projectId: 'project', taskId: 'scoped-task' })).error, 'orca_worktree_unavailable');
+  for (const workspaceId of ['stale', 'auto', 'unknown']) {
+    assert.equal(await native(workspaceId), undefined);
+    assert.equal((await rpc(ownerSocket, action, { ...scope, workspaceId })).error, 'orca_runtime_not_configured');
+  }
+  assert.equal((await rpc(memberSocket, action, scope)).error, 'account_forbidden');
   registry.remove('connector', worker.id);
   assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project' })).error, 'orca_runtime_not_configured');
   assert.equal((await rpc(ownerSocket, action, request)).error, 'orca_worktree_connector_changed');

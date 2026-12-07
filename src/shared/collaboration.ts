@@ -15,7 +15,10 @@ export type CollabMember = {
   enabled: boolean;
 };
 
-export type ProjectBot = { id: string; name: string; routeId: string; instructions: string };
+export type ProjectWorkspace = { id: string; name: string; routeId?: string; agentId?: string; createdAt: number };
+
+export type BotModelOption = { id: string; label?: string; efforts: string[] };
+export type ProjectBot = { id: string; name: string; routeId: string; instructions: string; model?: string; reasoningEffort?: string };
 
 export const COLLAB_ROOM_MAX_TEXT = 4000;
 export const COLLAB_ROOM_MAX_TARGETS = 4;
@@ -25,6 +28,7 @@ export const COLLAB_ROOM_MAX_CALL_DEPTH = 2;
 
 export type CollabRoomMessage = {
   id: string;
+  workspaceId?: string;
   authorId: string;
   authorName: string;
   text: string;
@@ -47,6 +51,7 @@ export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; ba
 export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean; publicationDelivery?: boolean;
   publicationBaseline?: string; publicationBlocker?: string };
 export type CollabPublication = {
+  workspaceId?: string;
   id: string; authorId: string; authorName: string; goal: string; constraints: string; acceptance: string; revision: number;
   status: 'planning' | 'blocked' | 'proposed' | 'executing' | 'completed'; createdAt: number; confirmedAt?: number;
   coordinatorId?: string; manual?: boolean; mode?: 'compare'; selectedCandidateId?: string;
@@ -78,6 +83,8 @@ export type CollabTask = {
   roomMessageId?: string;
   roomAgentName?: string;
   roomBotId?: string;
+  botModel?: string;
+  botReasoningEffort?: string;
   roomParentTaskId?: string;
   roomReturnForTaskId?: string;
   roomCallerName?: string;
@@ -126,6 +133,7 @@ export type CollabProject = {
   name: string;
   context: string;
   members: CollabMember[];
+  workspaces?: ProjectWorkspace[];
   bots?: ProjectBot[];
   roomResponderIds?: string[];
   roomMessages?: CollabRoomMessage[];

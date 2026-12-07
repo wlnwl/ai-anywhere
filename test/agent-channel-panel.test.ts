@@ -85,6 +85,53 @@ test('save-and-join retries only membership after a failed join and can reuse th
   }
 });
 
+test('editing a multi-model gateway preserves declared efforts and can remove individual model overrides', async () => {
+  const { window, document } = parseHTML('<html><body><main id="root"></main></body></html>');
+  Object.defineProperty(window, 'location', { configurable: true, value: { protocol: 'https:' } });
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true,
+    FormData: class extends URLSearchParams {
+      constructor(form: HTMLFormElement) {
+        super();
+        for (const input of form.querySelectorAll<HTMLInputElement>('input[name]')) this.set(input.name, input.value);
+      }
+    },
+  };
+  const saved = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  const root = createRoot(document.getElementById('root')!);
+  const channel: Channel = { id: 'api:gateway', name: 'Gateway', provider: 'amd', model: 'basic', enabled: true,
+    baseUrl: 'https://example.com', models: ['basic', 'extra'], modelEfforts: { extra: ['low', 'high'] } };
+  const saves: Record<string, unknown>[] = [];
+  const request = async <T,>(action: string, payload: Record<string, unknown>) => {
+    assert.equal(action, 'agent.save');
+    saves.push(payload);
+    return { channel } as T;
+  };
+  const edit = async () => act(async () => document.querySelector<HTMLElement>('li button')!.click());
+  const save = async () => act(async () => { document.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+  try {
+    await act(async () => root.render(createElement(AgentChannelsPanel, { channels: [channel], online: true, botArkMode: 'cloud', request, refresh() {} })));
+    await edit();
+    const rows = document.querySelectorAll('.agent-model-options .collab-fields');
+    assert.equal(rows.length, 2);
+    assert.deepEqual([...rows[1].querySelectorAll('input')].map(input => input.value), ['extra', 'low, high']);
+    await save();
+    assert.deepEqual(saves[0].models, channel.models);
+    assert.deepEqual(saves[0].modelEfforts, channel.modelEfforts);
+    await edit();
+    await act(async () => document.querySelectorAll<HTMLButtonElement>('.agent-model-options .collab-fields button')[1].click());
+    await save();
+    assert.deepEqual(saves[1].models, ['basic']);
+    assert.deepEqual(saves[1].modelEfforts, {});
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
 test('cloud assistant directory distinguishes readiness and account state, uses the cloud binding and keeps old channels visible', async () => {
   const { window, document } = parseHTML('<html><body><main id="root"></main></body></html>');
   Object.defineProperty(window, 'location', { configurable: true, value: { protocol: 'https:' } });

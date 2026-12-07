@@ -8,7 +8,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { resolveAntigravityExecutable } from './antigravity-executable.js';
 import { readBoundedFile } from './bounded-file.js';
-import { loadSessionModelSettings, saveSessionModelSettings } from './session-model-settings.js';
+import { loadSessionModelSettings, saveSessionModelSettings, type BotTurnModel } from './session-model-settings.js';
 import type { RolloutModelSettings } from './rollout-tail.js';
 import { createTurnDiffDocument, type TurnDiffDocument } from './turn-diffs.js';
 import { isAllowedWorkspace, resolveAllowedWorkspace } from './workspace-policy.js';
@@ -35,6 +35,7 @@ const PACKAGE_VERSION = String((JSON.parse(
 type JsonObject = Record<string, any>;
 
 export type AntigravityAcpOptions = {
+  botModel?: BotTurnModel;
   bin?: string;
   runtimeCwd?: string;
   allowedRoots?: string[];
@@ -180,6 +181,7 @@ export class AntigravityAcpServer extends EventEmitter {
   allowedRoots: string[];
   networkAccess: boolean;
   private readonly webSearch: boolean;
+  private readonly botModel: AntigravityAcpOptions['botModel'];
   allowFullAccess: boolean;
   appDataDir: string;
   agentName: string;
@@ -225,6 +227,7 @@ export class AntigravityAcpServer extends EventEmitter {
     this.allowedRoots = configuredRoots.length ? [...new Set(configuredRoots)] : [this.runtimeCwd];
     this.networkAccess = Boolean(options.networkAccess);
     this.webSearch = options.webSearch === true;
+    this.botModel = options.botModel;
     this.allowFullAccess = Boolean(options.allowFullAccess);
     this.appDataDir = String(options.appDataDir || '').trim();
     this.agentName = String(options.agentName || '').trim();
@@ -494,16 +497,24 @@ export class AntigravityAcpServer extends EventEmitter {
     return this.modelCatalogRead;
   }
 
-  private async readModelCatalogFromCli(): Promise<AntigravityModelOption[]> {
+  private async cliModelsOutput(): Promise<string> {
     const executable = await resolveAntigravityExecutable(this.bin);
-    const stdout = await new Promise<string>((resolveOut, rejectOut) => {
-      this.execFileFn(executable, ['models'], { windowsHide: true, timeout: 15_000 }, (error, out) => {
+    return new Promise<string>((resolveOut, rejectOut) => {
+      const args = ['models', ...(this.appDataDir ? ['--app-data-dir', this.appDataDir] : [])];
+      this.execFileFn(executable, args, { windowsHide: true, timeout: 15_000 }, (error, out) => {
         if (error) rejectOut(error);
         else resolveOut(String(out || ''));
       });
-    }).catch(() => '');
+    });
+  }
 
-    const models = parseCliModelsOutput(stdout);
+  async listBotModels() {
+    const models = parseCliModelsOutput(await this.cliModelsOutput(), false);
+    return models.map(m => ({ id: m.model, label: m.displayName, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort) }));
+  }
+
+  private async readModelCatalogFromCli(): Promise<AntigravityModelOption[]> {
+    const models = parseCliModelsOutput(await this.cliModelsOutput().catch(() => ''));
     if (models.length) {
       this.modelCatalogCache = { expiresAt: Date.now() + 5 * 60_000, models };
       return models;
@@ -680,7 +691,18 @@ export class AntigravityAcpServer extends EventEmitter {
     await this.applyAcpPermissionMode(resolvedThreadId, effectivePermissionMode);
     this.sessionPermissionModes.set(resolvedThreadId, effectivePermissionMode);
 
-    const rememberedModel = this.sessionModelSettings.get(resolvedThreadId);
+    if (this.botModel) {
+      const requested = [['model', this.botModel.model], ['thought_level', this.botModel.reasoningEffort]] as const;
+      for (const [configId, value] of requested) {
+        if (!value) continue;
+        const result = await this.rpcRaw('session/set_config_option', { sessionId: resolvedThreadId, configId, value });
+        if (!result?.configOptions?.some((option: JsonObject) => option.id === configId && option.currentValue === value)) {
+          throw new Error(configId === 'model' ? 'model_not_available' : 'reasoning_effort_not_available');
+        }
+        this.ingestSessionConfigResult(resolvedThreadId, result);
+      }
+    }
+    const rememberedModel = this.botModel ? undefined : this.sessionModelSettings.get(resolvedThreadId);
     const liveConfig = this.sessionConfigState.get(resolvedThreadId);
     if (rememberedModel?.model && rememberedModel.model !== liveConfig?.model) {
       const res = await this.rpcRaw('session/set_config_option', {
@@ -1575,7 +1597,7 @@ export function buildModelCatalogFromAcp(
   }).filter((model) => Boolean(model.model));
 }
 
-export function parseCliModelsOutput(stdout: string): AntigravityModelOption[] {
+export function parseCliModelsOutput(stdout: string, assumeDefaultEffort = true): AntigravityModelOption[] {
   const grouped = new Map<string, { displayName: string; efforts: Set<string> }>();
   const lines = String(stdout || '').split(/\r?\n/);
   for (const line of lines) {
@@ -1587,9 +1609,9 @@ export function parseCliModelsOutput(stdout: string): AntigravityModelOption[] {
     const labelSuffix = /\((Low|Medium|High|XHigh|Extra|Max)\)$/.exec(label);
     const baseId = effortMatch ? effortMatch[1] : slug;
     const baseName = labelSuffix ? label.slice(0, labelSuffix.index).trim() : label;
-    const effort = effortMatch ? effortMatch[2] : 'high';
+    const effort = effortMatch ? effortMatch[2] : assumeDefaultEffort ? 'high' : '';
     const current = grouped.get(baseId) || { displayName: baseName, efforts: new Set<string>() };
-    current.efforts.add(effort);
+    if (effort) current.efforts.add(effort);
     grouped.set(baseId, current);
   }
   const effortOrder = ['low', 'medium', 'high', 'xhigh', 'max'];

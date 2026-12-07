@@ -62,3 +62,33 @@ test('a connection test requires a completed assistant reply with visible text',
     await assert.rejects(store.test(id), { message });
   }
 });
+
+test('a Bot overrides the request model and effort only for its own turn', async () => {
+  const cases = [
+    { provider: 'openai-compatible', id: 'gpt-5', effort: 'low', key: 'reasoning_effort', value: 'low' },
+    { provider: 'amd', id: 'fixture-model', effort: 'high', key: 'reasoning', value: { effort: 'high' } },
+    { provider: 'longcat', id: 'LongCat-2.0', effort: 'on', key: 'thinking', value: { type: 'enabled' } },
+    { provider: 'anthropic', id: 'claude-opus-4-6', effort: 'medium', key: 'output_config', value: { effort: 'medium' } },
+  ] as const;
+  for (const row of cases) {
+    const bodies: Record<string, unknown>[] = [];
+    const store = new AgentChannels(null, { fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }],
+        stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }], choices: [{ finish_reason: 'stop', message: { content: 'OK' } }] });
+    } });
+    const { id } = store.save({ provider: row.provider, name: 'Fixture', apiKey: 'fixture', model: 'default-model',
+      models: ['default-model', row.id], ...(row.provider === 'amd' && { modelEfforts: { [row.id]: ['high'] } }) });
+    const run = (model: string, effort: string) => store.run(id, {
+      ...assignment, task: { ...assignment.task, botModel: model, botReasoningEffort: effort },
+    });
+    await assert.rejects(run(row.id, 'invalid'), /bot_effort_unavailable/);
+    await assert.rejects(run('removed', row.effort), /bot_model_unavailable/);
+    assert.equal(await run(row.id, row.effort), 'OK');
+    assert.equal(await store.run(id, assignment), 'OK');
+    assert.equal(bodies.length, 2);
+    assert.deepEqual([bodies[0].model, bodies[0][row.key]], [row.id, row.value]);
+    assert.deepEqual([bodies[1].model, bodies[1][row.key]], ['default-model', undefined]);
+    assert.equal(store.get(id)?.model, 'default-model');
+  }
+});

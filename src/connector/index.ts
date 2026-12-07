@@ -4,6 +4,7 @@ import { startBrowserEndpoint } from '../browser-control/local-endpoint.js';
 import { AntigravityAcpServer, antigravitySessionStorePath } from './antigravity-acp.js';
 import { CodexAppServer } from './codex-app-server.js';
 import { CollaborationWorker } from './collaboration-worker.js';
+import { listClaudeBotModels } from './claude-code.js';
 import { CodexDesktopClient } from './codex-desktop.js';
 import { readImageAttachment, saveImageAttachment, resolveNativeImageAttachment } from './attachments.js';
 import { desktopSummary } from './desktop-controls.js';
@@ -298,15 +299,20 @@ function connect() {
           collaborationPermissionMode: collaborationAgent === 'claude-code' ? undefined : collaborationPermissionMode,
           publicationWrite: collaborationPermissionMode !== 'ask',
           claudeBin: collaborationAgent === 'claude-code' ? claudeBin : undefined,
+          listBotModels: async signal => {
+            if (collaborationAgent === 'claude-code') return listClaudeBotModels(claudeBin || 'claude', signal);
+            if (antigravity) return antigravity.listBotModels();
+            return accountCodex!.listBotModels();
+          },
           isBusy: () => codex.activeTurns.size > 0,
           send: frame => safeSend(current, frame),
-          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication) => agent === 'antigravity'
+          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel) => agent === 'antigravity'
             ? new AntigravityAcpServer({
               bin: antigravityBin, appDataDir: antigravityAppDataDir, runtimeCwd: cwd,
               allowedRoots: [cwd], sandbox: permissionMode !== 'full', allowFullAccess: permissionMode === 'full',
-              skipPermissions: permissionMode === 'full', webSearch,
+              skipPermissions: permissionMode === 'full', webSearch, botModel,
             })
-            : new CodexAppServer({ bin: codexBin, runtimeCwd: cwd, allowedRoots: [cwd], webSearch, readOnly, publication, allowFullAccess: permissionMode === 'full' }),
+            : new CodexAppServer({ bin: codexBin, runtimeCwd: cwd, allowedRoots: [cwd], webSearch, readOnly, publication, botModel, allowFullAccess: permissionMode === 'full' }),
         });
         collaboration = worker;
         // Finish releasing a disconnected worker before polling with its replacement.

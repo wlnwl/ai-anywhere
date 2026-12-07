@@ -1,13 +1,15 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { CollabProject, ProjectBot } from '../../src/shared/collaboration';
 import { t } from './i18n';
+import { BotAgentPicker, type BotRuntime } from './bot-agent-picker';
+import { workspaceHosts, WorkspaceHostPicker } from './workspace-host-picker';
 import './project-bot-dialog.css';
 
-export type BotSource = 'server' | 'api' | 'assistant';
+export type BotSource = 'server' | 'api' | 'assistant' | 'manage';
 type BotChange = { projectId: string; id: string; desired: ProjectBot | null };
 type Props = {
   project: CollabProject; bot?: ProjectBot; busy: boolean;
-  routes: { id: string; name: string; availability: string }[];
+  routes: BotRuntime[];
   commit(action: string, payload: Record<string, unknown>, onError: (message: string, code: string) => void): Promise<CollabProject | undefined>;
   connect(source: BotSource, onError: (message: string) => void): ReactNode;
   refresh(): void;
@@ -18,7 +20,8 @@ function changeApplied(project: CollabProject, change: BotChange) {
   if (project.id !== change.projectId) return false;
   const current = project.bots?.find(bot => bot.id === change.id);
   if (!change.desired) return !current;
-  return current?.name === change.desired.name && current.routeId === change.desired.routeId && current.instructions === change.desired.instructions;
+  return current?.name === change.desired.name && current.routeId === change.desired.routeId && current.instructions === change.desired.instructions
+    && current.model === change.desired.model && current.reasoningEffort === change.desired.reasoningEffort;
 }
 
 export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commit, connect, refresh, close }: Props) {
@@ -31,11 +34,24 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const [unconfirmed, setUnconfirmed] = useState<BotChange>();
   const [name, setName] = useState(bot?.name ?? '');
   const [instructions, setInstructions] = useState(bot?.instructions ?? '');
-  const [selectedRoute, setRoute] = useState(bot?.routeId ?? '');
+  const [selectedRoute, setRoute] = useState(bot?.routeId ?? routes[0]?.id ?? '');
   const routeId = selectedRoute || routes[0]?.id || '';
+  const [model, setModel] = useState(bot?.model ?? '');
+  const [effort, setEffort] = useState(bot?.reasoningEffort ?? '');
+  const current = routes.find(route => route.id === routeId);
+  const hosts = workspaceHosts(routes);
+  const host = hosts.find(item => item.routeIds.includes(routeId));
+  const hostRoutes = routes.filter(route => bot ? route.id === bot.routeId : host?.routeIds.includes(route.id));
+  const models = current?.botModels ?? [];
+  const selectedModel = models.find(item => item.id === model);
+  const efforts = selectedModel?.efforts ?? [];
+  const unavailableModel = !!model && !selectedModel;
+  const unavailableEffort = !!effort && !efforts.includes(effort);
+  const invalidSelection = (unavailableModel && model !== bot?.model)
+    || (unavailableEffort && (model !== bot?.model || effort !== bot?.reasoningEffort));
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
-  const sources = { server: t('服务器或电脑', 'Server or computer'), api: t('模型 API', 'Model API'), assistant: t('个人助手', 'Personal assistant') };
+  const sources = { server: t('服务器或电脑', 'Server or computer'), api: t('模型 API', 'Model API'), assistant: t('个人助手', 'Personal assistant'), manage: t('管理主机', 'Manage hosts') };
   const title = bot ? t('编辑 Bot', 'Edit bot') : t('新建 Bot', 'New bot');
   useEffect(() => {
     const element = dialog.current!;
@@ -47,11 +63,30 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
     if (unconfirmed && changeApplied(project, unconfirmed)) close();
   }, [project, unconfirmed, close]);
 
+  function switchRoute(nextId: string) {
+    if (nextId === routeId) return;
+    setRoute(nextId);
+    setModel('');
+    setEffort('');
+    setUnconfirmed(undefined);
+    setError('');
+  }
+
+  function connectSource(next: BotSource) {
+    previousRoutes.current = new Set(routes.map(route => route.id));
+    setError('');
+    setSource(next);
+  }
+
   async function submitChange(remove: boolean) {
-    const desired = remove ? null : { id, name: name.trim(), routeId, instructions: instructions.trim() };
+    if (!remove && invalidSelection) return;
+    const desired = remove ? null : { id, name: name.trim(), routeId, instructions: instructions.trim(),
+      ...(model && { model }), ...(effort && { reasoningEffort: effort }) };
     const expected = { projectId: project.id, id, desired };
     setUnconfirmed(undefined); setError('');
-    const payload = desired ? { projectId: project.id, ...(bot ? { id } : { createId: id }), name: desired.name, routeId, instructions: desired.instructions }
+    const payload = desired ? { projectId: project.id, ...(bot ? { id } : { createId: id }), name: desired.name, routeId, instructions: desired.instructions,
+      ...(desired.model !== bot?.model && { model: desired.model ?? null }),
+      ...(desired.reasoningEffort !== bot?.reasoningEffort && { reasoningEffort: desired.reasoningEffort ?? null }) }
       : { projectId: project.id, id };
     let message = '', code = '';
     const updated = await commit(remove ? 'collab.removeBot' : 'collab.saveBot', payload, (label, reason) => { message = label; code = reason; });
@@ -67,37 +102,44 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
     event.preventDefault();
     if (!busy) close();
   }}>
-    <header><h2 id={heading}>{source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
+    <header><h2 id={heading}>{source === 'manage' ? sources.manage : source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
       <button type="button" className="project-bot-close" disabled={busy} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
     {source ? <div className="project-bot-source"><button type="button" onClick={() => {
       const added = routes.find(route => !previousRoutes.current.has(route.id));
-      if (added) setRoute(added.id);
+      if (added) switchRoute(added.id);
       setSource(undefined); setError('');
-    }}>← {title}</button>{connect(source, setError)}{error && <p className="collab-error" role="alert">{error}</p>}</div> : <form className="project-bot-form" onSubmit={event => {
+    }}>← {title}</button>
+      <nav className="project-bot-connect" aria-label={t('接入方式', 'Connection type')}>{(Object.keys(sources) as BotSource[]).map(key =>
+        <button type="button" key={key} aria-pressed={source === key} onClick={() => setSource(key)}>{sources[key]}</button>)}</nav>
+      {connect(source, setError)}{error && <p className="collab-error" role="alert">{error}</p>}</div> : <form className="project-bot-form" onSubmit={event => {
         event.preventDefault();
         if (!removing) void submitChange(false);
       }} onChange={() => { if (unconfirmed) { setUnconfirmed(undefined); setError(''); } }}>
-      <label>{t('Bot 名称', 'Bot name')}<input autoFocus required name="name" maxLength={64} value={name}
-        disabled={busy} placeholder={t('例如：代码审查员', 'e.g. Code reviewer')} onChange={event => setName(event.target.value)} /></label>
-      <label>{t('运行节点', 'Run on')}<select name="route" required disabled={busy || !!bot || !routes.length} value={routeId} onChange={event => setRoute(event.target.value)}>
-        {!routes.length && <option value="">{t('先接入一个节点', 'Connect a runtime first')}</option>}
-        {bot && !routes.some(route => route.id === bot.routeId) && <option value={bot.routeId}>{bot.routeId}</option>}
-        {routes.map(route => <option key={route.id} value={route.id}>{route.name} · {route.availability}</option>)}
-      </select></label>
-      {!bot && <div className="project-bot-connect"><span>{t('接入新节点', 'Connect a runtime')}</span>
-        {(Object.keys(sources) as BotSource[]).map(key => <button type="button" key={key} onClick={() => {
-          previousRoutes.current = new Set(routes.map(route => route.id)); setSource(key); setError('');
-        }}>{sources[key]}</button>)}</div>}
-      <label>{t('职责说明（可选）', 'Role instructions (optional)')}<textarea name="instructions" rows={3} maxLength={2000}
-        value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)}
-        placeholder={t('例如：检查改动中的回归风险，指出相关文件与测试。', 'e.g. Review changes for regressions and cite the relevant files and tests.')} /></label>
+      <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
+        <input autoFocus required name="name" maxLength={64} value={name} aria-label={t('Bot 名称', 'Bot name')}
+          disabled={busy} placeholder={t('名称', 'Name')} onChange={event => setName(event.target.value)} /></div>
+      <textarea name="instructions" rows={4} maxLength={2000} aria-label={t('职责说明（可选）', 'Role instructions (optional)')}
+        value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} placeholder={t('它是谁，负责做什么', 'Who are they and what should they do?')} />
+      <div className="project-bot-selectors">
+        <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy || !!bot}
+            onChange={hostId => { const route = hosts.find(item => item.id === hostId)?.routeIds[0]; if (route) switchRoute(route); }}
+            onAdd={!bot ? () => connectSource('server') : undefined} onManage={!bot ? () => connectSource('manage') : undefined} />
+        <BotAgentPicker current={current} routes={hostRoutes} model={model} effort={effort} disabled={busy}
+          setEffort={next => { setEffort(next); setUnconfirmed(undefined); setError(''); }} refresh={refresh}
+          choose={(nextRoute, nextModel) => {
+            setRoute(nextRoute); setModel(nextModel);
+            if (nextRoute !== routeId || !models.find(item => item.id === nextModel)?.efforts.includes(effort)) setEffort('');
+            setUnconfirmed(undefined); setError('');
+          }} />
+      </div>
+      {invalidSelection && <p className="collab-help" role="status">{t('节点的模型目录已更新，请重新选择模型或推理强度。', 'The runtime’s catalog changed. Choose an available model or reasoning effort.')}</p>}
       {error && <p className="collab-error" role="alert">{error}</p>}
       {removing ? <div className="project-bot-actions"><span>{t('移除这个 Bot？', 'Remove this bot?')}</span>
         <button type="button" disabled={busy} onClick={() => setRemoving(false)}>{t('取消', 'Cancel')}</button>
         <button type="button" disabled={busy} onClick={() => void submitChange(true)}>{t('确认移除', 'Confirm removal')}</button></div>
       : <div className="project-bot-actions">{bot && <button type="button" className="project-bot-remove" disabled={busy} onClick={() => setRemoving(true)}>{t('移除 Bot', 'Remove bot')}</button>}
         <button type="button" disabled={busy} onClick={close}>{t('取消', 'Cancel')}</button>
-        <button type="submit" className="collab-primary" disabled={busy || !name.trim() || !routes.some(route => route.id === routeId)}>
+        <button type="submit" className="collab-primary" disabled={busy || invalidSelection || !name.trim() || !routes.some(route => route.id === routeId)}>
           {bot ? t('保存', 'Save') : t('创建 Bot', 'Create bot')}</button></div>}
     </form>}
   </dialog>;

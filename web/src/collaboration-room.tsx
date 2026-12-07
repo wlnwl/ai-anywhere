@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
-import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject } from '../../src/shared/collaboration';
+import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { MessageMarkdown } from './message-markdown';
 import { botArkReplyError } from './botark-reply-error';
@@ -13,6 +13,7 @@ export type RoomAgent = AgentMentionTarget & { runtime: string; availability: st
 
 type RoomProps = {
   project: CollabProject;
+  space?: ProjectWorkspace;
   agents: RoomAgent[];
   busy: boolean;
   viewerId?: string;
@@ -35,8 +36,18 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
-  const [text, setText] = useState('');
+export function CollaborationRoom({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
+  const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
+  const [text, setText] = useState(() => {
+    try { return (draftKey && window.sessionStorage?.getItem(draftKey)) || ''; } catch { return ''; }
+  });
+  useEffect(() => {
+    if (!draftKey) return;
+    try {
+      if (text) window.sessionStorage?.setItem(draftKey, text);
+      else window.sessionStorage?.removeItem(draftKey);
+    } catch { /* Storage may be unavailable in private browsing. */ }
+  }, [draftKey, text]);
   const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const attachmentAccess = useRoomAttachmentAccess(project.id, request);
@@ -65,7 +76,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const listId = useId();
   const choices = draft ? agents.filter(agent => matchesQuery(agent, draft.query)) : [];
   const activeOption = choices[activeChoice] ?? choices[0];
-  const messages = project.roomMessages || [];
+  const messages = (project.roomMessages ?? []).filter(message => message.workspaceId === space?.id);
   const replies = project.tasks.filter(task => task.roomMessageId);
   const coordinatorId = project.coordinatorId;
   let mentions: string[] = [];
@@ -83,7 +94,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const invited = [...new Set([...selected, ...mentions])];
   const targets = agents.filter(agent => invited.includes(agent.id));
   const filesOnly = attachments.length > 0 && !text.trim();
-  const defaults = defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
+  const defaults = space?.agentId ? agents.filter(agent => agent.id === space.agentId) : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
   const autoTargets = invited.length || filesOnly || problem ? [] : defaults;
   const autoNames = autoTargets.map(agent => agent.name).join(t('、', ', '));
   const usesApi = (invited.length ? targets : autoTargets).some(agent => (agent.bot?.routeId ?? agent.id).startsWith('api:'));
@@ -214,7 +225,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   return <section className="project-room" aria-label={t('项目聊天室', 'Project chat room')}>
     <div className={'room-conversation' + (browsingFiles ? ' room-browsing-files' : '')}>
       <header className="room-heading"><div><span className="room-hash" aria-hidden="true">#</span>
-        <h3>{t('共同聊天室', 'Shared chat')}</h3></div>
+        <h3>{space?.name ?? t('共同聊天室', 'Shared chat')}</h3></div>
         <div className="room-header-actions"><button type="button" ref={publishButton} disabled={publishing || busy || sending || uploading}
           aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>
           <button type="button" ref={historyButton} aria-expanded={browsingFiles} aria-controls={browsingFiles ? historyId : undefined}

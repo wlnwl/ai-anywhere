@@ -5,6 +5,8 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { RolloutModelSettings } from './rollout-tail.js';
 
+export type BotTurnModel = { model: string; reasoningEffort?: string };
+
 const DOCUMENT_VERSION = 1;
 const MAX_STORED_SESSIONS = 1_000;
 const MAX_SETTING_LENGTH = 160;

@@ -29,7 +29,8 @@ import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
 import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces, matchNativeOrcaWorkspace, type NativeOrcaTarget } from './orca-native-workspaces.js';
 import { orcaWorkspacePlatform } from './orca-worktree-target.js';
-import type { CollabProject } from '../shared/collaboration.js';
+import type { CollabProject, BotModelOption } from '../shared/collaboration.js';
+import { channelBotModels } from './channel-bot-models.js';
 import { AgentChannels } from './agent-channels.js';
 import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
@@ -61,9 +62,26 @@ type AliveWebSocket = WebSocket & { isAlive?: boolean };
 type AuthenticatedDevice = Pick<DeviceAuthProof, 'id' | 'publicKey'>;
 type ReportedWorkspace = { projectId: string; workspace: string; head?: string; blocker?: string };
 type WorkerSettings = {
-  runtime: string; collaborationPermissionMode?: string; webSearch: boolean;
+  runtime: string; botHost?: string; botModels?: BotModelOption[]; collaborationPermissionMode?: string; webSearch: boolean;
   publicationRead: boolean; publicationWrite: boolean; publicationDelivery: boolean; baselines: ReportedWorkspace[];
 };
+// The model menu is advertised by a signed connector and belongs to this socket.
+function readBotModels(value: unknown): BotModelOption[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 128) throw new Error('invalid_bot_model_catalog');
+  const text = (v: unknown, limit: number): v is string => typeof v === 'string' && !!v && v.length <= limit &&
+    v.trim() === v && !/[\x00-\x1f\x7f]/.test(v);
+  const ids = new Set<string>();
+  return value.map((row: unknown) => {
+    if (!row || typeof row !== 'object') throw new Error('invalid_bot_model_catalog');
+    const { id, label, efforts } = row as Partial<BotModelOption>;
+    if (!text(id, 200) || ids.has(id) || (label !== undefined && !text(label, 200)) ||
+        !Array.isArray(efforts) || efforts.length > 16 || !efforts.every(effort => text(effort, 48)) ||
+        new Set(efforts).size !== efforts.length) throw new Error('invalid_bot_model_catalog');
+    ids.add(id);
+    return { id, ...(label && { label }), efforts };
+  });
+}
 type SocketMeta =
   | { role: 'client'; id: string; device: AuthenticatedDevice; account: TeamSession | null; provisionalLabel?: string }
   | { role: 'connector'; deviceId: string; device: AuthenticatedDevice };
@@ -152,12 +170,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       const socket = connectors.get(id);
       const settings = socket && workerSettings.get(socket);
       const report = projectId && settings?.baselines.find(row => row.projectId === projectId);
-      const baseline = report && board.publicationWorkspaces(id, device.id).some(row => row.projectId === projectId && row.workspace === report.workspace) ? report : undefined;
+      const binding = projectId && board.publicationWorkspaces(id, device.id).find(row => row.projectId === projectId);
+      const baseline = report && binding && binding.workspace === report.workspace ? report : undefined;
       const name = device.label || id;
       const aliases = new Set(settings ? [settings.runtime] : []);
       if (settings?.runtime === 'antigravity') aliases.add('agy');
       if (name.includes(' · ')) aliases.add(name.split(' · ')[0]);
-      return [{ id, name, aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
+      return [{ id, name, ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
         online: !!socket, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
         publicationDelivery: settings?.publicationDelivery === true,
         ...(baseline?.head && { publicationBaseline: baseline.head }), ...(baseline?.blocker && { publicationBlocker: baseline.blocker }),
@@ -167,12 +186,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     const channelLabels = (channels?.list() ?? []).map(channel => {
       const node = channel.botArkNode ?? (channel.botArkMode === 'cloud' ? 'cloud' : undefined);
       const label = node && nodeNames[node] ? channel.name + ' · ' + nodeNames[node] : channel.name;
-      return { channel, label };
+      return { channel, label, host: node && nodeNames[node] };
     });
-    const remote = channelLabels.filter(({ channel }) => channel.enabled).map(({ channel: c, label }) => {
+    const remote = channelLabels.filter(({ channel }) => channel.enabled).map(({ channel: c, label, host }) => {
       const roomName = channelLabels.some(other => other.channel.id !== c.id && other.label === label)
         ? label + ' · ' + c.id.replace(/^api:/, '').slice(0, 8) : label;
-      return { id: c.id, name: c.name, roomName, runtime: c.provider, webSearch: c.webSearch === true,
+      return { id: c.id, name: c.name, roomName, ...(host && { host }), botModels: channelBotModels(c), runtime: c.provider, webSearch: c.webSearch === true,
         online: true, publicationRead: true, publicationWrite: false,
         aliases: [...new Set([...agentProviders[c.provider].aliases, label, roomName])], ...(c.botArkNode && { botArkNode: c.botArkNode }) };
     });
@@ -185,12 +204,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     }
     return deviceRegistry.listApproved().find(entry => entry.role === 'connector' && entry.routeDeviceId === route)?.id;
   }
-  function projectOrcaTarget(project: CollabProject): NativeOrcaTarget | undefined {
+  function projectOrcaTarget(project: CollabProject, workspaceId?: unknown): NativeOrcaTarget | undefined {
     for (const member of project.members) {
       if (!member.enabled || member.deviceId.startsWith('api:')) continue;
       const deviceIdentity = approvedIdentityForRoute(member.deviceId);
       const platform = orcaWorkspacePlatform(member.workspace);
-      if (!deviceIdentity || !platform || !board.publicationWorkspaces(member.deviceId, deviceIdentity)
+      if (!deviceIdentity || !platform || !board.orcaWorkspaceHostMatches(project, workspaceId, member.deviceId, deviceIdentity) ||
+          !board.publicationWorkspaces(member.deviceId, deviceIdentity)
         .some(row => row.projectId === project.id && row.workspace === member.workspace)) continue;
       const target = { platform, deviceIdentity, workspace: member.workspace };
       if (matchNativeOrcaWorkspace(nativeOrca, target)) return target;
@@ -420,6 +440,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (action === 'collab.claim') {
                 const mode = ['ask','auto','full'].includes(payload.collaborationPermissionMode) ? payload.collaborationPermissionMode : undefined;
                 const previous = workerSettings.get(socket);
+                const botModels = readBotModels(payload.botModels);
+                const botHost = typeof payload.botHost === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$/.test(payload.botHost)
+                  ? payload.botHost : undefined;
                 const publicationRead = payload.publicationRead === true && ['codex', 'antigravity', 'claude-code'].includes(payload.runtimeName);
                 const publicationWrite = publicationRead && payload.publicationWrite === true && payload.worktrees === true;
                 const workspaces = publicationRead ? board.publicationWorkspaces(meta.deviceId, meta.device.id) : [];
@@ -434,12 +457,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     if (typeof head === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) baselines.push({ projectId, workspace, head });
                     else if (blocker === 'git_baseline_missing' || blocker === 'workspace_unavailable') baselines.push({ projectId, workspace, blocker });
                   }
-                  const settings = { runtime: payload.runtimeName, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
+                  const settings = { runtime: payload.runtimeName, botHost, botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
                     publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
                 const result = board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
-                  taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
+                  botModels, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
                   largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                   conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
                   workerReplies: publicationWrite && payload.workerReplies === true,
@@ -511,17 +534,19 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               const projectId = typeof payload.projectId === 'string' && board.projectExists(payload.projectId) ? payload.projectId : undefined;
               const directory = board.list();
               const project = directory.projects.find(item => item.id === projectId);
-              let nativeWorkspace: { projectId: string; taskId?: string } | undefined;
-              if (meta.account?.role === 'owner' && nativeOrca.length && project) {
+              const space = project?.workspaces?.find(item => item.id === payload.workspaceId);
+              let nativeWorkspace: { projectId: string; workspaceId?: string; taskId?: string } | undefined;
+              if (meta.account?.role === 'owner' && nativeOrca.length && project && (payload.workspaceId === undefined || space)) {
+                const scope = { projectId: project.id, ...(space && { workspaceId: space.id }) };
                 const eligibleTask = project.tasks.filter(task => task.worktree)
                   .sort((a, b) => b.createdAt - a.createdAt).find(task => {
                     try {
                       return matchNativeOrcaWorkspace(nativeOrca,
-                        board.orcaWorktreeTarget({ projectId: project.id, taskId: task.id }, approvedIdentityForRoute));
+                        board.orcaWorktreeTarget({ ...scope, taskId: task.id }, approvedIdentityForRoute));
                     } catch { return false; }
                   });
-                if (eligibleTask) nativeWorkspace = { projectId: project.id, taskId: eligibleTask.id };
-                else if (projectOrcaTarget(project)) nativeWorkspace = { projectId: project.id };
+                if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
+                else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
               data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
@@ -581,7 +606,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (payload.attempt !== undefined) throw new Error('orca_worktree_attempt_changed');
                 const project = board.list().projects.find(item => item.id === payload.projectId);
                 if (!project) throw new Error('collab_project_not_found');
-                target = projectOrcaTarget(project);
+                target = projectOrcaTarget(project, payload.workspaceId);
               }
               if (!target) throw new Error('orca_runtime_not_configured');
               const source = currentWebSocketSource(request, trustProxy).replace(/^ws/, 'http');
@@ -599,7 +624,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate', 'collab.annotatePublicationCandidate', 'collab.deliverPublication', 'collab.refreshPublicationDelivery', 'collab.archivePublication'].includes(action)) {
               const author = meta.account ? { id: meta.account.accountId, name: meta.account.username } :
                 { id: meta.device.id, name: deviceRegistry.listApproved().find(device => device.role === 'client' && device.id === meta.device.id)?.label || 'Web browser' };
-              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(), approvedIdentityForRoute,
+              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(payload.projectId), approvedIdentityForRoute,
                 payload.attachmentIds === undefined ? [] : roomAttachments.resolve(String(payload.projectId ?? ''), payload.attachmentIds))
                 : board.publication(action, payload, author);
               changed = true;
@@ -614,13 +639,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (action === 'collab.files.remove' && board.fileInUse(payload.projectId, payload.fileId)) throw new Error('collab_file_in_use');
               data = sharedFiles.handle(action, payload);
               changed = action !== 'collab.files.list';
-            } else if (['collab.createProject', 'collab.saveBot', 'collab.removeBot', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
+            } else if (['collab.createProject', 'collab.createWorkspace', 'collab.saveBot', 'collab.removeBot', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
               if (meta.account?.role !== 'owner' && (action === 'collab.saveBot' || action === 'collab.removeBot' || action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
                   (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
               data = board.edit(action, payload, approvedIdentityForRoute,
-                action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog() : [],
+                action === 'collab.createWorkspace' || action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog(payload.projectId) : [],
                 meta.account?.accountId ?? meta.device.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');

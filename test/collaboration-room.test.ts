@@ -109,6 +109,71 @@ function createRoom(members: Member[], path: string | null = null) {
   return { board, projectId, send, finish, identities, resolve, directory };
 }
 
+test('named workspaces persist, retry once and accept only authorized host routes and agents on that host', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'anywhere-workspace-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const members = [
+    { ...agents[0], host: 'tokyo' }, { ...agents[1], host: 'tokyo' },
+    { ...agents[0], id: 'remote', host: 'osaka' }, { ...agents[0], id: 'api:model', host: 'tokyo' },
+  ];
+  const { board, resolve, projectId, directory } = createRoom(members, path);
+  const create = (payload: Record<string, unknown>) => board.edit('collab.createWorkspace', {
+    projectId, createId: 'workspace:' + randomUUID(), name: 'First', ...payload,
+  }, resolve, members);
+  const bot = board.edit('collab.saveBot', { projectId, name: 'Planner', routeId: 'agy' }, resolve, members).project.bots![0];
+  const selection = { createId: 'workspace:' + randomUUID(), routeId: 'codex', agentId: bot.id };
+  const first = create(selection).workspace!;
+  assert.deepEqual(create(selection).workspace, first);
+  assert.throws(() => create({ ...selection, name: 'Changed' }), /workspace_create_conflict/);
+  assert.throws(() => create({ name: 'fIrSt' }), /workspace_name_taken/);
+  assert.throws(() => create({ name: 'Invalid host', routeId: 'api:model' }), /workspace_host_unavailable/);
+  assert.throws(() => create({ name: 'Cross host', routeId: 'remote', agentId: bot.id }), /workspace_agent_unavailable/);
+  assert.throws(() => create({ name: 'Cross type', routeId: 'codex', agentId: 'api:model' }), /workspace_agent_unavailable/);
+  assert.throws(() => create({ name: 'Unassigned', agentId: 'codex' }), /workspace_host_unavailable/);
+  const second = create({ name: 'Planning' }).workspace!;
+  const other = board.edit('collab.createProject', { name: 'Other' }, resolve).project.id;
+  assert.throws(() => create({ projectId: other, routeId: 'codex' }), /workspace_host_unavailable/);
+  const restored = new CollaborationBoard(path, () => [], directory);
+  assert.deepEqual(restored.list().projects.find(item => item.id === projectId)?.workspaces, [first, second]);
+  assert.deepEqual(restored.edit('collab.createWorkspace', { projectId, name: first.name, ...selection }, resolve, members).workspace, first);
+});
+
+test('workspace chats keep separate history and receipts, prefer the chosen bot, and retain explicit invitations', () => {
+  const { board, projectId, finish, send, resolve, identities } = createRoom(agents);
+  const bot = board.edit('collab.saveBot', { projectId, name: 'Author', routeId: 'codex' }, resolve, agents).project.bots![0];
+  const create = (name: string, agentId?: string) => board.edit('collab.createWorkspace', {
+    projectId, createId: 'workspace:' + randomUUID(), name, routeId: 'codex', agentId,
+  }, resolve, agents).workspace!;
+  const first = create('First', bot.id), second = create('Second');
+  send('project-only history');
+  send('second-only history', { workspaceId: second.id });
+  const request = { workspaceId: first.id, messageId: randomUUID() };
+  assert.deepEqual(send('first-only history', request).roomMessages!.at(-1)!.targetDeviceIds, [bot.id]);
+  const firstReply = finish('codex', 'private first reply').assignment;
+  assert.equal(firstReply.task.roomBotId, bot.id);
+  assert.doesNotMatch(firstReply.previousResults.join(' '), /project-only|second-only/);
+  assert.throws(() => send('first-only history', { ...request, workspaceId: second.id }), /message_conflict/);
+  assert.throws(() => send('invalid', { workspaceId: 'missing' }), /workspace_not_found/);
+  assert.deepEqual(send('@AGY continue', { workspaceId: first.id }).roomMessages!.at(-1)!.targetDeviceIds, ['agy']);
+  const peerHistory = finish('agy', 'done').assignment.previousResults.join(' ');
+  assert.match(peerHistory, /first-only history/); assert.match(peerHistory, /private first reply/);
+  assert.doesNotMatch(peerHistory, /project-only|second-only/);
+  send('@AGY continue');
+  const legacy = finish('agy', 'ok').assignment.previousResults.join(' ');
+  assert.match(legacy, /project-only/); assert.doesNotMatch(legacy, /first-only|second-only|private first/);
+  const user = { id: 'alice', name: 'Alice' };
+  const publication = { projectId, workspaceId: second.id, messageId: randomUUID(), goal: 'Deliver feature', manual: true };
+  const published = board.publication('collab.publishTask', publication, user).project;
+  assert.equal(published.roomMessages!.at(-1)!.workspaceId, second.id);
+  assert.equal(published.publications!.at(-1)!.workspaceId, second.id);
+  assert.throws(() => board.publication('collab.publishTask', { ...publication, workspaceId: first.id }, user), /message_conflict/);
+  assert.throws(() => board.publication('collab.publishTask', { ...publication, workspaceId: 'bad' }, user), /workspace_not_found/);
+  identities.set('codex', 'new-identity');
+  board.edit('collab.configureMember', { projectId, deviceId: 'codex', enabled: true, workspace: '/repo' }, resolve);
+  assert.throws(() => send('No silent reassignment', { workspaceId: first.id }), /workspace_host_unavailable/);
+});
+
 test('project bots persist as distinct speakers on a single worker and hand results back to their caller', t => {
   const dir = mkdtempSync(join(tmpdir(), 'anywhere-bot-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -171,6 +236,38 @@ test('a retried project bot creation keeps its original identity and cannot over
   assert.throws(() => save({ ...payload, id: bot.id }), /bot_invalid_id/);
   assert.throws(() => save({ ...payload, createId: 'bot:invalid' }), /bot_invalid_id/);
   assert.deepEqual(board.list().projects[0].bots, [bot]);
+});
+
+test('bot selections survive a restart, snapshot every turn and reject unsupported worker claims', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'room-models-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const botModels = [{ id: 'fast', efforts: ['low', 'high'] }, { id: 'basic', efforts: [] }];
+  const routes = agents.map(agent => ({ ...agent, botModels }));
+  const { board, projectId, send, resolve, directory } = createRoom(routes, path);
+  const save = (payload: Record<string, unknown>, catalog: typeof agents = routes) =>
+    board.edit('collab.saveBot', { projectId, routeId: 'codex', name: 'Author', ...payload }, resolve, catalog).project.bots![0];
+  const initial = { createId: 'bot:' + randomUUID(), model: 'fast', reasoningEffort: 'high' };
+  const bot = save(initial);
+  assert.deepEqual(save(initial, agents), bot);
+  assert.throws(() => save({ ...initial, reasoningEffort: 'low' }), /bot_create_conflict/);
+  assert.throws(() => save({ id: bot.id, model: 'absent' }), /bot_model_unavailable/);
+  assert.throws(() => save({ id: bot.id, reasoningEffort: 'unknown' }), /bot_effort_unavailable/);
+  assert.throws(() => save({ id: bot.id, model: null }), /bot_effort_unavailable/);
+  assert.equal(save({ id: bot.id, instructions: 'Updated' }, agents).reasoningEffort, 'high');
+  const task = send('Check this', { targetDeviceIds: [bot.id] }).tasks[0];
+  assert.deepEqual([task.botModel, task.botReasoningEffort], ['fast', 'high']);
+  const updated = save({ id: bot.id, model: 'basic', reasoningEffort: null });
+  assert.equal(updated.reasoningEffort, undefined);
+  const restored = new CollaborationBoard(path, () => [], directory);
+  assert.deepEqual(restored.list().projects[0].bots, [updated]);
+  assert.equal(restored.claim('codex', identity('codex')).assignment, null);
+  const failed = restored.list().projects[0].tasks[0];
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.result, /bot_model_unavailable/);
+  restored.edit('collab.retryTask', { projectId, taskId: task.id }, resolve);
+  const claimed = restored.claim('codex', identity('codex'), true, { botModels }).assignment!.task;
+  assert.deepEqual([claimed.botModel, claimed.botReasoningEffort], ['fast', 'high']);
 });
 
 test('room resolves human mentions on the relay and preserves the original request for replay after membership changes', () => {

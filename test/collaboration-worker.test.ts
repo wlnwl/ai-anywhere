@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CollaborationWorker, type CollaborationRuntime } from '../src/connector/collaboration-worker.js';
@@ -42,6 +42,45 @@ class Runtime extends EventEmitter implements CollaborationRuntime {
   async stopTurn(threadId: string) { this.stopped = threadId; return { stopped: true }; }
   async close() { this.closed = true; }
 }
+
+test('the worker advertises its actual models on first claim, applies bot selections and preserves default runs', async () => {
+  const catalog = [{ id: 'fixture', efforts: ['low', 'high'] }];
+  const jobs = ['high', 'unknown', undefined].map((effort, index) => {
+    const job = assignment('model-' + index, process.cwd());
+    if (effort) Object.assign(job.task, { roomBotId: 'bot', roomMessageId: 'msg', botModel: 'fixture', botReasoningEffort: effort });
+    return job;
+  });
+  const choices: unknown[] = [];
+  const receipts: BridgeFrame[] = [];
+  let discoveries = 0;
+  const worker: CollaborationWorker = new CollaborationWorker({
+    allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], isBusy: () => false,
+    async listBotModels() { discoveries++; return catalog; },
+    createRuntime(_cwd, _permission, _web, _readOnly, _publication, model) {
+      choices.push(model);
+      return new Runtime(emit => emit('turn.ended', { reason: 'completed' }));
+    },
+    send(frame) {
+      let data: BridgeFrame = {};
+      if (frame.action === 'collab.claim') {
+        assert.deepEqual(frame.payload.botModels, catalog);
+        assert.equal(frame.payload.botHost, hostname());
+        data = { assignment: jobs.shift() };
+      }
+      if (frame.action === 'collab.finish') receipts.push(frame.payload);
+      queueMicrotask(() => {
+        worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true, data });
+        if (receipts.length === 3) worker.close();
+      });
+      return true;
+    },
+  });
+  await worker.run();
+  assert.equal(discoveries, 1);
+  assert.deepEqual(choices, [{ model: 'fixture', reasoningEffort: 'high' }, undefined]);
+  assert.deepEqual(receipts.map(row => row.status), ['completed', 'failed', 'completed']);
+  assert.equal(receipts[1].result, 'collab_bot_reasoning_effort_unavailable');
+});
 
 test('a publication reviewer gets real prerequisite patches and verification, refuses elevation and omits unobserved tests', async () => {
   const job = assignment('p-review', process.cwd());
