@@ -13,6 +13,8 @@ export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance
 
 const storageKey = 'codex-anywhere.appearance';
 const paletteKey = 'codex-anywhere.palette';
+const directAppearanceKey = 'codex-anywhere.direct.appearance';
+const directPaletteKey = 'codex-anywhere.direct.palette';
 const densityKey = 'codex-anywhere.density';
 const listeners = new Set<() => void>();
 const modes = ['day', 'night'] as const;
@@ -50,15 +52,26 @@ export function initializeAppearance(workspace = false) {
   try {
     for (const mode of modes) {
       const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
-      if (preferred?.appearance === mode) preferredPalettes[mode] = preferred.id;
+      if (preferred?.appearance === mode && (workspace || preferred.id !== 'prism')) {
+        preferredPalettes[mode] = preferred.id;
+      }
     }
     const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
     const savedTheme = localStorage.getItem(storageKey);
     if (savedPalette) {
       current = savedPalette.appearance;
-      preferredPalettes[current] = savedPalette.id;
+      // Older versions saved the default Prism palette in the shared keys.
+      if (workspace || savedPalette.id !== 'prism') preferredPalettes[current] = savedPalette.id;
     } else if (savedTheme === 'day' || savedTheme === 'night') {
       current = savedTheme;
+    }
+    if (!workspace) {
+      for (const mode of modes) {
+        const preferred = paletteMeta(localStorage.getItem(`${directPaletteKey}.${mode}`));
+        if (preferred?.appearance === mode) preferredPalettes[mode] = preferred.id;
+      }
+      const directAppearance = localStorage.getItem(directAppearanceKey);
+      if (directAppearance === 'day' || directAppearance === 'night') current = directAppearance;
     }
     const savedDensity = localStorage.getItem(densityKey);
     if (savedDensity === 'compact' || savedDensity === 'comfortable') currentDensity = savedDensity;
@@ -76,18 +89,23 @@ export function subscribeAppearance(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-function selectPalette(appearance: Appearance, palette: ThemePalette) {
+function selectPalette(appearance: Appearance, palette: ThemePalette, explicit = false) {
   currentPalette = palette;
   current = appearance;
   applyAppearance(current, currentPalette, currentDensity);
   try {
-    const preferred = preferredPalettes[current];
-    if (preferred) localStorage.setItem(paletteKey, preferred);
-    else localStorage.removeItem(paletteKey);
-    localStorage.setItem(storageKey, current);
-    for (const mode of modes) {
-      const saved = preferredPalettes[mode];
-      if (saved) localStorage.setItem(`${paletteKey}.${mode}`, saved);
+    if (workspaceSurface) {
+      const preferred = preferredPalettes[current];
+      if (preferred) localStorage.setItem(paletteKey, preferred);
+      else localStorage.removeItem(paletteKey);
+      localStorage.setItem(storageKey, current);
+      for (const mode of modes) {
+        const saved = preferredPalettes[mode];
+        if (saved) localStorage.setItem(`${paletteKey}.${mode}`, saved);
+      }
+    } else {
+      if (explicit) localStorage.setItem(`${directPaletteKey}.${current}`, palette);
+      localStorage.setItem(directAppearanceKey, current);
     }
   } catch { /* Persist skipped when storage is blocked. */ }
   for (const listener of listeners) listener();
@@ -99,9 +117,9 @@ export function setAppearance(appearance: Appearance) {
 
 export function setPalette(palette: ThemePalette) {
   const appearance = paletteMeta(palette)!.appearance;
-  if (palette === currentPalette && preferredPalettes[appearance] === palette) return;
+  if (workspaceSurface && palette === currentPalette && preferredPalettes[appearance] === palette) return;
   preferredPalettes[appearance] = palette;
-  selectPalette(appearance, palette);
+  selectPalette(appearance, palette, true);
 }
 
 export function setDensity(density: LayoutDensity) {

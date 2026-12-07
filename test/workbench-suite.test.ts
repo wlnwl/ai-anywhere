@@ -89,7 +89,7 @@ test('appearance defaults to Night Owl for direct chat and remembers explicit pa
 
     env.storage.setItem('codex-anywhere.palette', 'crystal');
     env.storage.setItem('codex-anywhere.density', 'comfortable');
-    initializeAppearance();
+    initializeAppearance(true);
     assert.equal(getPalette(), 'crystal');
     assert.equal(getAppearance(), 'day');
     assert.equal(getDensity(), 'comfortable');
@@ -98,8 +98,76 @@ test('appearance defaults to Night Owl for direct chat and remembers explicit pa
     setAppearance('day');
     assert.equal(getPalette(), 'crystal');
     setPalette('obsidian');
-    initializeAppearance();
+    initializeAppearance(true);
     assert.equal(getPalette(), 'obsidian');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('direct chat migrates the legacy Prism default and retains a new explicit Prism selection', () => {
+  const env = installDom();
+  try {
+    const legacy = {
+      'codex-anywhere.appearance': 'night',
+      'codex-anywhere.palette': 'prism',
+      'codex-anywhere.palette.night': 'prism',
+      'codex-anywhere.palette.day': 'alabaster',
+    };
+    for (const [key, value] of Object.entries(legacy)) env.storage.setItem(key, value);
+
+    initializeAppearance();
+    assert.equal(getPalette(), 'night-owl');
+    assert.equal(env.document.documentElement.dataset.palette, 'night-owl');
+    setAppearance('day');
+    initializeAppearance();
+    assert.equal(getPalette(), 'alabaster');
+    setAppearance('night');
+    assert.equal(getPalette(), 'night-owl');
+
+    setPalette('prism');
+    initializeAppearance();
+    assert.equal(getPalette(), 'prism');
+    setAppearance('day');
+    setAppearance('night');
+    initializeAppearance();
+    assert.equal(getPalette(), 'prism');
+
+    setPalette('warm');
+    setAppearance('day');
+    initializeAppearance(true);
+    assert.equal(getAppearance(), 'night');
+    assert.equal(getPalette(), 'prism');
+    for (const [key, value] of Object.entries(legacy)) assert.equal(env.storage.getItem(key), value);
+    initializeAppearance();
+    assert.equal(getPalette(), 'alabaster');
+    setAppearance('night');
+    assert.equal(getPalette(), 'warm');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('direct chat keeps its appearance separate from the workspace defaults', () => {
+  const env = installDom();
+  try {
+    initializeAppearance();
+    setPalette('prism');
+    setPalette('alabaster');
+
+    initializeAppearance(true);
+    assert.equal(getAppearance(), 'night');
+    assert.equal(getPalette(), 'obsidian');
+    assert.equal(env.storage.getItem('codex-anywhere.appearance'), null);
+    assert.equal(env.storage.getItem('codex-anywhere.palette'), null);
+    setPalette('warm');
+
+    initializeAppearance();
+    assert.equal(getPalette(), 'alabaster');
+    setAppearance('night');
+    assert.equal(getPalette(), 'prism');
+    initializeAppearance(true);
+    assert.equal(getPalette(), 'warm');
   } finally {
     env.cleanup();
   }
@@ -107,6 +175,7 @@ test('appearance defaults to Night Owl for direct chat and remembers explicit pa
 
 test('ContextTelemetryControl renders context vial, turn stage, quota limits, and switches palette', async () => {
   const env = installDom();
+  initializeAppearance();
   const root = createRoot(env.document.getElementById('root')!);
   let quotaCalls = 0;
   try {
