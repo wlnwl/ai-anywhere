@@ -12,6 +12,7 @@ import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attac
 import { defaultRoomResponders, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
+import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
 
 const RESULT_BYTES = 32 * 1024;
 const ROOM_BYTES = 1024 * 1024;
@@ -323,6 +324,10 @@ export class CollaborationBoard {
       throw new Error('collab_task_files_too_large');
     }
     return files;
+  }
+
+  orcaWorktreeTarget(payload: Payload, approvedIdentityForRoute: RoomDirectory['identityForRoute']) {
+    return resolveOrcaWorktreeTarget(this.state, payload, approvedIdentityForRoute);
   }
 
   publicationWorkspaces(deviceId: string, identity: string) {

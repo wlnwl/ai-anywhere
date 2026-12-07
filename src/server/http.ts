@@ -7,14 +7,16 @@ import { serveHtmlPreview } from './html-preview.js';
 type StaticHandler = ReturnType<typeof sirv>;
 type HttpContext = {
   extensionOrigins: readonly string[];
+  nativeOrcaOrigins?: readonly string[];
   request: IncomingMessage;
   response: ServerResponse;
   trustProxy: boolean;
   uiLanguage: string;
   staticHandler: StaticHandler;
 };
-export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins }: HttpContext) {
-  setSecurityHeaders(response, request, trustProxy);
+export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins }: HttpContext) {
+  const workbench = request.url?.split('?', 1)[0] === '/workspace';
+  setSecurityHeaders(response, request, trustProxy, undefined, workbench ? nativeOrcaOrigins : undefined);
   const method = String(request.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' });
@@ -84,7 +86,7 @@ function serveRuntimeConfig(
   response.end(headOnly ? '' : body);
 }
 
-function setSecurityHeaders(response: ServerResponse, request: IncomingMessage, trustProxy: boolean, embeddingOrigin?: string) {
+function setSecurityHeaders(response: ServerResponse, request: IncomingMessage, trustProxy: boolean, embeddingOrigin?: string, workspaceFrames: readonly string[] = []) {
   response.setHeader('x-content-type-options', 'nosniff');
   if (embeddingOrigin) response.removeHeader('x-frame-options');
   else response.setHeader('x-frame-options', 'DENY');
@@ -92,9 +94,14 @@ function setSecurityHeaders(response: ServerResponse, request: IncomingMessage, 
   response.setHeader('cross-origin-resource-policy', 'same-origin');
   response.setHeader('referrer-policy', 'no-referrer');
   response.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
-  response.setHeader('permissions-policy', 'camera=(self), microphone=(), geolocation=()');
+  const loopbackOrigins = workspaceFrames.filter(origin => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(origin));
+  const localPermissions = loopbackOrigins.length
+    ? ', loopback-network=(self ' + loopbackOrigins.map(origin => '"' + origin + '"').join(' ') + ')'
+    : '';
+  response.setHeader('permissions-policy', 'camera=(self), microphone=(), geolocation=()' + localPermissions);
   const webSocketSource = currentWebSocketSource(request, trustProxy);
-  response.setHeader('content-security-policy', `default-src 'self'; connect-src 'self'${webSocketSource ? ` ${webSocketSource}` : ''}; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors ${embeddingOrigin || "'none'"}`);
+  const frameSources = workspaceFrames.length ? ' ' + workspaceFrames.join(' ') : '';
+  response.setHeader('content-security-policy', `default-src 'self'; connect-src 'self'${webSocketSource ? ` ${webSocketSource}` : ''}; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; frame-src 'self' blob:${frameSources}; object-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors ${embeddingOrigin || "'none'"}`);
 }
 
 export function currentWebSocketSource(request: IncomingMessage | undefined, trustProxy: boolean) {

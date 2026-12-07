@@ -27,6 +27,7 @@ import {
 import { DeviceRegistry } from './device-registry.js';
 import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
+import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces } from './orca-native-workspaces.js';
 import { AgentChannels } from './agent-channels.js';
 import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
@@ -118,6 +119,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     );
   const deviceRegistry = options.deviceRegistry || new DeviceRegistry(configuredRegistryPath);
   const registryPath = deviceRegistry.filePath;
+  const nativeOrca = loadNativeOrcaWorkspaces(registryPath);
+  const nativeOrcaOrigins = [...new Set(nativeOrca.map(runtime => runtime.url.origin))];
   const accounts = (options.requireAccount ?? (process.env.BRIDGE_REQUIRE_ACCOUNT === '1'))
     ? new TeamAccounts(registryPath ? registryPath + '.team.json' : null) : null;
   const sharedFiles = new CollabFiles(registryPath ? registryPath + '.collab-files.json' : null);
@@ -318,7 +321,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const httpServer = createServer(async (request, response) => {
     if (request.url?.startsWith('/api/room-attachments/') && await roomAttachments.handle(request, response)) return;
     handleHttpRequest({
-      request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins,
+      request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins,
     });
   });
   const webSocketServer = new WebSocketServer({
@@ -541,6 +544,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 try { data = await channels.test(id, AbortSignal.timeout(45_000)); }
                 finally { testingChannels.delete(id); apiWorkers?.wake(); }
               } else throw new Error('unsupported_relay_action');
+            } else if (action === 'collab.openOrcaWorktree') {
+              if (meta.account?.role !== 'owner') throw new Error('account_forbidden');
+              const target = board.orcaWorktreeTarget(payload, approvedIdentityForRoute);
+              const source = currentWebSocketSource(request, trustProxy).replace(/^ws/, 'http');
+              data = findNativeOrcaWorkspace(nativeOrca, target, source);
             } else if (action === 'collab.taskPatch') {
               data = board.taskPatch(payload.projectId, payload.taskId);
             } else if (action === 'collab.replyWorkerEvent') {

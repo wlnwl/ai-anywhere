@@ -164,3 +164,35 @@
 
 .orca-inspector .code-file-preview { margin: 0; }
 .orca-inspector .code-file-preview pre { margin: 0; padding: 8px; }
+
+.orca-native-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: start;
+}
+
+.orca-native-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.orca-native-toolbar p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.orca-native-toolbar a {
+  color: var(--appearance-accent);
+}
+
+.orca-native-tools iframe {
+  width: 100%;
+  min-height: 500px;
+  height: 66vh;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+}

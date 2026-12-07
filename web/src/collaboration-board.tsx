@@ -391,7 +391,7 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
             openRun={openRun} request={request} agents={projectAgents}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }} />
         </div>}
-        inspect={<OrcaWorktreeInspector project={project} request={request} selectedRunId={runId || undefined} name={name} />} />
+        inspect={<OrcaWorktreeInspector project={project} request={request} selectedRunId={runId || undefined} canOpenNativeOrca={canManageChannels} name={name} />} />
     </div>
     <section className="workspace-form-pane" hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
