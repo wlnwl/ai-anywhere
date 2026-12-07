@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { BotModelOption, CollabAssignment } from '../shared/collaboration.js';
+import type { BotModelOption, CollabAssignment, RoomReplyMilestone } from '../shared/collaboration.js';
 import type { BotTurnModel } from './session-model-settings.js';
 import type { PermissionMode } from '../shared/permission-mode.js';
 import { publicError, type BridgeFrame } from '../shared/protocol.js';
@@ -68,7 +68,7 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
 }
 
 async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: CollabAssignment, taskSignal: AbortSignal, worktree: TaskWorktree | null, permissionMode: PermissionMode,
-  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[]) {
+  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[], milestone?: (kind: RoomReplyMilestone) => void) {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([taskSignal, lifetime.signal]);
   let threadId = '';
@@ -115,14 +115,20 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
         threadId = payload.threadId || threadId;
         turnId = payload.turnId || turnId;
         switch (frame.event) {
+          case 'turn.started': milestone?.('started'); break;
+          case 'tool.started': milestone?.(payload.runningCheck ? 'testing' : 'tool'); break;
           case 'tool.completed':
             if (tests && payload.testEvidence) {
               if (tests.length === 16) tests.shift();
               tests.push(payload.testEvidence);
             }
             break;
-          case 'turn.final': answer = String(payload.text || ''); break;
+          case 'turn.final':
+            answer = String(payload.text || '');
+            if (answer.trim()) milestone?.('reply');
+            break;
           case 'turn.delta':
+            if (payload.delta?.trim() && ['commentary', 'final_answer', ''].includes(payload.phase || '')) milestone?.('reply');
             if (payload.phase === 'final_answer') answer = (answer + payload.delta).slice(0, 8193);
             break;
           case 'approval.requested':
@@ -226,6 +232,15 @@ export class CollaborationWorker {
         const needsReport = next.some(row => !workspaces.some(old => old.projectId === row.projectId && old.workspace === row.workspace));
         workspaces = next;
         if (assignment) {
+          // New relays include roomProgress. Send each observation once, on the claim's socket.
+          const reported = new Set<RoomReplyMilestone>();
+          const milestone = assignment.task.roomProgress ? (kind: RoomReplyMilestone) => {
+            if (reported.has(kind)) return;
+            reported.add(kind);
+            void this.request('collab.roomMilestone', { projectId: assignment.projectId,
+              taskId: assignment.task.id, claimId: assignment.claimId, kind }).catch(() => {});
+          } : undefined;
+          milestone?.('received');
           let status = 'completed';
           let result: string;
           let worktreePatchHash: string | undefined;
@@ -291,7 +306,7 @@ export class CollaborationWorker {
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access, botModel), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
-                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests);
+                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone);
               };
               if (assignment.patches?.length && access !== 'read') {
                 if (!tree) throw new Error('collab_dependency_requires_git_worktree');

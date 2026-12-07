@@ -56,7 +56,7 @@ function harness({ autoSelect = false } = {}) {
     incoming(frame) { this.options.onFrame(frame); }
   }
   context = vm.createContext({
-    URL, WebSocket:Socket, MockChannel:Channel,
+    URL, TextEncoder, AbortController, WebSocket:Socket, MockChannel:Channel,
     setTimeout(fn, delay) { const id=nextTimer++;timers.set(id,{fn,due:time+delay});return id; },
     clearTimeout(id) { timers.delete(id); },
     Native: {
@@ -90,6 +90,21 @@ function harness({ autoSelect = false } = {}) {
   };
   return { context,events,sockets,channels,timers,devices,connect,advance };
 }
+
+test('screenshot transfer reads bounded chunks into one attachment frame and rejects stale or incomplete drafts',()=>{
+  const h=harness();h.connect();h.context.selectDevice('pc');h.channels[0].becomeReady();
+  const bytes=Buffer.alloc(100000,173), offsets=[];
+  h.context.Native.imageChunk=(id,offset)=>{
+    offsets.push(offset);return id==='photo' ? bytes.subarray(offset,offset+48*1024).toString('base64') : '';
+  };
+  h.context.request('photo','attachment.upload',{name:'shot.png',size:bytes.length,mimeType:'image/png'});
+  assert.deepEqual(offsets,[0,49152,98304]);
+  assert.deepEqual(Buffer.from(h.channels[0].frames.at(-1).payload.data,'base64'),bytes);
+  const count=h.channels[0].frames.length;
+  h.context.request('removed','attachment.upload',{name:'shot.png',size:17,mimeType:'image/png'});
+  assert.equal(h.channels[0].frames.length,count);
+  assert.ok(h.events.some(e=>e.type==='requestFailed'&&e.requestId==='removed'));
+});
 
 test('connector restart clears stale keys, recovers the selected route and never replays mutation requests',()=>{
   const h=harness(), ws=h.connect();h.context.selectDevice('pc');

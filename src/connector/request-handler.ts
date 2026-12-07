@@ -1,4 +1,5 @@
 import { editIdentifier, editText } from './message-edit.js';
+import type { TurnReceipts } from './turn-receipts.js';
 import { publicError } from '../shared/protocol.js';
 import type { PermissionMode } from '../shared/permission-mode.js';
 import { measureOperation, operationMetrics } from './operation-metrics.js';
@@ -72,6 +73,7 @@ type DesktopGateway = {
   restoreThread?(options: Payload): Promise<any>;
 };
 type Dependencies = {
+  turnReceipts?: TurnReceipts;
   workspaceTools?(action: string, payload: Payload, clientId: string, clientDeviceId: string): Promise<unknown>;
   accounts?: Pick<AccountControls, 'dispatch'>;
   phoneShell?: Pick<PhoneShell, 'dispatch'>;
@@ -129,6 +131,7 @@ async function headerModelCatalog(codex: CodexGateway) {
 }
 
 export function createRequestHandler({
+  turnReceipts,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, browser, accounts,
   phoneShell, dot, agent, allowedRoots, agentStatus, workspaceTools,
   deviceLabel = deviceId, mode = desktop ? 'desktop' : 'headless',
@@ -165,12 +168,19 @@ export function createRequestHandler({
     } = message;
     try {
       const run = () => dispatchAction({
-        action, payload, requestId, clientId, clientDeviceId, clientChannelId,
+        action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
         codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
         agent, allowedRoots, agentStatus, workspaceTools,
         networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
       });
-      const data = await (MEASURED_ACTIONS.has(action) ? measureOperation(action, run) : run());
+      const dispatch = () => MEASURED_ACTIONS.has(action) ? measureOperation(action, run) : run();
+      let data;
+      if ((action === 'turn.start' || action === 'turn.steer') && payload.submissionId !== undefined) {
+        if (!turnReceipts) throw new Error('turn_receipts_unavailable');
+        data = await turnReceipts.submit(clientDeviceId, action, payload, dispatch);
+      } else {
+        data = await dispatch();
+      }
       return { type: 'response', clientId, requestId, ok: true, data };
     } catch (error) {
       return { type: 'response', clientId, requestId, ok: false, error: publicError(error) };
@@ -179,13 +189,17 @@ export function createRequestHandler({
 }
 
 async function dispatchAction({
-  action, payload, requestId, clientId, clientDeviceId, clientChannelId,
+  action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
   agent, allowedRoots, agentStatus, workspaceTools,
   networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
 }: DispatchContext) {
   const managedSession = mode === 'desktop'
     && codex.ownsManagedSession?.(String(payload.threadId || '').trim()) === true;
+  if (action === 'turn.delivery.status') {
+    if (!turnReceipts) throw new Error('turn_receipts_unavailable');
+    return turnReceipts.lookup(clientDeviceId, payload);
+  }
   if (action.startsWith('workspace.')) {
     if (!workspaceTools) throw new Error('workspace_tools_unavailable');
     if (!clientId || !clientDeviceId || !clientChannelId) throw new Error('workspace_access_denied');
@@ -248,9 +262,12 @@ async function dispatchAction({
       ...(mode === 'desktop' ? { desktopOnline: desktopState?.available === true, desktopTools: desktopState?.tools || [], desktopInputOnline: desktopState?.inputAvailable === true } : {}),
       activeTurn: codex.activeTurns.size > 0,
       capabilities: { ...(workspaceTools && { workspaceTools: true }), sessionDelete: mode === 'headless', networkAccess, fullAccess: allowFullAccess,
+        ...(turnReceipts && clientDeviceId ? { turnReceiptGeneration: turnReceipts.generation } : {}),
         ...(defaultPermissionMode ? { defaultPermissionMode } : {}),
         ...(collaborationPermissionMode ? { collaborationPermissionMode } : {}),
-        ...(agent === 'antigravity' ? { antigravity: true, accountControl: false, turnSteer: false, ...(attachments.nativeInput ? { nativeImages: true } : {}) } : {}),
+        ...(agent === 'antigravity' ? { antigravity: true, accountControl: false, turnSteer: false } : {}),
+        ...(attachments.nativeInput && mode === 'headless' ? { nativeImages: true } : {}),
+        ...(attachments.nativeInput && mode === 'desktop' && codex.ownsManagedSession ? { managedNativeImages: true } : {}),
         ...(dot && clientDeviceId && clientChannelId ? { dot: true } : {}),
         ...(mode === 'desktop' && desktop?.controls && desktopState?.inputAvailable ? { desktopNativeState: true, desktopNativeImages: Boolean(attachments.nativeInput) } : {}),
         ...(mode === 'desktop' && codex.startLegacyTurn && desktop?.nativeInputMissing && desktop.assertLegacySessionIdle
@@ -467,16 +484,19 @@ async function dispatchAction({
     }
   }
   if (action === 'turn.start') {
-    const { edit: _edit, ...input } = payload;
+    const { edit: _edit, imagePath: _rawImagePath, ...input } = payload;
     if (!String(input.threadId || '').trim() && input.permissionMode === undefined && defaultPermissionMode) {
       input.permissionMode = defaultPermissionMode;
     }
     return startTurn({ codex, desktop, mode, agent, payload: input, clientId, requestId, browser, attachments, desktopModelSelections });
   }
   if (action === 'turn.steer') {
+    const { imagePath: _rawImagePath, ...input } = payload;
+    const imagePath = input.image && await attachments.nativeInput?.(input.image);
+    if (input.image && !imagePath) throw new Error('desktop_image_unsupported');
     return {
-      ...await sendWithBrowserContext(browser, String(payload.threadId || '').trim(), payload.text,
-        (text) => codex.steerTurn({ ...payload, text, clientId, requestId })),
+      ...await sendWithBrowserContext(browser, String(input.threadId || '').trim(), input.text,
+        (text) => codex.steerTurn({ ...input, text, clientId, requestId, ...(imagePath ? { imagePath } : {}) })),
       delivery: 'appServer',
     };
   }
@@ -539,7 +559,7 @@ async function dispatchAction({
 }
 
 async function startTurn({
-  codex, desktop, mode, agent, payload, clientId, requestId, browser, attachments, desktopModelSelections,
+  codex, desktop, mode, payload, clientId, requestId, browser, attachments, desktopModelSelections,
 }: Pick<DispatchContext, 'codex' | 'desktop' | 'mode' | 'agent' | 'payload' | 'clientId' | 'requestId' | 'browser' | 'attachments' | 'desktopModelSelections'>) {
   const threadId = String(payload.threadId || '').trim();
   const managedSession = Boolean(threadId && codex.ownsManagedSession?.(threadId));
@@ -557,10 +577,8 @@ async function startTurn({
       (text) => deliver({ threadId, text, ...overrides }));
   }
   if (!threadId || mode === 'headless' || managedSession) {
-    if (managedSession && payload.image) throw new Error('desktop_image_unsupported');
-    const imagePath = agent === 'antigravity' && payload.image && attachments.nativeInput
-      ? await attachments.nativeInput(payload.image)
-      : undefined;
+    const imagePath = payload.image && await attachments.nativeInput?.(payload.image);
+    if (payload.image && !imagePath) throw new Error('desktop_image_unsupported');
     // A reloaded/reconnected browser may have missed turn.started. Resolve
     // delivery from the connector's ownership, never from browser hints.
     const active = threadId ? codex.getActiveTurn(threadId) : null;
@@ -568,7 +586,7 @@ async function startTurn({
       && active.state === 'running' && active.turnId;
     const result = await sendWithBrowserContext(browser, threadId, payload.text,
       (text) => steer
-        ? codex.steerTurn({ ...payload, text, clientId, requestId })
+        ? codex.steerTurn({ ...payload, text, clientId, requestId, ...(imagePath ? { imagePath } : {}) })
         : codex.startTurn({ ...payload, text, clientId, requestId, ...(imagePath ? { imagePath } : {}) }));
     return { ...result, delivery: 'appServer',
       ...(mode === 'desktop' && typeof result.threadId === 'string' && codex.ownsManagedSession?.(result.threadId)

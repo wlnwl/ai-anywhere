@@ -1,11 +1,14 @@
 import { createDeviceIdentity, createDeviceAuthProof } from '../../src/shared/device-auth';
+import { definitelyNotSubmitted } from '../../src/shared/turn-delivery';
 import {
   parseBrowserPairingCredential, browserPairingVerifier, createBrowserPairingProof,
   DEVICE_KEY_AUTH_CONTEXT,
 } from '../../src/shared/pairing-auth';
 import { BrowserSecureChannel } from '../../web/src/secure-channel-client';
 
-declare const Native: { emit: (s: string) => void; identity: () => string; saveIdentity: (s: string) => void };
+import { sendWebSocketFrame, type FrameSendOptions } from '../../web/src/websocket-send';
+
+declare const Native: { emit: (s: string) => void; identity: () => string; saveIdentity: (s: string) => void; imageChunk: (id: string, offset: number) => string };
 type Frame = Record<string, any>;
 const emit = (type: string, data: Frame = {}) => Native.emit(JSON.stringify({ type, relayOrigin, ...data }));
 const MAX_CHANNEL_ATTEMPTS = 3;
@@ -51,9 +54,9 @@ function clearChannel() {
   channel = null;
 }
 
-function send(frame: Frame) {
+function send(frame: Frame, options?: FrameSendOptions) {
   if (socket?.readyState !== WebSocket.OPEN) return false;
-  try { socket.send(JSON.stringify(frame)); return true; } catch { return false; }
+  try { return sendWebSocketFrame(socket, frame, options); } catch { return false; }
 }
 
 function isRelayReady() {
@@ -130,13 +133,16 @@ function startChannel() {
   const current = () => connection === epoch && generation === channelEpoch && selected === route && channel === next;
   const next = new BrowserSecureChannel({
     identity, routeDeviceId: selected,
-    send: frame => current() && send(frame),
+    send: (frame, options) => current() && send(frame, options),
     onFrame: frame => {
       if (!current()) return;
       if ((frame.type === 'response' || frame.type === 'ack')
         && String(frame.requestId || '').startsWith(TASK_WATCH_REQUEST_PREFIX)) return;
       if (frame.type === 'event' && frame.event === 'task.notification'
         && (!taskWatchThread || frame.payload?.threadId !== taskWatchThread)) return;
+      if (frame.type === 'response' && !frame.ok) {
+        frame.definitelyNotSent = definitelyNotSubmitted(String(frame.error ?? ''));
+      }
       emit('frame', { frame, deviceId: selected });
     },
     onReady: () => {
@@ -384,7 +390,25 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 
 (globalThis as any).request = (requestId: string, action: string, payload: any) => {
   // Requests are sent once only. Recovery must never replay commands with an uncertain result.
-  if (!canConnectDevice() || !channel?.sendFrame({ type: 'request', requestId, action, payload })) {
+  let options: FrameSendOptions | undefined;
+  if (action === 'attachment.upload') {
+    const parts: string[] = [];
+    const size = Number(payload.size);
+    if (!Number.isSafeInteger(size) || size <= 0 || size > 4 * 1024 * 1024) {
+      emit('requestFailed', { requestId, message: '图片大小无效' }); return;
+    }
+    for (let offset = 0; offset < size; offset += 48 * 1024) {
+      const part = Native.imageChunk(requestId, offset);
+      if (!part || part.length !== Math.ceil(Math.min(size - offset, 48 * 1024) / 3) * 4) {
+        emit('requestFailed', { requestId, message: '图片已移除或无法读取' }); return;
+      }
+      parts.push(part);
+    }
+    payload = { ...payload, data: parts.join('') };
+    options = { signal: new AbortController().signal, onProgress: ({sentBytes, totalBytes}) =>
+      emit('imageUploadProgress', {requestId, percent: Math.floor(100 * sentBytes / totalBytes)}) };
+  }
+  if (!canConnectDevice() || !channel?.sendFrame({ type: 'request', requestId, action, payload }, options)) {
     emit('requestFailed', { requestId, message: '设备尚未连接，指令未发送' });
   }
 };

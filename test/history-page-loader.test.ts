@@ -5,6 +5,16 @@ import { historyItems, mergeHistorySnapshot, prependHistoryPage } from '../web/s
 import type { HistoryPage } from '../web/src/app-types.js';
 import type { BridgeRequest } from '../web/src/bridge-request-manager.js';
 
+async function hydrated(request: BridgeRequest, cursor: string | null = null) {
+  const page = await loadHistoryPage(request, 'session', cursor, 6);
+  const result = { items: page.items, snapshot: null as HistoryPage | null };
+  await page.hydrateLive(() => true, (state, merge) => {
+    result.snapshot = state;
+    result.items = merge(result.items);
+  });
+  return result;
+}
+
 const summary: HistoryPage = {
   nextCursor: 'older', turns: [
     { id: 'latest', status: 'completed', items: [
@@ -35,7 +45,7 @@ test('summary seconds and rollout write times merge once on load, polling and pa
     ],
   }] };
   const request: BridgeRequest = (async (_action, payload) => payload.mode === 'live' ? tail : saved) as BridgeRequest;
-  const loaded = await loadHistoryPage(request, 'session', null, 6);
+  const loaded = await hydrated(request);
   assert.equal(loaded.items.length, 2);
   assert.deepEqual(loaded.items.map(item => item.id), historyItems(saved.turns).map(item => item.id));
   assert.ok(loaded.items.every(item => item.historySource === 'rollout'));
@@ -47,27 +57,44 @@ test('summary seconds and rollout write times merge once on load, polling and pa
   assert.deepEqual(prependHistoryPage(historyItems(saved.turns, saved.source), items), items);
   const paged = historyItems([{ ...tail.turns[0], id: 'rollout:session:older' }], 'rolloutPage');
   assert.deepEqual(prependHistoryPage(paged, items), items);
-  assert.deepEqual((await loadHistoryPage(request, 'session', null, 6)).items, loaded.items);
+  assert.deepEqual((await hydrated(request)).items, loaded.items);
 });
 
-test('initial history starts both reads together and publishes only after both complete', async () => {
-  for (const first of ['conversation', 'live']) {
-    const pending = new Map<string, (page: HistoryPage) => void>();
-    const request: BridgeRequest = ((_action, payload) => new Promise((resolve) => {
-      pending.set(String(payload.mode), resolve);
-    })) as BridgeRequest;
-    let displayed = false;
-    const result = loadHistoryPage(request, 'session', null, 6).then((value) => { displayed = true; return value; });
-    assert.deepEqual([...pending.keys()], ['conversation', 'live']);
-    pending.get(first)!(first === 'live' ? live : summary);
-    await Promise.resolve();
-    assert.equal(displayed, false, 'one response cannot publish a partial timeline');
-    const second = first === 'live' ? 'conversation' : 'live';
-    pending.get(second)!(second === 'live' ? live : summary);
-    const loaded = await result;
-    assert.deepEqual(loaded.items.map((item) => item.text), ['earlier answer', 'question', 'checking files', 'answer']);
-    assert.equal(loaded.page.nextCursor, 'older');
-    assert.equal(loaded.snapshot?.activityId, 'latest');
+test('history renders before a five-second live response and hydration preserves pages fetched in the meantime', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls: string[] = [];
+  const request: BridgeRequest = (async (_action, payload) => {
+    calls.push(String(payload.mode));
+    return payload.mode === 'live' ? new Promise(resolve => setTimeout(() => resolve(live), 5000)) : summary;
+  }) as BridgeRequest;
+  const first = await loadHistoryPage(request, 'session', null, 6);
+  assert.deepEqual(calls, ['conversation', 'live']);
+  assert.equal(first.page.nextCursor, 'older');
+  let timeline = first.items;
+  assert.deepEqual(timeline.map(item => item.text), ['earlier answer', 'question', 'answer']);
+  const done = first.hydrateLive(() => true, (_state, merge) => { timeline = merge(timeline); });
+  timeline = prependHistoryPage(historyItems([{ id: 'oldest', items: [{ type: 'userMessage', text: 'oldest' }] }]), timeline);
+  t.mock.timers.tick(4999);
+  await Promise.resolve();
+  assert.equal(timeline.length, 4);
+  t.mock.timers.tick(1);
+  await done;
+  assert.deepEqual(timeline.map(item => item.text), ['oldest', 'earlier answer', 'question', 'checking files', 'answer']);
+});
+
+test('a delayed live response is dropped after changing selection or receiving newer turn activity', async () => {
+  for (const invalidation of ['selection', 'activity'] as const) {
+    let resolveLive!: (page: HistoryPage) => void;
+    const request: BridgeRequest = (async (_action, payload) => payload.mode === 'live'
+      ? new Promise(resolve => { resolveLive = resolve; }) : summary) as BridgeRequest;
+    const first = await loadHistoryPage(request, 'session', null, 6);
+    const revision = { selection: 1, activity: 0 };
+    const done = first.hydrateLive(() => revision.selection === 1 && revision.activity === 0, () => {
+      assert.fail('obsolete activity reached the view');
+    });
+    revision[invalidation]++;
+    resolveLive(live);
+    await done;
   }
 });
 
@@ -78,12 +105,12 @@ test('live failure falls back to history; older pages never fetch current progre
     if (payload.mode === 'live') throw new Error('request_timeout');
     return summary;
   }) as BridgeRequest;
-  const first = await loadHistoryPage(request, 'session', null, 6);
+  const first = await hydrated(request);
   assert.equal(first.snapshot, null);
   assert.ok(first.items.some((item) => item.text === 'answer'));
   assert.deepEqual(calls[1], { mode: 'live', options: { timeoutMs: 5000 } });
   calls.length = 0;
-  const older = await loadHistoryPage(request, 'session', 'older', 6);
+  const older = await hydrated(request, 'older');
   assert.equal(calls.length, 1);
   assert.equal(older.snapshot, null);
 });
@@ -91,7 +118,7 @@ test('live failure falls back to history; older pages never fetch current progre
 test('a live snapshot taken before completion cannot hide the final answer or regress status', async () => {
   const running = { ...live, turns: [{ ...live.turns[0], status: 'inProgress', items: [live.turns[0].items![0]] }] };
   const request: BridgeRequest = (async (_action, payload) => payload.mode === 'live' ? running : summary) as BridgeRequest;
-  const loaded = await loadHistoryPage(request, 'session', null, 6);
+  const loaded = await hydrated(request);
   assert.deepEqual(loaded.items.map((item) => item.text), ['earlier answer', 'question', 'checking files', 'answer']);
   assert.equal(loaded.snapshot?.turns[0]?.status, 'completed');
 });
@@ -101,7 +128,7 @@ test('a newer summary turn keeps its running status when the parallel live snaps
     { type: 'userMessage', text: 'next question' },
   ] }, ...summary.turns] };
   const request: BridgeRequest = (async (_action, payload) => payload.mode === 'live' ? live : newer) as BridgeRequest;
-  const loaded = await loadHistoryPage(request, 'session', null, 6);
+  const loaded = await hydrated(request);
   assert.equal(loaded.snapshot?.turns[0]?.id, 'new-turn');
   assert.equal(loaded.snapshot?.turns[0]?.status, 'inProgress');
   assert.equal(loaded.items.at(-1)?.text, 'next question');

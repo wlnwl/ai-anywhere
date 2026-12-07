@@ -412,6 +412,23 @@ test('cold Desktop model reads share the catalog and fall back only to saved met
   assert.equal(savedReads, 1, 'live native settings take precedence');
 });
 
+test('headless Codex only accepts validated uploaded images for start and steering', async () => {
+  const entries: any[] = [];
+  const dependencies = createDependencies({ mode: 'headless',
+    attachments: { nativeInput: async value => { if (value.path !== 'uploaded') throw Error('attachment_path_not_allowed'); return '/verified.png'; } },
+    codex: { startTurn: async value => { entries.push(value); return {}; }, steerTurn: async value => { entries.push(value); return {}; } },
+  });
+  const handle = createRequestHandler(dependencies);
+  assert.equal((await handle(request('connector.status'))).data.capabilities.nativeImages, true);
+  for (const action of ['turn.start', 'turn.steer']) {
+    await handle(request(action, { threadId: 'fixture', text: 'look', imagePath: '/unchecked' }));
+    assert.equal(entries.at(-1).imagePath, undefined);
+    assert.equal((await handle(request(action, { threadId: 'fixture', text: 'look', image: { path: '/unchecked' } }))).error, 'attachment_path_not_allowed');
+    assert.equal((await handle(request(action, { threadId: 'fixture', text: 'look', image: { path: 'uploaded' }, imagePath: '/unchecked' }))).ok, true);
+    assert.equal(entries.at(-1).imagePath, '/verified.png');
+  }
+});
+
 test('native images are validated before delivery and never resolve arbitrary browser paths', async () => {
   let sent: any;
   const handle = createRequestHandler(createDependencies({ attachments: { nativeInput: async image => {

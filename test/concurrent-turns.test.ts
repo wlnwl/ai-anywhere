@@ -36,6 +36,18 @@ function fixture(desktop = false, managedSessions?: Pick<ManagedSessions, 'has' 
   return { codex, calls, events, writes, start, notification, approve };
 }
 
+test('Codex hands the uploaded screenshot and prompt to the same started or steered model turn', async () => {
+  const { codex, calls } = fixture();
+  const imagePath = 'verified-screenshot.png';
+  const message = { threadId: 'photo', text: 'Look at this', imagePath };
+  await codex.startTurn(message);
+  await codex.steerTurn(message);
+  for (const method of ['turn/start', 'turn/steer']) {
+    assert.deepEqual(calls.find(call => call.method === method)!.params.input,
+      [{ type: 'text', text: message.text }, { type: 'localImage', path: imagePath }]);
+  }
+});
+
 test('a Codex bot opens its thread and turn on its chosen model and sends the selected reasoning effort', async () => {
   const { codex, calls } = fixture(false, undefined, { model: 'fixture-model', reasoningEffort: 'high' });
   await codex.startTurn({ cwd: process.cwd(), text: 'Reply to the room' });

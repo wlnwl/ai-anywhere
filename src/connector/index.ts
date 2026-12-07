@@ -17,6 +17,7 @@ import { readVisualization, visualizationsDirectory } from './visualizations.js'
 import { acquireConnectorInstanceLock } from './instance-lock.js';
 import { loadOrCreateConnectorDeviceIdentity } from './device-identity.js';
 import { createRequestHandler } from './request-handler.js';
+import { TurnReceipts } from './turn-receipts.js';
 import { handleDeveloperWorktree, resolveDeveloperCheckout } from './developer-worktrees.js';
 import { handleProjectFiles } from './project-files.js';
 import { readWorkspaceHostStatus } from './workspace-host-status.js';
@@ -195,6 +196,10 @@ const protectedInstallPaths = await Promise.all([
 const terminals = createNativeTerminals({ stateDir });
 const android = createAndroidDevices({ stateDir });
 const handleRequest = createRequestHandler({
+  turnReceipts: await TurnReceipts.open(join(stateDir, `connector-${deviceId}-turn-receipts.sqlite`)).catch((error) => {
+    console.warn('Codex turn receipts unavailable:', (error as Error).message);
+    return undefined;
+  }),
   workspaceTools: collaborationRoots.length ? async (action, payload, clientId, clientDeviceId) => {
     if (!collaboration) throw new Error('workspace_tools_unavailable');
     if (payload.deviceId !== deviceId || typeof payload.projectId !== 'string') throw new Error('workspace_host_unbound');

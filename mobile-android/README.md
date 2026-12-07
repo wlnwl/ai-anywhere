@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.5
+# AI Anywhere Android 0.8.6
 
 ## 安装与团队登录
 
@@ -76,13 +76,15 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 支持 `sessions.list`、`session.read`、`turn.start`、`turn.stop`、当前会话权限读取与修改，以及 `approval.requested` / `approval.pending` / `approval.respond` 交互式工具权限审批弹窗（支持一键允许或拒绝）。停止桌面所有者任务仍可能需要更完整的轮次参数。未确认的消息不自动重发。
 
-当前仍不包含原生附件传输、完整 Markdown 渲染或常驻后台服务。设备私钥保存在 App 私有设置中，Android 备份关闭。系统浏览器与 App 配对身份独立。
+直聊输入框的「＋」可从系统文件选择器添加 PNG、JPEG 或 WebP 截图，连同问题发送。超过 3 MB 的图片会缩小后上传。点附件可换图，点「×」可移除；上传失败后图文保留在该会话，点击发送重试。需要宿主连接器支持原生图像输入（Codex App Server、支持图片的 Codex 桌面通道或 Antigravity）。历史中点图片可查看预览。
+
+其他文件可通过手机网页上传。设备私钥保存在 App 私有设置中，Android 备份关闭。系统浏览器与 App 配对身份独立。
 
 ## 构建与验证
 
 Windows 上运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后须先通过 esbuild 打包 engine/protocol.ts 至 assets/protocol.js。
 
-产物为 `out/AIAnywhere-0.8.5.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.6.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

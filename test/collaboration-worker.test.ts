@@ -43,6 +43,36 @@ class Runtime extends EventEmitter implements CollaborationRuntime {
   async close() { this.closed = true; }
 }
 
+test('room progress uses observed events, sends no command or text and reports each phase once', async () => {
+  const job = assignment('room-progress', process.cwd());
+  Object.assign(job.task, { roomMessageId: 'original', roomProgress: { claimedAt: Date.now(), events: [] } });
+  const reports: BridgeFrame[] = [];
+  const worker: CollaborationWorker = new CollaborationWorker({
+    allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], isBusy: () => false,
+    createRuntime: () => new Runtime(emit => {
+      emit('turn.started');
+      emit('tool.started', { detail: 'private command' });
+      emit('tool.started', { runningCheck: true });
+      emit('turn.delta', { phase: 'commentary', delta: 'first update' });
+      emit('turn.delta', { phase: 'final_answer', delta: 'answer' });
+      emit('turn.final', { text: 'answer' });
+      emit('turn.ended', { reason: 'completed' });
+    }),
+    send(frame) {
+      if (frame.action === 'collab.roomMilestone') reports.push(frame.payload);
+      queueMicrotask(() => {
+        worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true,
+          data: frame.action === 'collab.claim' ? { assignment: job } : {} });
+        if (frame.action === 'collab.finish') worker.close();
+      });
+      return true;
+    },
+  });
+  await worker.run();
+  assert.deepEqual(reports.map(report => report.kind), ['received', 'started', 'tool', 'testing', 'reply']);
+  for (const report of reports) assert.deepEqual(Object.keys(report).sort(), ['claimId', 'kind', 'projectId', 'taskId']);
+});
+
 test('the worker advertises its actual models on first claim, applies bot selections and preserves default runs', async () => {
   const catalog = [{ id: 'fixture', efforts: ['low', 'high'] }];
   const jobs = ['high', 'unknown', undefined].map((effort, index) => {

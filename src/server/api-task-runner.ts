@@ -38,8 +38,11 @@ export class ApiTaskRunner {
         return;
       }
       if (!assignment) continue;
-      this.changed();
       const id = channel.id;
+      if (assignment.task.roomProgress) this.board.roomMilestone(id, id, {
+        projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, kind: 'received',
+      });
+      this.changed();
       const run = async () => {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(botArkTurnTimeout(channel, 5 * 60_000))]);
         let status = 'completed';

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
-import { COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
+import { ROOM_REPLY_MILESTONES, COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
 import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
@@ -194,6 +194,7 @@ function requeue(task: CollabTask) {
     }].slice(-4);
   }
   task.status = 'queued';
+  delete task.roomProgress;
   if (!task.deliveryReceipt) delete task.worktree;
   delete task.worktreePatchHash;
   delete task.worktreePatchScope;
@@ -878,7 +879,10 @@ export class CollaborationBoard {
     const invited = explicit.length || webSearch || !text.trim() ? explicit : defaultRoomResponders(members, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
     const ids = invited.map(agent => agent.id);
     const createdAt = Date.now();
+    const clientSentAt = payload.clientSentAt;
     messages.push({ id, authorId: author.id, authorName: author.name, text, createdAt, targetDeviceIds: ids,
+      ...(typeof clientSentAt === 'number' && Number.isSafeInteger(clientSentAt) && clientSentAt > 0 &&
+        clientSentAt <= 8.64e15 && { clientSentAt }),
       ...(workspace && { workspaceId: workspace.id }),
       explicitTargetDeviceIds: targets, ...(attachments.length && { attachments }), ...(webSearch && { webSearch }) });
     for (const agent of invited) {
@@ -1372,6 +1376,7 @@ export class CollaborationBoard {
     if (task.schedule) task.schedule.startedAt ??= Date.now();
     task.deviceId = deviceId;
     task.updatedAt = Date.now();
+    if (task.roomMessageId) task.roomProgress = { claimedAt: task.updatedAt, events: [] };
     if (worktreeTask) task.workerAttempt = (task.workerAttempt ?? 0) + 1;
     let patches: NonNullable<CollabAssignment['patches']> = [];
     if (materializesPatches || task.publicationRole==='review' || (task.publicationRole==='work' && task.workspaceEdits===false)) {
@@ -1493,6 +1498,19 @@ export class CollaborationBoard {
     if (task.status !== 'running' || !claim || claim.claimId !== payload.claimId ||
         claim.deviceIdentity !== deviceIdentity || task.deviceId !== deviceId) throw new Error('collab_claim_mismatch');
     return task;
+  }
+
+  roomMilestone(deviceId: string, deviceIdentity: string, payload: Payload) {
+    const task = this.runningClaim(deviceId, deviceIdentity, payload);
+    const kind = ROOM_REPLY_MILESTONES.find(value => value === payload.kind);
+    if (!task.roomMessageId || !task.roomProgress || !kind) throw new Error('collab_invalid_room_progress');
+    if (task.roomProgress.events.some(event => event.kind === kind)) return false;
+    const state = structuredClone(this.state);
+    const current = getTask(getProject(state, payload.projectId), task.id);
+    current.updatedAt = Date.now();
+    current.roomProgress!.events.push({ kind, at: current.updatedAt });
+    this.commit(state);
+    return true;
   }
 
   workerArtifactScope(deviceId: string, deviceIdentity: string, payload: Payload): WorkerAttachmentScope {

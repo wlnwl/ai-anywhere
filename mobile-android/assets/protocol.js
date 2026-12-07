@@ -1293,6 +1293,29 @@
     return verify(hexToBytes2(signature), bytes, hexToBytes2(identity2.publicKey));
   }
 
+  // src/shared/turn-delivery.ts
+  function definitelyNotSubmitted(code) {
+    return [
+      "turn_not_sent",
+      "message_required",
+      "desktop_input_pipe_missing",
+      "legacy_session_state_unavailable",
+      "desktop_input_available",
+      "legacy_session_native_available",
+      "legacy_session_busy",
+      "thread_active_writer_conflict",
+      "desktop_app_unavailable",
+      "desktop_image_unsupported",
+      "desktop_text_delivery_unavailable",
+      "desktop_text_delivery_text_only",
+      "connector_request_limit",
+      "attachment_path_not_allowed",
+      "attachment_not_found",
+      "attachment_file_changed",
+      "attachment_content_mismatch"
+    ].includes(code);
+  }
+
   // node_modules/@noble/ciphers/utils.js
   function isBytes3(a) {
     return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array" && "BYTES_PER_ELEMENT" in a && a.BYTES_PER_ELEMENT === 1;
@@ -4261,6 +4284,43 @@ directional-keys`),
     }
   };
 
+  // web/src/websocket-send.ts
+  var queuedBytes = /* @__PURE__ */ new WeakMap();
+  function sendWebSocketFrame(socket2, frame, options) {
+    if (socket2.readyState !== 1 || options?.signal.aborted) return false;
+    const data = JSON.stringify(frame);
+    const totalBytes = new TextEncoder().encode(data).byteLength;
+    const start = queuedBytes.get(socket2) || 0;
+    socket2.send(data);
+    queuedBytes.set(socket2, start + totalBytes);
+    if (!options) return true;
+    let timer;
+    let stopped = false;
+    let reported = -1;
+    const stop = () => {
+      stopped = true;
+      if (timer !== void 0) clearTimeout(timer);
+      options.signal.removeEventListener("abort", stop);
+    };
+    const sample = () => {
+      if (stopped || options.signal.aborted || socket2.readyState !== 1) {
+        stop();
+        return;
+      }
+      const drained = (queuedBytes.get(socket2) || 0) - socket2.bufferedAmount;
+      const sentBytes = Math.max(reported, Math.min(totalBytes, Math.max(0, drained - start)));
+      if (sentBytes !== reported) {
+        reported = sentBytes;
+        options.onProgress({ sentBytes, totalBytes });
+      }
+      if (sentBytes === totalBytes || stopped) stop();
+      else timer = setTimeout(sample, 100);
+    };
+    options.signal.addEventListener("abort", stop, { once: true });
+    sample();
+    return true;
+  }
+
   // mobile-android/engine/protocol.ts
   var emit = (type, data = {}) => Native.emit(JSON.stringify({ type, relayOrigin, ...data }));
   var MAX_CHANNEL_ATTEMPTS = 3;
@@ -4315,11 +4375,10 @@ directional-keys`),
     channel?.clear();
     channel = null;
   }
-  function send(frame) {
+  function send(frame, options) {
     if (socket?.readyState !== WebSocket.OPEN) return false;
     try {
-      socket.send(JSON.stringify(frame));
-      return true;
+      return sendWebSocketFrame(socket, frame, options);
     } catch {
       return false;
     }
@@ -4394,11 +4453,14 @@ directional-keys`),
     const next = new BrowserSecureChannel({
       identity,
       routeDeviceId: selected,
-      send: (frame) => current() && send(frame),
+      send: (frame, options) => current() && send(frame, options),
       onFrame: (frame) => {
         if (!current()) return;
         if ((frame.type === "response" || frame.type === "ack") && String(frame.requestId || "").startsWith(TASK_WATCH_REQUEST_PREFIX)) return;
         if (frame.type === "event" && frame.event === "task.notification" && (!taskWatchThread || frame.payload?.threadId !== taskWatchThread)) return;
+        if (frame.type === "response" && !frame.ok) {
+          frame.definitelyNotSent = definitelyNotSubmitted(String(frame.error ?? ""));
+        }
         emit("frame", { frame, deviceId: selected });
       },
       onReady: () => {
@@ -4636,7 +4698,26 @@ directional-keys`),
     }
   };
   globalThis.request = (requestId, action, payload) => {
-    if (!canConnectDevice() || !channel?.sendFrame({ type: "request", requestId, action, payload })) {
+    let options;
+    if (action === "attachment.upload") {
+      const parts = [];
+      const size = Number(payload.size);
+      if (!Number.isSafeInteger(size) || size <= 0 || size > 4 * 1024 * 1024) {
+        emit("requestFailed", { requestId, message: "\u56FE\u7247\u5927\u5C0F\u65E0\u6548" });
+        return;
+      }
+      for (let offset = 0; offset < size; offset += 48 * 1024) {
+        const part = Native.imageChunk(requestId, offset);
+        if (!part || part.length !== Math.ceil(Math.min(size - offset, 48 * 1024) / 3) * 4) {
+          emit("requestFailed", { requestId, message: "\u56FE\u7247\u5DF2\u79FB\u9664\u6216\u65E0\u6CD5\u8BFB\u53D6" });
+          return;
+        }
+        parts.push(part);
+      }
+      payload = { ...payload, data: parts.join("") };
+      options = { signal: new AbortController().signal, onProgress: ({ sentBytes, totalBytes }) => emit("imageUploadProgress", { requestId, percent: Math.floor(100 * sentBytes / totalBytes) }) };
+    }
+    if (!canConnectDevice() || !channel?.sendFrame({ type: "request", requestId, action, payload }, options)) {
       emit("requestFailed", { requestId, message: "\u8BBE\u5907\u5C1A\u672A\u8FDE\u63A5\uFF0C\u6307\u4EE4\u672A\u53D1\u9001" });
     }
   };

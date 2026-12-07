@@ -32,6 +32,10 @@ public final class ConversationHistoryTest {
         String rolloutId = ConversationHistory.parse(rollout).get(0).id;
         rollout.getJSONArray("turns").getJSONObject(0).put("id", "rollout:t:20:200");
         check(rolloutId.equals(ConversationHistory.parse(rollout).get(0).id), "rollout window byte offsets don't churn IDs");
+        JSONObject photo = new JSONObject("{\"turns\":[{\"items\":[{\"type\":\"userMessage\",\"text\":\"Look here\",\"attachment\":{\"path\":\"/original.png\",\"name\":\"shot.png\"}}]}]}");
+        List<ConversationHistory.Message> images = ConversationHistory.parse(photo);
+        check(images.size() == 1 && images.get(0).text.equals("Look here") && images.get(0).imagePath.equals("/original.png")
+                && images.get(0).imageName.equals("shot.png"), "a reloaded screenshot stays on its original question");
         System.out.println("ConversationHistoryTest: all checks passed");
     }
 

@@ -13,6 +13,34 @@ const agents = [
 ];
 const identity = (route: string) => route + '-approved';
 
+test('room timing is limited to the current claim, survives reload and never accepts worker timestamps or output', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'aia-room-progress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const board = new CollaborationBoard(path, () => []);
+  const projectId = board.edit('collab.createProject', { name: 'Team' }, identity).project.id;
+  board.edit('collab.configureMember', { projectId, deviceId: 'codex', enabled: true, workspace: '/repo' }, identity);
+  board.sendRoomMessage({ projectId, messageId: randomUUID(), text: 'Run checks', targetDeviceIds: ['codex'] },
+    { id: 'alice', name: 'Alice' }, agents, identity);
+  const job = board.claim('codex', identity('codex')).assignment!;
+  const scope = { projectId, taskId: job.task.id, claimId: job.claimId };
+  const note = (kind: string) => board.roomMilestone('codex', identity('codex'), { ...scope, kind, at: 1, body: 'private' });
+  assert.throws(() => board.roomMilestone('agy', identity('agy'), { ...scope, kind: 'started' }), /claim_mismatch/);
+  assert.throws(() => note('private command'), /invalid_room_progress/);
+  for (const kind of ['received', 'started', 'testing', 'reply']) {
+    assert.equal(note(kind), true);
+    assert.equal(note(kind), false);
+  }
+  board.finish('codex', identity('codex'), { ...scope, status: 'completed', result: 'OK' });
+  assert.throws(() => note('tool'), /claim_mismatch/);
+  const task = new CollaborationBoard(path, () => []).list().projects[0].tasks[0];
+  assert.deepEqual(task.roomProgress!.events.map(event => event.kind), ['received', 'started', 'testing', 'reply']);
+  for (const event of task.roomProgress!.events) {
+    assert.ok(event.at >= task.roomProgress!.claimedAt && event.at <= task.updatedAt);
+    assert.deepEqual(Object.keys(event).sort(), ['at', 'kind']);
+  }
+});
+
 test('room invitations survive restart and bind one reply per agent to the original message', t => {
   const dir = mkdtempSync(join(tmpdir(), 'anywhere-room-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

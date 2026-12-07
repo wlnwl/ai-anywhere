@@ -15,9 +15,10 @@ final class ConversationHistory {
     static final class Message {
         final String id;
         final String kind;
-        final String text;
+        final String text, imagePath, imageName;
 
-        Message(String id, String kind, String text) {
+        Message(String id, String kind, String text, String imagePath, String imageName) {
+            this.imagePath = imagePath; this.imageName = imageName;
             this.id = id;
             this.kind = kind;
             this.text = text;
@@ -51,7 +52,10 @@ final class ConversationHistory {
                 String kind = messageKind(item);
                 if (kind == null) continue;
                 String text = messageText(item);
-                if (text.trim().isEmpty()) continue;
+                JSONObject attachment = "user".equals(kind) ? item.optJSONObject("attachment") : null;
+                String path = attachment == null ? "" : attachment.optString("path", "");
+                String name = attachment == null ? "" : attachment.optString("name", "");
+                if (text.trim().isEmpty() && path.isEmpty()) continue;
                 String explicit = string(item, "id");
                 String turnId = string(item, "turnId");
                 if (turnId.isEmpty()) turnId = string(turn, "id");
@@ -65,7 +69,7 @@ final class ConversationHistory {
                         : "message:" + turnId + ":" + kind + ":" + timestamp + ":" + digest(text);
                 int occurrence = occurrences.containsKey(key) ? occurrences.get(key) + 1 : 1;
                 occurrences.put(key, occurrence);
-                rows.add(new Message(key + ":" + occurrence, kind, text));
+                rows.add(new Message(key + ":" + occurrence, kind, text, path, name));
             }
         }
         return rows;

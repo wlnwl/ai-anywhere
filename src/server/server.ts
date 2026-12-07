@@ -487,6 +487,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
                 changed = board.recordWorktree(meta.deviceId, meta.device.id, payload);
                 data = { ok: true };
+              } else if (action === 'collab.roomMilestone') {
+                if (activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                changed = board.roomMilestone(meta.deviceId, meta.device.id, payload);
+                data = { ok: true };
               } else if (action === 'collab.pollApproval') {
                 if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
                 const result = board.pollApproval(meta.deviceId, meta.device.id, payload);

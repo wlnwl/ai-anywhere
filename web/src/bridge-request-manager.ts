@@ -14,6 +14,8 @@ function defaultRequestTimeout(action: string) {
 }
 
 export type BridgeRequestOptions = {
+  requestId?: string;
+  reconcileOnDisconnect?: boolean;
   onRequestId?: (requestId: string) => void;
   timeoutMs?: number | null;
   signal?: AbortSignal;
@@ -38,6 +40,7 @@ function mayUseDesktopTextTool(frame: RequestFrame) {
 }
 
 type PendingRequest = {
+  reconcileOnDisconnect: boolean;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer: ReturnType<typeof setTimeout> | null;
@@ -70,9 +73,10 @@ export class BridgeRequestManager {
     options: BridgeRequestOptions = {},
   ): Promise<T> {
     if (!this.isConnected()) {
-      return Promise.reject(new Error(t('连接未建立', 'Connection is not established')));
+      return Promise.reject(Object.assign(new Error(t('连接未建立', 'Connection is not established')), { notDispatched: true }));
     }
-    const requestId = this.createId();
+    const requestId = options.requestId ?? this.createId();
+    if (this.pending.has(requestId)) return Promise.reject(new Error('request_already_pending'));
     const timeoutMs = options.timeoutMs === undefined
       ? defaultRequestTimeout(action)
       : options.timeoutMs;
@@ -88,6 +92,7 @@ export class BridgeRequestManager {
       // A replay must retain the original data even if the caller reuses its draft.
       const frame: RequestFrame = { type: 'request', requestId, action, payload: structuredClone(payload) };
       const pending: PendingRequest = {
+        reconcileOnDisconnect: options.reconcileOnDisconnect === true,
         resolve: (value) => { cleanup(); resolve(value as T); },
         reject: (reason) => { cleanup(); reject(reason); },
         timer: null,
@@ -124,7 +129,7 @@ export class BridgeRequestManager {
       this.pending.set(requestId, pending);
       try {
         options.onRequestId?.(requestId);
-        if (!pending.send()) throw new Error('secure_channel_not_ready');
+        if (!pending.send()) pending.reject(Object.assign(new Error(t('连接已断开', 'Connection closed')), { notDispatched: true }));
       } catch {
         pending.reject(new Error(t('连接已断开', 'Connection closed')));
       }
@@ -154,7 +159,8 @@ export class BridgeRequestManager {
     // App-tool delivery has no durable message ID. A new channel could reach
     // a restarted connector that cannot deduplicate the original submission.
     for (const pending of this.pending.values()) {
-      if (mayUseDesktopTextTool(pending.frame)) pending.reject(new Error('desktop_delivery_unknown'));
+      if (pending.reconcileOnDisconnect) pending.reject(new Error('turn_delivery_unconfirmed'));
+      else if (mayUseDesktopTextTool(pending.frame)) pending.reject(new Error('desktop_delivery_unknown'));
       else if (pending.frame.action === 'dot.send') pending.reject(new Error('dot_delivery_unknown'));
     }
   }

@@ -53,7 +53,7 @@ import {
 } from './turn-diffs.js';
 import { loadSessionModelSettings, saveSessionModelSettings, type BotTurnModel } from './session-model-settings.js';
 import type { ManagedSessions } from './managed-sessions.js';
-import { observedPublicationTest, publicationEnvironment } from './publication-execution.js';
+import { observedCheckCommand, observedPublicationTest, publicationEnvironment } from './publication-execution.js';
 
 const RPC_TIMEOUT_MS = 20_000;
 const SUMMARY_LIMIT = 4_000;
@@ -115,6 +115,7 @@ type TurnContext = {
   startMessages?: JsonObject[];
 };
 type StartTurnOptions = {
+  imagePath?: string;
   text?: unknown;
   threadId?: unknown;
   cwd?: unknown;
@@ -969,7 +970,7 @@ export class CodexAppServer extends EventEmitter {
     return this.startTurn({ text, threadId, clientId, requestId }, checkDesktop);
   }
 
-  async startTurn({ text, threadId, cwd, clientId, requestId, permissionMode, edit }: StartTurnOptions,
+  async startTurn({ text, threadId, cwd, clientId, requestId, permissionMode, edit, imagePath }: StartTurnOptions,
     checkLegacyDesktop?: () => Promise<void>) {
     let resolvedThreadId = String(threadId || '').trim();
     // Connector-managed Windows turns share a temporary runtime which must fully release
@@ -1080,6 +1081,7 @@ export class CodexAppServer extends EventEmitter {
       }
       turnContext.threadId = resolvedThreadId;
       let input: JsonObject[] = [{ type: 'text', text: String(text || '') }];
+      if (imagePath) input.push({ type: 'localImage', path: imagePath });
       if (edit) {
         const plan = await this.prepareMessageEdit(resolvedThreadId, edit.turnId);
         if (plan.token !== edit.token) throw new Error('message_edit_changed');
@@ -1182,7 +1184,7 @@ export class CodexAppServer extends EventEmitter {
 
   async prepareDesktopTurn() { await this.threadRelease; }
 
-  async steerTurn({ text, threadId, clientId, requestId }: StartTurnOptions) {
+  async steerTurn({ text, threadId, clientId, requestId, imagePath }: StartTurnOptions) {
     const targetThreadId = String(threadId || '').trim();
     const prompt = String(text || '').trim();
     if (!targetThreadId) throw new Error('thread_id_required');
@@ -1200,7 +1202,7 @@ export class CodexAppServer extends EventEmitter {
     turnContext.requestId = requestId;
     const result = await this.rpcRaw('turn/steer', {
       threadId: targetThreadId,
-      input: [{ type: 'text', text: prompt }],
+      input: [{ type: 'text', text: prompt }, ...(imagePath ? [{ type: 'localImage', path: imagePath }] : [])],
       expectedTurnId: turnContext.turnId,
     });
     const acceptedTurnId = String(result?.turnId || '').trim();
@@ -1457,7 +1459,10 @@ export class CodexAppServer extends EventEmitter {
     }
     if (method === 'item/started') {
       const item = params.item || {};
-      if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) emit('tool.started', summarizeItem(item));
+      if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
+        const check = item.type === 'commandExecution' && observedCheckCommand(item.command);
+        emit('tool.started', { ...summarizeItem(item), ...(check && { runningCheck: true }) });
+      }
       return;
     }
     if (method === 'item/completed') {

@@ -53,14 +53,20 @@ export function publicationAccess(task: CollabTask, canWrite: boolean) {
 }
 
 // Report only a recognized command name and the runtime's integer exit status. Arguments may contain private values.
-export function observedPublicationTest(raw: unknown, exitCode: unknown) {
-  if (typeof raw !== 'string' || typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode) || Math.abs(exitCode) > 2147483648) return;
+export function observedCheckCommand(raw: unknown) {
+  if (typeof raw !== 'string') return;
   const wrapper = /^(?:(?:\/[\w/-]+\/)?(?:ba|z)?sh -lc|(?:"[^"\r\n]+[\\/](?:pwsh|powershell)\.exe"|(?:[\w:\\/-]+[\\/])?(?:pwsh|powershell)(?:\.exe)?)(?: -NoProfile)? -Command) (["'])([^"'\r\n]+)\1$/i;
   const command = wrapper.exec(raw)?.[2] ?? raw;
   const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)$/.exec(command.trim());
-  if (gradle) return { command: 'gradlew ' + gradle[1], exitCode };
+  if (gradle) return 'gradlew ' + gradle[1];
   const safe = /^(npm(?:\.cmd)? (?:test|run (?:test|typecheck|check)(?::(?:unit|integration|e2e|web|node|extension|test|docs))?)|(?:pnpm|yarn) (?:test|typecheck|check)|node --test|pytest|python(?:3)? -m pytest|go test|cargo test|dotnet test)(?: --)?(?: [\w./][\w./@:-]*)*$/i.exec(command.trim());
-  if (safe) return { command: safe[1].toLowerCase().replace('npm.cmd', 'npm'), exitCode };
+  return safe?.[1].toLowerCase().replace('npm.cmd', 'npm');
+}
+
+export function observedPublicationTest(raw: unknown, exitCode: unknown) {
+  if (typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode) || Math.abs(exitCode) > 2147483648) return;
+  const command = observedCheckCommand(raw);
+  if (command) return { command, exitCode };
 }
 
 const run = promisify(execFile);

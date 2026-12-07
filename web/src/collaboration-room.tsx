@@ -3,6 +3,7 @@ import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type Agen
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { MessageMarkdown } from './message-markdown';
+import { RoomReplyProgress } from './room-reply-progress';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
@@ -72,7 +73,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState<ReturnType<typeof roomMentionDraft>>(null);
   const [activeChoice, setActiveChoice] = useState(0);
-  const sent = useRef({ signature: '', id: '' });
+  const sent = useRef({ signature: '', id: '', at: 0 });
   const input = useRef<HTMLTextAreaElement>(null);
   const handledMention = useRef<RoomProps['requestedMention']>(undefined);
   const timeline = useRef<HTMLDivElement>(null);
@@ -171,9 +172,9 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     const payload = { projectId: project.id, text, targetDeviceIds: invited, ...(webSearch && searchAvailable && { webSearch: true }),
       ...(attachments.length > 0 && { attachmentIds: attachments.map(file => file.id) }) };
     const signature = JSON.stringify(payload);
-    if (sent.current.signature !== signature) sent.current = { signature, id: crypto.randomUUID() };
+    if (sent.current.signature !== signature) sent.current = { signature, id: crypto.randomUUID(), at: Date.now() };
     setSending(true);
-    const result = await commit('collab.room.send', { ...payload, messageId: sent.current.id });
+    const result = await commit('collab.room.send', { ...payload, messageId: sent.current.id, clientSentAt: sent.current.at });
     setSending(false);
     if (result) {
       setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); setShowShortcuts(false); sent.current.signature = ''; pinned.current = true;
@@ -334,7 +335,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
                   <span>{reply.instructions}</span></div>}
                 {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
-                  : <p className="room-reply-status">{approval ? t('等待批准', 'Awaiting approval') : reply.status === 'running' ? t('正在回复…', 'Replying…') : t('等待节点领取', 'Waiting for worker')}</p>}
+                  : null}
+                <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />
                 {approval && <div className="collab-result"><pre>{approval.summary}</pre><div className="collab-approval-actions">{(['allow','deny'] as const).map(decision =>
                   <button type="button" key={decision} disabled={busy} onClick={() => void commit('collab.decideApproval', { projectId: project.id, taskId: reply.id, approvalId: approval.id, decision })}>{decision === 'allow' ? t('允许一次', 'Allow once') : t('拒绝', 'Deny')}</button>)}</div></div>}
               </div>

@@ -12,6 +12,8 @@ public class MainActivity extends Activity {
  boolean foreground=true,historyLoaded=false,historyDirty=false,selectingDevice=false,forceHistoryBottom=false;
  boolean relayAuthenticated=false;
  String teamUsername="";
+ private String authenticatedDraftOrigin="", activeDraftKey="";
+ private final Map<String,String> sendDraftKeys=new HashMap<>();
  DialogUi.Sheet teamDialog;
  Dialog deviceSheet;
  AccountUi accounts;
@@ -39,7 +41,10 @@ public class MainActivity extends Activity {
  private LinearLayout composer;
  private FrameLayout canvas;
  private Button welcomeAction;
- private Button workspaceButton, promptsButton;
+ private Button workspaceButton, promptsButton, imageButton;
+ private ImageComposer images;
+ private boolean nativeImages, desktopNativeImages, managedNativeImages;
+ private boolean currentManaged;
  private long contextTokens = -1, contextWindow = 0;
  private DialogUi.Sheet actionsSheet;
  private String displayedDeviceState = "";
@@ -173,6 +178,13 @@ public class MainActivity extends Activity {
    composer.setElevation(dp(1));
    LinearLayout composerTools = new LinearLayout(this);
    composerTools.setGravity(Gravity.CENTER_VERTICAL);
+   images = new ImageComposer(this);
+   if (b != null) images.pickerScope = b.getString("imagePickerScope");
+   composer.addView(images.chip);
+   imageButton = button("＋", images::pick);
+   imageButton.setTextSize(22); imageButton.setPadding(0,0,0,0);
+   imageButton.setContentDescription("添加图片"); imageButton.setTooltipText("添加图片");
+   composerTools.addView(imageButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
    modelButton = button("模型与思考强度 ▾", () -> models.open());
    modelButton.setSingleLine();
    modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -212,7 +224,7 @@ public class MainActivity extends Activity {
    draft.setTextSize(16);
    draft.setPadding(dp(6), dp(6), dp(6), dp(6));
    draft.setBackground(null);
-   draft.setText(prefs.getString(draftKey(), ""));
+   draft.setText("");
    composer.addView(draft, new LinearLayout.LayoutParams(-1, -2));
    root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
      int lines = bottom - top < dp(400) ? 2 : 5;
@@ -230,10 +242,7 @@ public class MainActivity extends Activity {
    draft.addTextChangedListener(new android.text.TextWatcher() {
      @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
      @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-       boolean enabled = android.text.TextUtils.getTrimmedLength(text) != 0;
-       if (enabled == sendButton.isEnabled()) return;
-       sendButton.setEnabled(enabled);
-       styleSendButton();
+       updateSendEnabled();
      }
      @Override public void afterTextChanged(android.text.Editable text) {}
    });
@@ -241,6 +250,7 @@ public class MainActivity extends Activity {
    sendLayout.setMarginStart(dp(6));
    composerTools.addView(sendButton, sendLayout);
    composer.addView(composerTools, new LinearLayout.LayoutParams(-1, -2));
+   images.bind();
    LinearLayout.LayoutParams composerLayout = new LinearLayout.LayoutParams(-1, -2);
    composerLayout.topMargin = dp(4);
    root.addView(composer, composerLayout);
@@ -446,6 +456,9 @@ public class MainActivity extends Activity {
    statusBackground.setStroke(0, android.graphics.Color.TRANSPARENT);
    status.setBackground(statusBackground);
    approvalStatus.setTextColor(choice.accent);
+   imageButton.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 12));
+   imageButton.setTextColor(choice.muted); images.label.setTextColor(choice.text);
+   images.remove.setTextColor(choice.muted);
    styleHeaderButton(sessionsButton, false);
    setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
    deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
@@ -670,7 +683,12 @@ public class MainActivity extends Activity {
  }
  JSONArray inventory=new JSONArray();
 
- class Bridge {@JavascriptInterface public String identity(){return prefs.getString("identity","");}@JavascriptInterface public void saveIdentity(String s){prefs.edit().putString("identity",s).apply();}@JavascriptInterface public void emit(String s){runOnUiThread(()->event(s));}}
+ class Bridge {
+   @JavascriptInterface public String identity(){return prefs.getString("identity","");}
+   @JavascriptInterface public void saveIdentity(String s){prefs.edit().putString("identity",s).apply();}
+   @JavascriptInterface public void emit(String s){runOnUiThread(()->event(s));}
+   @JavascriptInterface public String imageChunk(String id, int offset){return images.chunk(id,offset);}
+ }
 
  void event(String raw) {
    try {
@@ -678,10 +696,11 @@ public class MainActivity extends Activity {
      String eventOrigin = relayOrigin(e.optString("relayOrigin"));
      String configuredOrigin = relayOrigin(server);
      if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
+     if(type.equals("imageUploadProgress")){images.progress(e.optString("requestId"), e.optInt("percent"));return;}
      if(type.equals("status")){notice(e.optString("message"));return;}
      if(type.equals("teamRequired")&&isCurrentRelay(e)) {
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
-       invalidateRelay(); teamUsername="";
+       invalidateRelay(); teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();
        if(sessionDrawer!=null)sessionDrawer.dismiss();
        if(actionsSheet!=null)actionsSheet.dismiss();
        notifications.clear();notificationTarget=null;
@@ -703,7 +722,7 @@ public class MainActivity extends Activity {
        return;
      }
      if(type.equals("authenticated")) {
-       teamUsername=e.optString("teamAccount");dismissTeamDialog();
+       teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
        relayAuthenticated=true;
        android.util.Log.i("AIAnywhere","relay authenticated");
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
@@ -748,7 +767,7 @@ public class MainActivity extends Activity {
      }
      if(type.equals("disconnected")||type.equals("error")) {
        if("relay".equals(e.optString("scope"))) {
-         teamUsername="";dismissTeamDialog();
+         teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();dismissTeamDialog();
          if(e.optInt("code")==4403&&isCurrentRelay(e)){notifications.clear();notificationTarget=null;}
          invalidateRelay();
          android.util.Log.i("AIAnywhere","relay unavailable code="+e.optInt("code")+" retrying="+e.optBoolean("retrying"));
@@ -781,6 +800,14 @@ public class MainActivity extends Activity {
      Integer requestGeneration=requestGenerations.remove(id);
      if(action==null)return;
      android.util.Log.i("AIAnywhere","response "+action+" ok="+frame.optBoolean("ok"));
+     if(action.equals("attachment.upload")) {
+       images.uploaded(id,frame.optBoolean("ok"),frame.optJSONObject("data"),frame.optString("error"));return;
+     }
+     if(action.equals("attachment.read")) {
+       if(selectedDeviceId.equals(device)&&thread.equals(target)&&requestGeneration!=null&&requestGeneration==generation)
+         showImagePreview(frame.optBoolean("ok") ? frame.optJSONObject("data") : null);
+       return;
+     }
      if(action.startsWith("phone.shell.")) {
        if(selectedDeviceId.equals(device))phoneShell.handleResponse(id,frame.optBoolean("ok"));
        return;
@@ -822,6 +849,8 @@ public class MainActivity extends Activity {
      if(action.equals("turn.start")) {
        String error=frame.optString("error","电脑未接受指令");
        boolean ok=frame.optBoolean("ok");
+       boolean uncertain=images.ownsTurn(id) ? !frame.optBoolean("definitelyNotSent") : deliveryUncertain(error);
+       images.turnResult(id,ok,uncertain);
        if(id.equals(newSessionRequestId)) {
          newSessionRequestId="";
          String createdThreadId=ok&&frame.optJSONObject("data")!=null?frame.optJSONObject("data").optString("threadId",""):"";
@@ -839,14 +868,15 @@ public class MainActivity extends Activity {
          return;
        }
        if(ok)sends.succeed(id);
-       else if(deliveryUncertain(error))sends.uncertain(id,error);
+       else if(uncertain)sends.uncertain(id,error);
        else sends.fail(id,error);
        if(!ok) {
          restoreRejectedDraft(device,target,id);
        }
+       sendDraftKeys.remove(id);
        if(selectedDeviceId.equals(device)&&thread.equals(target)) {
          renderConversation(false);
-         notice(ok?"指令已送达，正在同步回复…":sendError(error));
+         notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
          scheduleHistory(150);
        }
        return;
@@ -888,7 +918,9 @@ public class MainActivity extends Activity {
        if(!(data instanceof JSONObject)){if(!historyLoaded)showHistoryPlaceholder("会话暂未加载","服务器返回的记录格式不完整，请重试。");scheduleHistory(HISTORY_RETRY_INTERVAL_MS);return;}
        JSONObject document=(JSONObject)data;
        if(document.has("id")&&!thread.equals(document.optString("id"))){notice("会话返回不匹配，已忽略旧记录");scheduleHistory(HISTORY_RETRY_INTERVAL_MS);return;}
+       currentManaged="appServer".equals(document.optString("executionRoute"));
        List<ConversationHistory.Message> rows=ConversationHistory.parse(document);
+       images.reconcile(rows);
        String signature=historyFingerprint(rows);
        boolean changed=!signature.equals(historySignature);
        historyMessages=rows;historySignature=signature;historyLoaded=true;
@@ -920,9 +952,11 @@ public class MainActivity extends Activity {
    }
  }
 
- String call(String action,JSONObject payload) {
+ String call(String action,JSONObject payload) { return call(action,payload,UUID.randomUUID().toString()); }
+
+ String call(String action,JSONObject payload,String id) {
    if(!ready){notice("请先连接并选择电脑");return null;}
-   String id=UUID.randomUUID().toString();pending.put(id,action);requestThreads.put(id,thread);
+   pending.put(id,action);requestThreads.put(id,thread);
    requestDevices.put(id,selectedDeviceId);requestGenerations.put(id,generation);
    android.util.Log.i("AIAnywhere","request "+action);
    js("request("+JSONObject.quote(id)+","+JSONObject.quote(action)+","+payload.toString()+")");
@@ -937,6 +971,8 @@ public class MainActivity extends Activity {
  void failRequest(String id,String message,boolean uncertain) {
    String action=pending.remove(id),target=requestThreads.remove(id),device=requestDevices.remove(id);
    requestGenerations.remove(id);if(action==null)return;
+   if(action.equals("attachment.upload")) { images.uploadFailed(id,message); return; }
+   if(action.equals("turn.start")) images.turnResult(id,false,uncertain);
    if(action.startsWith("phone.shell.")) {
      if(selectedDeviceId.equals(device))phoneShell.handleResponse(id,false);
      return;
@@ -961,6 +997,7 @@ public class MainActivity extends Activity {
      }
      if(uncertain)sends.uncertain(id,message);else sends.fail(id,message);
      if(!uncertain)restoreRejectedDraft(device,target,id);
+     sendDraftKeys.remove(id);
      if(thread.equals(target)&&selectedDeviceId.equals(device)){renderConversation(false);notice(message);}
    } else if(id.equals(historyRequestId)) {
      historyRequestId="";
@@ -985,14 +1022,14 @@ public class MainActivity extends Activity {
 
  void invalidateDeviceConnection() {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
-   resetAgentStatus();
+   resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
    if(sessionRefresh!=null)renderSessionRows(true);
    phoneShell.disconnect(false);
    if(accounts!=null)accounts.close();
    models.select("",false);
    cancelHistoryPoll();historyRequestId="";historyDirty=false;
-   sends.disconnect(selectedDeviceId);pending.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+   sends.disconnect(selectedDeviceId);pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
  }
 
  void invalidateRelay() {
@@ -1072,14 +1109,14 @@ public class MainActivity extends Activity {
      showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
      resetAgentStatus();
      phoneShell.disconnect(ready);
-     prefs.edit().putString(draftKey(),draft.getText().toString()).apply();
+     saveComposerDraft();
      accounts.close();models.select("",false);sends.disconnect(selectedDeviceId);generation++;cancelHistoryPoll();historyRequestId="";historyDirty=false;
      selectedDeviceId=id;selectingDevice=true;deviceLabel.setText(label);
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
      sessionCatalog=new JSONArray();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
      contextTokens=-1;contextWindow=0;
-     draft.setText(prefs.getString(draftKey(),""));pending.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+     bindComposerDraft();pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
      notice("正在连接 "+label+"…");
@@ -1487,24 +1524,46 @@ public class MainActivity extends Activity {
 
  void openConversation(JSONObject item) {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
-   prefs.edit().putString(draftKey(),draft.getText().toString()).apply();
+   saveComposerDraft();
    generation++;thread=item.optString("id");conversationTitle=item.optString("title",item.optString("name","会话"));
+   currentManaged="appServer".equals(item.optString("executionRoute"));
    contextTokens=-1;contextWindow=0;
    models.select(thread,ready);
    prefs.edit().putString("thread:"+selectedDeviceId,thread).putString("title:"+selectedDeviceId,conversationTitle).apply();
    historyRequestId="";historyDirty=false;historyLoaded=false;historySignature="";
-   draft.setText(prefs.getString(draftKey(),""));
+   bindComposerDraft();
    historyMessages=new ArrayList<>();streamText="";streamTurnId="";
    cancelHistoryPoll();forceHistoryBottom=true;
    updateNotificationWatch();
    showHistoryPlaceholder("正在加载会话…","正在从电脑读取最新记录");readHistory(true);
  }
 
- String draftKey(){return "draft:"+selectedDeviceId+":"+thread;}
+ String composerScope() {
+   if(authenticatedDraftOrigin.isEmpty()||!authenticatedDraftOrigin.equals(relayOrigin(server))
+       ||selectedDeviceId.isEmpty()||thread.isEmpty())return "";
+   return new JSONArray().put(authenticatedDraftOrigin).put(teamUsername).put(selectedDeviceId).put(thread).toString();
+ }
+
+ private void saveComposerDraft() {
+   if(draft!=null&&!activeDraftKey.isEmpty())prefs.edit().putString(activeDraftKey,draft.getText().toString()).apply();
+ }
+
+ private void bindComposerDraft() {
+   if(draft==null)return;
+   String scope=composerScope();
+   String next=scope.isEmpty()?"":"draft:v2:"+scope;
+   if(!next.equals(activeDraftKey)) {
+     saveComposerDraft();activeDraftKey=next;
+     // Legacy device/thread-only drafts have no account or relay attribution.
+     draft.setText(next.isEmpty()?"":prefs.getString(next,""));
+   }
+   if(images!=null)images.bind();
+ }
 
  private void restoreRejectedDraft(String device,String target,String id) {
-   boolean current=selectedDeviceId.equals(device)&&thread.equals(target);
-   String key="draft:"+device+":"+target;
+   String key=sendDraftKeys.get(id);
+   if(key==null||key.isEmpty())return;
+   boolean current=key.equals(activeDraftKey);
    String existing=current?draft.getText().toString():prefs.getString(key,"");
    if(!existing.isEmpty())return;
    for(SendLedger.Entry entry:sends.entries(device,target)) {
@@ -1586,7 +1645,7 @@ public class MainActivity extends Activity {
 
  String historyFingerprint(List<ConversationHistory.Message> rows) {
    StringBuilder result=new StringBuilder();
-   for(ConversationHistory.Message row:rows)result.append(row.id).append('\u0000').append(row.kind).append('\u0000').append(row.text).append('\u0001');
+   for(ConversationHistory.Message row:rows)result.append(row.id).append('\u0000').append(row.kind).append('\u0000').append(row.text).append('\u0000').append(row.imagePath).append('\u0001');
    return result.toString();
  }
 
@@ -1603,6 +1662,7 @@ public class MainActivity extends Activity {
  }
 
  private void updateConversationHeader() {
+   bindComposerDraft();
    String fallback = "antigravity".equals(agentId) ? "Antigravity · AI Anywhere" : "AI Anywhere";
    appTitle.setText(thread.isEmpty() || conversationTitle.trim().isEmpty()
        ? fallback : conversationTitle);
@@ -1677,7 +1737,7 @@ public class MainActivity extends Activity {
    welcomeAction = null;
    secondaryWelcomeAction = null;
    body.removeAllViews();
-   for(ConversationHistory.Message row:historyMessages)addMessage(row.kind,row.text,"");
+   for(ConversationHistory.Message row:historyMessages)addMessage(row.kind,row.text,"",row.imagePath,row.imageName);
    for(SendLedger.Entry entry:sends.entries(selectedDeviceId,thread)) {
      if(entry.state.equals("confirmed"))continue;
      String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"电脑已收到，等待确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
@@ -1692,8 +1752,9 @@ public class MainActivity extends Activity {
        following ? Math.max(0, body.getHeight() - historyScroll.getHeight()) : oldY));
  }
 
- void addMessage(String kind,String value,String state) {
-   if(value==null||value.isEmpty())return;
+ void addMessage(String kind,String value,String state) {addMessage(kind,value,state,"","");}
+ void addMessage(String kind,String value,String state,String imagePath,String imageName) {
+   if((value==null||value.isEmpty())&&imagePath.isEmpty())return;
    LinearLayout card=new LinearLayout(this);card.setOrientation(1);
    boolean user=kind.equals("user");
    card.setTag(user ? HistoryTone.USER_CARD : HistoryTone.ASSISTANT_CARD);
@@ -1721,6 +1782,12 @@ public class MainActivity extends Activity {
      message.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
    }
    card.addView(message);
+   if(!imagePath.isEmpty()) {
+     Button photo=button("▧ " + (imageName.isEmpty() ? "查看图片" : imageName), () -> {
+       try {call("attachment.read",new JSONObject().put("path",imagePath));} catch(JSONException ignored) {}
+     });
+     photo.setSingleLine();photo.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);card.addView(photo);
+   }
    if(!state.isEmpty()) {
      TextView badge=text(state,11);
      badge.setTextIsSelectable(false);
@@ -1761,27 +1828,65 @@ public class MainActivity extends Activity {
        ||error.contains("uncertain")||error.contains("unconfirmed");
  }
 
+ void updateSendEnabled() {
+   if(sendButton==null||draft==null)return;
+   boolean enabled=(images==null||!images.busy())&&(draft.getText().toString().trim().length()>0||images!=null&&images.selected());
+   if(enabled!=sendButton.isEnabled()) {sendButton.setEnabled(enabled);styleSendButton();}
+ }
+
+ boolean supportsChatImage() {
+   return nativeImages || (currentManaged ? managedNativeImages : desktopNativeImages);
+ }
+
+ private void showImagePreview(JSONObject data) {
+   if(data==null||data.optLong("size",0)<=0||data.optLong("size")>512*1024) {notice("图片预览暂不可用");return;}
+   try {
+     byte[] bytes=android.util.Base64.decode(data.getString("data"),android.util.Base64.DEFAULT);
+     android.graphics.BitmapFactory.Options dimensions=new android.graphics.BitmapFactory.Options();
+     dimensions.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,dimensions);
+     dimensions.inJustDecodeBounds=false;dimensions.inSampleSize=1;
+     while(Math.max(dimensions.outWidth,dimensions.outHeight)/dimensions.inSampleSize>1024)dimensions.inSampleSize*=2;
+     android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,dimensions);
+     if(bitmap==null){notice("图片预览暂不可用");return;}
+     ImageView preview=new ImageView(this);preview.setAdjustViewBounds(true);preview.setImageBitmap(bitmap);
+     new AlertDialog.Builder(this).setTitle("图片预览").setView(preview).setPositiveButton("关闭",null).show();
+   } catch(JSONException|IllegalArgumentException invalid){notice("图片预览暂不可用");}
+ }
+
  void submit() {
    String value=draft.getText().toString().trim();
-   if(value.isEmpty()||thread.isEmpty()){notice("先选择会话并输入指令");return;}
+   if((value.isEmpty()&&!images.selected())||thread.isEmpty()){notice("先选择会话并输入指令或添加图片");return;}
    if(!ready){notice("电脑连接已断开，草稿已保留");return;}
    if(!historyLoaded){notice("正在读取会话，请加载完成后发送");return;}
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
    if(models.isUpdating()){notice("模型设置正在保存，请稍候");return;}
    try {
+     if(images.selected())images.send(value);else sendTurn(value,"");
+   }catch(JSONException error){notice("消息未发出，草稿已保留");}
+ }
+
+ String sendTurn(String value,String imagePath) throws JSONException {
      Set<String> baseline=new HashSet<>();for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))baseline.add(row.id);
-     JSONObject payload=new JSONObject().put("threadId",thread).put("text",value).put("allowDesktopTextFallback",true);
+     JSONObject payload=new JSONObject().put("threadId",thread).put("text",value);
+     if(imagePath.isEmpty())payload.put("allowDesktopTextFallback",true);
+     else payload.put("image",new JSONObject().put("path",imagePath));
      String id=call("turn.start",payload);
-     if(id==null)return;
+     if(id==null)return null;
      sends.discardRejectedText(selectedDeviceId,thread,value);
      sends.begin(id,selectedDeviceId,thread,value,baseline);
-     draft.setText("");prefs.edit().putString(draftKey(),"").apply();
+     sendDraftKeys.put(id,activeDraftKey);
+     draft.setText("");saveComposerDraft();
      renderConversation(true);notice("正在发送到电脑…");scheduleHistory(400);
-   }catch(Exception error){notice("消息未发出，草稿已保留");}
+     return id;
+ }
+
+ @Override protected void onSaveInstanceState(Bundle state) {
+   super.onSaveInstanceState(state);if(images!=null)state.putString("imagePickerScope",images.pickerScope);
  }
 
  protected void onActivityResult(int req,int result,Intent data) {
    super.onActivityResult(req,result,data);
+   if(req==ImageComposer.PICK){images.result(result,data);return;}
    if(req!=88)return;
    if(result==RESULT_OK&&data!=null) {
      String value=data.getStringExtra("pairing");
@@ -1960,7 +2065,8 @@ public class MainActivity extends Activity {
      if (changedRelay) {
        notifications.clear();
        notificationTarget = null;
-       server = normalized;
+       if (!relayOrigin(normalized).equals(relayOrigin(server))) {authenticatedDraftOrigin="";teamUsername="";}
+       server = normalized;bindComposerDraft();
        prefs.edit().putString("server", server).apply();
      }
      if (changedRelay || !engineLoaded) loadRelayEngine(credential);
@@ -1982,7 +2088,7 @@ public class MainActivity extends Activity {
  }
 
 protected void onResume(){super.onResume();foreground=true;if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty())scheduleHistory(0);}
-protected void onPause(){foreground=false;if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();if(draft!=null&&prefs!=null)prefs.edit().putString(draftKey(),draft.getText().toString()).apply();super.onPause();}
+protected void onPause(){foreground=false;if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();}
 protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
@@ -1990,6 +2096,7 @@ protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)mo
    agentLabel = "Codex";
    agentTierName = "";
    accountControlAvailable = true;
+   nativeImages = desktopNativeImages = managedNativeImages = currentManaged = false;
    connectorAllowFullAccess = false;
    connectorDefaultPermission = "ask";
    allowedRoots.clear();
@@ -2007,6 +2114,9 @@ protected void onDestroy(){if(accounts!=null)accounts.close();if(models!=null)mo
    String nextLabel = data.optString("agentLabel", "").trim();
    agentLabel = !nextLabel.isEmpty() ? nextLabel : ("antigravity".equals(agentId) ? "Antigravity" : "Codex");
    JSONObject caps = data.optJSONObject("capabilities");
+   nativeImages = caps != null && caps.optBoolean("nativeImages");
+   desktopNativeImages = caps != null && caps.optBoolean("desktopNativeImages");
+   managedNativeImages = caps != null && caps.optBoolean("managedNativeImages");
    accountControlAvailable = caps == null || caps.optBoolean("accountControl", !"antigravity".equals(agentId));
    connectorAllowFullAccess = caps != null && caps.optBoolean("fullAccess", false);
    String defaultMode = caps == null ? "ask" : caps.optString("defaultPermissionMode", "ask");

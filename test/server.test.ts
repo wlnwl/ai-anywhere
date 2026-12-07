@@ -449,6 +449,22 @@ test('only the approved connector supplies Bot models and project host; missing 
   assert.equal(turn.data.assignment, null);
   assert.equal((await catalog()).host, undefined);
   assert.equal((await rpc(client, 'collab.list')).data.projects[0].tasks[0].result, 'collab_bot_model_unavailable');
+
+  await rpc(connector, 'collab.claim', caps);
+  const messageId = crypto.randomUUID();
+  assert.equal((await rpc(client, 'collab.room.send', { projectId, messageId, text: 'Continue', clientSentAt: 1700000000000, targetDeviceIds: [id] })).ok, true);
+  const { assignment } = (await rpc(connector, 'collab.claim', caps)).data;
+  const scope = { projectId, taskId: assignment.task.id, claimId: assignment.claimId };
+  assert.equal((await rpc(connector, 'collab.roomMilestone', { ...scope, claimId: 'obsolete', kind: 'started' })).error, 'collab_claim_mismatch');
+  for (const kind of ['received', 'started', 'testing', 'reply']) {
+    assert.equal((await rpc(connector, 'collab.roomMilestone', { ...scope, kind })).ok, true);
+  }
+  assert.equal((await rpc(connector, 'collab.finish', { ...scope, result: 'OK', status: 'completed' })).ok, true);
+  const saved = (await rpc(client, 'collab.list')).data.projects[0];
+  assert.equal(saved.roomMessages.find((row: { id: string }) => row.id === messageId).clientSentAt, 1700000000000);
+  const reply = saved.tasks.find((task: { roomMessageId: string }) => task.roomMessageId === messageId);
+  assert.deepEqual(reply.roomProgress.events.map((event: {kind: string}) => event.kind), ['received', 'started', 'testing', 'reply']);
+  assert.equal(reply.result, 'OK');
 });
 
 test('native publication dispatch uses the signed connector’s current project workspace and pinned Git revision', async t => {

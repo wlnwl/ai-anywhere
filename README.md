@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**A self-hosted, end-to-end encrypted multi-agent workbench** for Desktop Web, Mobile Web, Browser Extension, and native Android (`0.8.5`). Access local **Codex**, **Antigravity (`agy acp`)**, **Claude Code**, **BotArk (`Muse` / `Dot` / `Cue`)**, and API model workers from anywhere without exposing your computer to the public internet. Relay & protocol baseline: **v0.4.5** ([Release notes](docs/release-0.4.5.md) · [Docs index](docs/README.md)).
+**A self-hosted, end-to-end encrypted multi-agent workbench** for Desktop Web, Mobile Web, Browser Extension, and native Android (`0.8.6`). Access local **Codex**, **Antigravity (`agy acp`)**, **Claude Code**, **BotArk (`Muse` / `Dot` / `Cue`)**, and API model workers from anywhere without exposing your computer to the public internet. Relay & protocol baseline: **v0.4.5** ([Release notes](docs/release-0.4.5.md) · [Docs index](docs/README.md)).
 
 [![Android Release](https://img.shields.io/badge/Android-APK%20(local.ai.anywhere)-0a84ff?style=flat-square)](mobile-android/README.md)
 [![Relay Baseline](https://img.shields.io/badge/Relay-v0.4.5-30d158?style=flat-square)](docs/release-0.4.5.md)
@@ -19,7 +19,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## Highlights & Design
 
-AI Anywhere shares one unified design system across **Desktop Web**, **Mobile Web**, **Browser Extension**, and **native Android (`AIAnywhere-0.8.5.apk`)**, refined around **Apple Human Interface Guidelines (HIG)** and **Liquid Glass** layering:
+AI Anywhere shares one unified design system across **Desktop Web**, **Mobile Web**, **Browser Extension**, and **native Android (`AIAnywhere-0.8.6.apk`)**, refined around **Apple Human Interface Guidelines (HIG)** and **Liquid Glass** layering:
 
 - **Clear Layer Hierarchy** — Translucent blurred chrome (`topbar`, popovers, floating activity strips, sheets, mobile drawer) cleanly separates navigation and controls from solid, high-contrast content bubbles and code surfaces, with automatic fallbacks for `prefers-reduced-transparency` and `prefers-contrast`.
 - **Day & Night Appearances** — Seamless light (`#f2f2f7`) and dark (`#0b0b0d`) palettes synchronized across Web and Android, persisted locally per browser/device.
@@ -48,7 +48,7 @@ AI Anywhere shares one unified design system across **Desktop Web**, **Mobile We
 - **Rich File Previews & 100 MB Transfers**: Chunked file uploads up to `100 MB`, `Ctrl+V` / `⌘+V` screenshot pasting, interactive turn diff viewer, syntax-highlighted source/Markdown, Mermaid diagrams, SVG/HTML live previews, and resumable downloads.
 - **Chrome Extension (Experimental)**: Side-panel companion for page snapshots, screenshots, zoom, click/fill/scroll, and tab-following browser control ([extension/README.md](extension/README.md) · [docs/browser-agent.md](docs/browser-agent.md)).
 
-### Native Android Client (`0.8.5`)
+### Native Android Client (`0.8.6`)
 - Independent package ID **`local.ai.anywhere`** (`AI Anywhere`), coexisting cleanly alongside legacy `Codex Anywhere` (`local.codex.anywhere`) builds.
 - Native capsule composer, iOS-inspired directional message bubbles, bottom-sheet controls (devices, sessions, models/effort, permissions, interactive approvals, team login, QR pairing, Codex accounts/quotas), foreground task notifications, and an interactive **Phone Shell** (including optional `su` and approved PC-to-phone execution via `scripts/phone-shell.mjs`).
 - [Download the latest published Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Release notes](https://github.com/wlnwl/ai-anywhere/releases) · [Android setup and build instructions](mobile-android/README.md).

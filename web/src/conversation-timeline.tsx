@@ -1,5 +1,5 @@
 import {
-  lazy, memo, Suspense, useEffect, useMemo, useRef, type RefObject, type UIEventHandler,
+  Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler,
 } from 'react';
 import {
   resolveTimelineAttachment,
@@ -11,6 +11,7 @@ import type { TextPreviewDocument, TurnDiffDocument } from './app-types';
 import type { QuestionReply } from '../../src/shared/async-questions';
 import { AsyncQuestionCard } from './async-question-card';
 import { BrandMark } from './brand-mark';
+import { canRecheckReceipt, type OutgoingTurn } from './turn-outbox';
 
 const MessageBubble = lazy(() => import('./message-bubble').then((module) => ({
   default: module.MessageBubble,
@@ -39,6 +40,11 @@ type ConversationTimelineProps = {
   olderHistoryError: boolean;
   olderHistoryAutoLoadEnabled: boolean;
   timeline: TimelineItem[];
+  outgoing?: OutgoingTurn[];
+  onRetryOutgoing?: (row: OutgoingTurn) => void;
+  onDismissOutgoing?: (row: OutgoingTurn) => void;
+  recheckGeneration?: string;
+  onRecheckOutgoing?: (row: OutgoingTurn) => void;
   knownAttachments: Record<string, KnownAttachment>;
   attachmentUrls: Record<string, string>;
   onRetryImages?: () => void;
@@ -70,6 +76,8 @@ export const ConversationTimeline = memo(function ConversationTimeline({
   olderHistoryError,
   olderHistoryAutoLoadEnabled,
   timeline,
+  outgoing, onRetryOutgoing, onDismissOutgoing,
+  recheckGeneration, onRecheckOutgoing,
   knownAttachments,
   attachmentUrls,
   onRetryImages,
@@ -168,7 +176,8 @@ export const ConversationTimeline = memo(function ConversationTimeline({
               disabled={questionReplyDisabled} onReply={onQuestionReply}
             />
           ) : (
-            <MessageBubble
+            <Fragment key={item.id}>
+            {!item.receiptOnly && <MessageBubble
               key={item.id}
               item={item}
               onEditMessage={onEditMessage} editDisabled={editDisabled}
@@ -182,10 +191,33 @@ export const ConversationTimeline = memo(function ConversationTimeline({
               onReadTurnDiff={onReadTurnDiff}
               onReadVisualization={onReadVisualization}
               onReadPreviewImage={onReadPreviewImage}
-            />
+            />}
+            {outgoing?.filter(row => item.pendingSubmissionId === row.id || (item.transient && row.itemId === item.id)).map(row =>
+              <TurnDeliveryNote key={row.id} row={row} receiptOnly={!!item.receiptOnly}
+                retry={onRetryOutgoing} dismiss={onDismissOutgoing}
+                recheck={canRecheckReceipt(row, recheckGeneration) ? onRecheckOutgoing : undefined} />)}
+            </Fragment>
           ))}
         </Suspense>
       </div>
     </div>
   );
 });
+
+function TurnDeliveryNote({ row, receiptOnly, retry, dismiss, recheck }: { row: OutgoingTurn; receiptOnly: boolean;
+  retry?: (row: OutgoingTurn) => void; dismiss?: (row: OutgoingTurn) => void; recheck?: (row: OutgoingTurn) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  return <div className="turn-delivery-note">
+    <span role="status">{row.state === 'checking' ? t('正在核实送达…', 'Checking delivery…')
+      : row.state === 'unknown' ? t('送达结果未知，请在电脑上核对。', 'Delivery is unknown. Check this conversation on the host.')
+      : t('已确认未发送', 'Confirmed not sent')}</span>
+    {recheck && <button type="button" onClick={() => recheck(row)}>{t('重新核实', 'Check again')}</button>}
+    {receiptOnly && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? t('隐藏原文', 'Hide submitted text') : t('查看原文', 'View submitted text')}</button>}
+    {row.state === 'rejected' && <button type="button" disabled={!retry}
+      onClick={() => retry?.(row)}>{t('重新发送', 'Resend')}</button>}
+    {row.state !== 'checking' && <button type="button" onClick={() => dismiss?.(row)}>
+      {t('收起记录', 'Dismiss receipt')}</button>}
+    {receiptOnly && expanded && <div className="turn-delivery-original">{row.visible}</div>}
+  </div>;
+}

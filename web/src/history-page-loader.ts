@@ -1,19 +1,35 @@
 import type { HistoryPage } from './app-types';
 import type { BridgeRequest } from './bridge-request-manager';
-import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot } from './history-utils';
+import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, type TimelineItem } from './history-utils';
 
 export async function loadHistoryPage(
   request: BridgeRequest, threadId: string, cursor: string | null, limit: number,
 ) {
-  const [page, live] = await Promise.all([
-    request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation' }),
-    cursor ? Promise.resolve(null) : request<HistoryPage>(
-      'session.turns.list', { threadId, limit: 2, mode: 'live' }, { timeoutMs: 5_000 },
-    ).catch(() => null),
-  ]);
-  const current = attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
-  const snapshot = live?.turns.length ? live : null;
-  if (!snapshot) return { page, snapshot, items: current };
+  const conversation = request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation' });
+  const live = cursor ? null : request<HistoryPage>(
+    'session.turns.list', { threadId, limit: 2, mode: 'live' }, { timeoutMs: 5_000 },
+  ).catch(() => null);
+  const page = await conversation;
+  const items = attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
+  return {
+    page, items,
+    async hydrateLive(isCurrent: () => boolean, apply: (state: HistoryPage, merge: (items: TimelineItem[]) => TimelineItem[]) => void) {
+      const snapshot = await live;
+      if (!snapshot?.turns.length || !isCurrent()) return;
+      // The reads can straddle completion, or the summary can include a newer turn.
+      const newest = page.turns[0];
+      const liveId = snapshot.activityId || snapshot.turns[0].id;
+      const completed = newest?.id === liveId && /^(completed|failed)$/.test(newest?.status || '')
+        && snapshot.turns[0].status === 'inProgress';
+      const summaryHasNewerTurn = newest?.id !== liveId && page.turns.some(turn => turn.id === liveId);
+      const state = summaryHasNewerTurn ? page
+        : completed ? { ...snapshot, compactionStartedAt: null, turns: [{ ...snapshot.turns[0], status: newest.status }] } : snapshot;
+      apply(state, current => mergeLiveItems(current, snapshot));
+    },
+  };
+}
+
+function mergeLiveItems(current: TimelineItem[], snapshot: HistoryPage) {
   const latest = attachLatestAssistantFileChanges(historyItems(snapshot.turns, snapshot.source), snapshot.turnProgress);
   const turnIds = new Set(latest.map((item) => item.historyTurnId).filter((id): id is string => Boolean(id)));
   // A bounded live tail can omit the user's input or a final answer that the
@@ -33,16 +49,5 @@ export async function loadHistoryPage(
       combined.push(...missing.filter((saved) => saved.historyTurnId === item.historyTurnId && saved.kind === 'assistant'));
     }
   }
-  // Parallel reads can straddle completion. Do not turn an already completed
-  // summary back into a running task just because the live read finished first.
-  const newest = page.turns[0];
-  const liveId = snapshot.activityId || snapshot.turns[0]?.id;
-  const completed = newest?.id === liveId && /^(completed|failed)$/.test(newest.status || '')
-    && snapshot.turns[0]?.status === 'inProgress';
-  const summaryHasNewerTurn = newest?.id !== liveId && page.turns.some((turn) => turn.id === liveId);
-  return {
-    page, snapshot: summaryHasNewerTurn ? page
-      : completed ? { ...snapshot, compactionStartedAt: null, turns: [{ ...snapshot.turns[0], status: newest.status }] } : snapshot,
-    items: mergeHistorySnapshot(current, combined, turnIds, { partial: true }),
-  };
+  return mergeHistorySnapshot(current, combined, turnIds, { partial: true });
 }

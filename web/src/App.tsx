@@ -52,6 +52,8 @@ import { ContextTelemetryControl } from './workbench-suite';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import type { RateLimits } from './account-quota';
 import { adoptDeliveryThread, confirmedDelivery, useDeliveryNotice, visibleDelivery, type MessageDelivery } from './message-delivery';
+import { canRecheckReceipt, useTurnOutbox, withOutgoingRows, type OutgoingTurn } from './turn-outbox';
+import { definitelyNotSubmitted } from '../../src/shared/turn-delivery';
 import {
   buildQuestionReply, normalizeAsyncQuestions, normalizeQuestionReplies, questionReplyText, type QuestionReply,
 } from '../../src/shared/async-questions';
@@ -289,6 +291,8 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<ImageUploadState | null>(null);
   const [messageDelivery, setMessageDelivery] = useState<MessageDelivery | null>(null);
+  const { rows: outgoing, current: outgoingRef, update: updateOutgoing } = useTurnOutbox();
+  const activeSubmissions = useRef(new Set<string>());
   const [approval, setApproval] = useState<Approval | null>(null);
   const [nativeState, setNativeState] = useState<{ environmentId: string; value: NativeDesktopState } | null>(null);
   const desktopState = online && !isManagedSession
@@ -398,6 +402,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const sessionRefreshInFlightRef = useRef<{ environment: string; channel: BrowserSecureChannel | null } | null>(null);
   const olderHistoryLoadingRef = useRef<number | null>(null);
   const initialHistoryAttemptRef = useRef('');
+  const initialHistoryReadRef = useRef<{ pendingLive: boolean; receivedActivity: boolean } | null>(null);
   const liveHistoryHydratedThreadRef = useRef<string | null>(null);
   const runningRef = useRef(running);
   const ownedTurnThreadIdRef = useRef(ownedTurnThreadId);
@@ -906,6 +911,10 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       }
       return;
     }
+    if (initialHistoryReadRef.current && eventThreadId === threadIdRef.current
+      && /^(turn|tool|approval)\./.test(message.event || '')) {
+      initialHistoryReadRef.current.receivedActivity = true;
+    }
     if (message.event === 'turn.started') {
       const selectedThreadId = threadIdRef.current;
       const previousOwnedThreadId = ownedTurnThreadIdRef.current;
@@ -937,6 +946,8 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         const deliveryEnvironment = environmentIdRef.current;
         const deliverySelection = selectedRequestRef.current;
         setMessageDelivery((current) => adoptDeliveryThread(current, deliveryEnvironment, deliverySelection, nextThreadId));
+        const submitted = message.requestId && outgoingRef.current.find(item => item.id === message.requestId);
+        if (submitted && !submitted.threadId) updateOutgoing(submitted.id, { ...submitted, shownThreadId: nextThreadId });
         setThreadId(nextThreadId);
         threadIdRef.current = nextThreadId;
         storeEnvironmentValue(LAST_THREAD_KEY, environmentIdRef.current, nextThreadId);
@@ -1433,52 +1444,71 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const loadHistory = useCallback(async (targetThreadId: string, cursor: string | null, requestVersion: number) => {
     const requestChannel = secureChannelRef.current;
     const requestEnvironment = environmentIdRef.current;
+    const read = cursor ? null : { pendingLive: true, receivedActivity: false };
+    if (read) initialHistoryReadRef.current = read;
+    const executionAtRead = executionVersionRef.current;
     const current = () => selectedRequestRef.current === requestVersion && threadIdRef.current === targetThreadId
-      && secureChannelRef.current === requestChannel && environmentIdRef.current === requestEnvironment;
+      && secureChannelRef.current === requestChannel && environmentIdRef.current === requestEnvironment
+      && (!read || initialHistoryReadRef.current === read);
+    const activityCurrent = () => current() && !read?.receivedActivity
+      && executionVersionRef.current === executionAtRead && !runningRef.current;
     if (!cursor) initialHistoryAttemptRef.current = `${requestVersion}:${connectionEpoch}:${resumeEpoch}`;
     setHistoryLoading(true);
     if (cursor) setOlderHistoryError(false);
     try {
-      const { page, snapshot, items } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE);
-      if (!current()) return;
+      const { page, items, hydrateLive } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE);
+      if (!current()) {
+        if (read) read.pendingLive = false;
+        return;
+      }
       if (cursor) {
         if (messageListRef.current && !viewport.following) viewport.capture(messageListRef.current);
         setTimeline((current) => prependHistoryPage(items, current));
       }
-      else {
-        const state = snapshot || page;
-        setContextUsage(normalizeContextUsage(state.contextUsage) || normalizeContextUsage(page.contextUsage) || null);
+      else if (read) {
         viewport.following = true;
         viewport.forceBottom = true;
-        setTimeline(startTimelineCompaction(items, state.activityId || '', epochMillis(state.compactionStartedAt)));
-        followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
-        latestActivityIdRef.current = state.activityId || '';
-        if (snapshot) liveHistoryHydratedThreadRef.current = targetThreadId;
-        const latestStatus = state.turns[0]?.status;
-        const active = latestStatus === 'inProgress';
-        const failed = latestStatus === 'failed';
-        updateExecution({
-          state: active ? 'running' : failed ? 'failed' : 'idle',
-          compactionStartedAt: active ? epochMillis(state.compactionStartedAt) : null,
-          purpose: active ? normalizeToolPurpose(state.toolPurpose) : '',
-          detail: active ? normalizeToolPurpose(state.activityDetail) : '',
-          activity: active
-            ? safeActivityKind(state.activityKind || (state.toolPurpose ? 'planning' : 'working'))
-            : 'working',
-          startedAt: active
-            ? epochMillis(state.activityStartedAt || state.turns[0]?.startedAt) || Date.now()
-            : null,
-          progress: active ? normalizeTurnProgress(state.turnProgress) : {},
-        });
+        const applyActivity = (state: HistoryPage) => {
+          setContextUsage(normalizeContextUsage(state.contextUsage) || normalizeContextUsage(page.contextUsage) || null);
+          followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
+          latestActivityIdRef.current = state.activityId || '';
+          const latestStatus = state.turns[0]?.status;
+          const active = latestStatus === 'inProgress';
+          updateExecution({
+            state: active ? 'running' : latestStatus === 'failed' ? 'failed' : 'idle',
+            compactionStartedAt: active ? epochMillis(state.compactionStartedAt) : null,
+            purpose: active ? normalizeToolPurpose(state.toolPurpose) : '',
+            detail: active ? normalizeToolPurpose(state.activityDetail) : '',
+            activity: active
+              ? safeActivityKind(state.activityKind || (state.toolPurpose ? 'planning' : 'working'))
+              : 'working',
+            startedAt: active ? epochMillis(state.activityStartedAt || state.turns[0]?.startedAt) || Date.now() : null,
+            progress: active ? normalizeTurnProgress(state.turnProgress) : {},
+          });
+        };
+        if (activityCurrent()) {
+          applyActivity(page);
+          setTimeline(startTimelineCompaction(items, page.activityId || '', epochMillis(page.compactionStartedAt)));
+        } else {
+          // A send or stream event won the race. Add the saved history behind it.
+          setTimeline(existing => prependHistoryPage(items, existing));
+        }
+        void hydrateLive(activityCurrent, (state, merge) => {
+          applyActivity(state);
+          liveHistoryHydratedThreadRef.current = targetThreadId;
+          rememberQuestionReplies(state.questionReplies);
+          if (viewport.following) viewport.forceBottom = true;
+          setTimeline(existing => syncTimelineCompaction(merge(existing), state.activityId || '', epochMillis(state.compactionStartedAt)));
+        }).finally(() => { read.pendingLive = false; });
       }
       rememberQuestionReplies(page.questionReplies);
-      rememberQuestionReplies(snapshot?.questionReplies);
       setNextCursor(page.nextCursor || null);
       if (cursor) setOlderHistoryError(false);
       restoredHistoryVersion.current = null;
       setMissingHistory(null);
       setInitialHistoryLoaded(true);
     } catch (error) {
+      if (read) read.pendingLive = false;
       if (current()) {
         if (cursor) setOlderHistoryError(true);
         else {
@@ -1492,7 +1522,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         }
       }
     } finally {
-      if (selectedRequestRef.current === requestVersion) setHistoryLoading(false);
+      if (selectedRequestRef.current === requestVersion && (!read || initialHistoryReadRef.current === read)) setHistoryLoading(false);
     }
   }, [connectionEpoch, resumeEpoch, finishInitialBootstrap, rememberQuestionReplies, reportTimelineError, request, updateExecution]);
 
@@ -1522,6 +1552,11 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     };
     const pollLatest = async () => {
       if (disposed) return;
+      const read = initialHistoryReadRef.current;
+      if (read?.pendingLive) {
+        schedule(800);
+        return;
+      }
       if (document.visibilityState === 'hidden') {
         schedule(8_000);
         return;
@@ -1535,6 +1570,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
           questionIds: visibleQuestionIdsRef.current,
         }, { signal: controller.signal });
         if (disposed || threadIdRef.current !== threadId || secureChannelRef.current !== requestChannel) return;
+        if (read !== initialHistoryReadRef.current) { schedule(800); return; }
         rememberQuestionReplies(page.questionReplies);
         const nextContextUsage = normalizeContextUsage(page.contextUsage);
         if (nextContextUsage) setContextUsage(nextContextUsage);
@@ -1941,12 +1977,76 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     newSessionAutoSendRef.current = true;
   }, [closeNewSessionDialog, newSessionCwd, newSessionAttachment, newSessionPrompt, newSessionPermissionMode, newSessionPermissionOverride, preferenceKey, online, uploading, connectorStatus?.capabilities.fullAccess, selectSession, setNewSessionAttachment, setPendingAttachment]);
 
-  const sendTurn = useCallback(async (questionReplies?: QuestionReply[]) => {
+  const outboxAccount = teamAuth?.account?.id || '';
+  const scopedOutgoing = useMemo(() => outgoing.filter(row => row.account === outboxAccount && row.environment === environmentId),
+    [outgoing, environmentId, outboxAccount]);
+  const visibleOutgoing = useMemo(() => scopedOutgoing.filter(row => (row.shownThreadId ?? row.threadId) === threadId),
+    [scopedOutgoing, threadId]);
+  const displayTimeline = useMemo(() => withOutgoingRows(timeline, visibleOutgoing), [timeline, visibleOutgoing]);
+  const receiptNotes = useMemo(() => visibleOutgoing.filter(row => !activeSubmissions.current.has(row.id)
+    || displayTimeline.some(item => item.pendingSubmissionId === row.id)), [visibleOutgoing, displayTimeline]);
+  useEffect(() => {
+    if (!online || !authenticated || !connectorStatus) return;
+    const checking = scopedOutgoing.filter(row => row.state === 'checking' && !activeSubmissions.current.has(row.id));
+    if (!checking.length) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function reconcile() {
+      let pending = false;
+      for (const row of checking) {
+        if (cancelled) return;
+        if (!row.generation || row.generation !== connectorStatus?.capabilities.turnReceiptGeneration) {
+          updateOutgoing(row.id, { ...row, state: 'unknown' });
+          continue;
+        }
+        try {
+          const receipt = await request<{ state: string; result?: TurnStartResult }>('turn.delivery.status', {
+            submissionId: row.id, receiptGeneration: row.generation, threadId: row.threadId,
+            ...(row.verifyOnly ? { verifyOnly: true } : {}),
+          }, { timeoutMs: 5_000 });
+          if (cancelled || environmentIdRef.current !== row.environment || (teamAuthRef.current?.account?.id || '') !== row.account) return;
+          if (receipt.state === 'confirmed' && receipt.result?.threadId
+              && (!row.threadId || receipt.result.threadId === row.threadId)) {
+            const id = receipt.result.threadId;
+            updateOutgoing(row.id, null);
+            if (threadIdRef.current === id || (!threadIdRef.current && !row.threadId)) {
+              if (!threadIdRef.current) {
+                threadIdRef.current = id;
+                setThreadId(id);
+                storeEnvironmentValue(LAST_THREAD_KEY, row.environment, id);
+                setCreatingNewSession(false);
+              }
+              setMessageDelivery({ id: row.id, environmentId: row.environment, threadId: id,
+                selectionVersion: selectedRequestRef.current, status: 'confirmed' });
+              void loadHistory(id, null, selectedRequestRef.current);
+            }
+            void refreshSessions();
+          } else if (receipt.state === 'pending') pending = true;
+          else updateOutgoing(row.id, { ...row, state: receipt.state === 'rejected' ? 'rejected' : 'unknown' });
+        } catch (error) {
+          if (cancelled) return;
+          const code = error instanceof Error ? error.message : '';
+          if (['turn_receipt_store_changed', 'turn_receipts_unavailable', 'unsupported_action',
+            'turn_delivery_target_mismatch', 'turn_delivery_invalid'].includes(code)) {
+            updateOutgoing(row.id, { ...row, generation: undefined, state: 'unknown' });
+          } else pending = true;
+        }
+      }
+      if (pending && !cancelled) timer = setTimeout(() => void reconcile(), 3_000);
+    }
+    void reconcile();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [authenticated, online, connectorStatus, scopedOutgoing, request, loadHistory, refreshSessions, updateOutgoing]);
+
+  const sendTurn = useCallback(async (questionReplies?: QuestionReply[], retry?: OutgoingTurn) => {
     if (missingHistory) return;
     // A question response is independent of the message/attachment draft.
     if (questionReplies && (!threadId || threadId !== threadIdRef.current)) return;
-    const text = questionReplies ? buildQuestionReply(questionReplies) : prompt.trim();
-    const attachment = questionReplies ? null : pendingAttachment;
+    if (retry && (retry.state !== 'rejected' || retry.environment !== environmentIdRef.current
+      || retry.account !== outboxAccount || (retry.shownThreadId ?? retry.threadId) !== threadIdRef.current)) return;
+    const text = retry ? retry.prompt : questionReplies ? buildQuestionReply(questionReplies) : prompt.trim();
+    const attachment = retry || questionReplies ? null : pendingAttachment;
+    const hasAttachment = !!attachment || retry?.hasAttachment === true;
     const targetThreadId = threadIdRef.current;
     const legacyAppServerForTarget = targetThreadId === threadId && legacyAppServerAvailable;
     const executionRoute = activeSession && activeSession.id === targetThreadId ? activeSession.executionRoute : undefined;
@@ -1956,24 +2056,24 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       running, executionState, ownedTurnThreadId, targetThreadId,
     );
     const allowDesktopTextFallback = desktopTextFallbackAvailable && targetThreadId === threadId
-      && !steering && !questionReplies && !attachment;
+      && !steering && !questionReplies && !hasAttachment;
     const directDesktopDelivery = executionRoute !== 'appServer' && (!legacyAppServerForTarget || allowDesktopTextFallback) && canSendToActiveDesktopTurn(
       running, executionState, ownedTurnThreadId, targetThreadId,
     );
     if (
-      (!text && !attachment)
+      (!text && !hasAttachment)
       || uploading
       || sendingRef.current.has(sendKey)
       || (running && !steering)
       || (targetThreadId === threadId && legacyAppServerBusy && !allowDesktopTextFallback)
-      || (steering && Boolean(attachment))
+      || (steering && hasAttachment)
     ) return;
     const isExistingSession = Boolean(targetThreadId);
     const preference = !isExistingSession && connectorStatus ? loadEnvironmentValue(preferenceKey, environmentIdRef.current) : null;
     const selectedPermissionMode = isExistingSession
       ? permissionConfig?.mode
       : preference === null ? undefined : resolveNewSessionPermission(preference, connectorStatus?.capabilities);
-    const projectCwd = newSessionCwd.trim();
+    const projectCwd = retry?.projectCwd ?? newSessionCwd.trim();
     if (!isExistingSession && !projectCwd) {
       addTimeline('error', t('请先填写新会话的项目目录。', 'Enter a project directory for the new session.'));
       return;
@@ -1987,10 +2087,11 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       id: makeId(), environmentId: environmentIdRef.current, selectionVersion, threadId: targetThreadId, status: 'sending',
     };
     setMessageDelivery(delivery);
-    let turnText = text;
-    let visibleText = questionReplies ? questionReplyText(questionReplies) : text;
-    let timelineAttachment: ImageAttachment | undefined;
-    let nativeImage: { path: string } | undefined;
+    let turnText = retry?.turnText ?? text;
+    let visibleText = retry?.visible ?? (questionReplies ? questionReplyText(questionReplies) : text);
+    let timelineAttachment: ImageAttachment | undefined = retry?.attachment;
+    let nativeImage: { path: string } | undefined = retry?.image;
+    let outgoingRow: OutgoingTurn | undefined;
     let uploadedPreviewUrl = '';
     let optimisticItemId = '';
     let composerCleared = false;
@@ -2057,7 +2158,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         rememberImage(timelineAttachment.path, uploadedPreviewUrl);
       }
       setUploading(false);
-      if (!questionReplies) {
+      if (!questionReplies && !retry) {
         setPrompt('');
         setPendingAttachment(null);
         composerCleared = true;
@@ -2083,7 +2184,19 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         });
       }
       const action = steering ? 'turn.steer' : 'turn.start';
+      const generation = connectorStatus?.capabilities.turnReceiptGeneration;
+      outgoingRow = { id: delivery.id, itemId: optimisticItemId, account: outboxAccount,
+        environment: delivery.environmentId, threadId: targetThreadId, generation, state: 'checking', submittedAt: Date.now(),
+        projectCwd, prompt: text, visible: visibleText, turnText, image: nativeImage, hasAttachment,
+        attachment: timelineAttachment, questions: questionReplies };
+      activeSubmissions.current.add(delivery.id);
+      updateOutgoing(delivery.id, outgoingRow);
+      if (retry) {
+        updateOutgoing(retry.id, null);
+        setTimeline(current => current.filter(item => item.id !== retry.itemId || !item.transient));
+      }
       const data = await request<TurnStartResult>(action, {
+        ...(generation ? { submissionId: delivery.id, receiptGeneration: generation } : {}),
         text: turnText,
         ...(nativeImage ? { image: nativeImage } : {}),
         threadId: targetThreadId,
@@ -2094,15 +2207,16 @@ export default function App({ initialPairingInput = null, workspacePage = false 
             ? { permissionMode: selectedPermissionMode } : {}),
           ...(directDesktopDelivery ? { preferDesktop: true } : {}),
         }),
-      }, { onRequestId: requestId => {
+      }, { requestId: delivery.id, reconcileOnDisconnect: true, onRequestId: requestId => {
         if (!isExistingSession) pendingNewRequestRef.current = requestId;
       } });
       const sentAt = Date.now();
+      const receipt = confirmedDelivery(delivery, data.threadId);
+      updateOutgoing(delivery.id, null);
       if (environmentIdRef.current !== delivery.environmentId) return;
       if (optimisticItemId) {
         setTimeline((current) => acknowledgeOptimisticUser(current, optimisticItemId, sentAt));
       }
-      const receipt = confirmedDelivery(delivery, data.threadId);
       const selectionStillCurrent = isCurrentSessionRequest(
         targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
       ) || Boolean(visibleDelivery(receipt, environmentIdRef.current, threadIdRef.current, selectedRequestRef.current));
@@ -2167,13 +2281,13 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       return true;
     } catch (error) {
       const errorCode = error instanceof Error ? error.message : '';
-      const nativePipeMissing = errorCode === 'desktop_input_pipe_missing';
-      const legacyStateUnavailable = errorCode === 'legacy_session_state_unavailable';
-      const useNativeInput = ['desktop_input_available', 'legacy_session_native_available'].includes(errorCode);
-      const rejectedBeforeSend = nativePipeMissing || legacyStateUnavailable || useNativeInput
-        || ['legacy_session_busy', 'thread_active_writer_conflict'].includes(errorCode);
+      const rejectedBeforeSend = definitelyNotSubmitted(errorCode) || (error as { notDispatched?: boolean })?.notDispatched === true;
+      if (outgoingRow) {
+        const saved = outgoingRef.current.find(item => item.id === delivery.id) || outgoingRow;
+        updateOutgoing(delivery.id, { ...saved, state: rejectedBeforeSend ? 'rejected' : saved.generation ? 'checking' : 'unknown' });
+      }
       setMessageDelivery((current) => current?.id !== delivery.id ? current
-        : rejectedBeforeSend ? null : { ...current, status: 'unconfirmed' });
+        : outgoingRow || rejectedBeforeSend ? null : { ...current, status: 'unconfirmed' });
       setUploading(false);
       const selectionStillCurrent = isCurrentSessionRequest(
         targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
@@ -2187,10 +2301,10 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         ownedTurnThreadIdRef.current = null;
         resetExecution();
       }
-      if (optimisticItemId) {
+      if (optimisticItemId && !outgoingRow) {
         setTimeline((current) => current.filter((item) => item.id !== optimisticItemId));
       }
-      if (composerCleared) {
+      if (composerCleared && !outgoingRow) {
         setPrompt((current) => current.trim() ? current : text);
         if (attachment) setPendingAttachment((current) => current || {
           kind: attachment.kind,
@@ -2202,25 +2316,34 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       if (error instanceof Error && error.message === 'turn_cancelled') {
         return;
       }
-      const uncertainDelivery = ['desktop_delivery_unknown', 'desktop_delivery_timeout'].includes(errorCode);
-      if (uncertainDelivery && targetThreadId) {
-        // Reconcile from persisted history; never automatically resend an uncertain delivery.
-        await loadHistory(targetThreadId, null, selectionVersion);
-        void refreshSessions();
-        if (!isCurrentSessionRequest(targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current)) return;
-      }
-      reportTimelineError(error);
+      if (!outgoingRow || rejectedBeforeSend) reportTimelineError(error);
     } finally {
+      activeSubmissions.current.delete(delivery.id);
       sendingRef.current.delete(sendKey);
       if (attachment) setUploadProgress(null);
     }
   }, [
     activeSession, addTimeline, connectorStatus, desktopTextFallbackAvailable, executionState, legacyAppServerAvailable, legacyAppServerBusy,
+    outboxAccount, outgoingRef, updateOutgoing,
     newSessionCwd, ownedTurnThreadId,
     missingHistory, pendingAttachment, permissionConfig, preferenceKey, prompt, threadId,
     loadHistory, refreshSessions, rememberAttachment, rememberImage, reportTimelineError, request, resetExecution, running,
     updateExecution, updateSessionAttention, uploading,
   ]);
+
+  const retryOutgoing = useCallback((row: OutgoingTurn) => { void sendTurn(row.questions, row); }, [sendTurn]);
+  const recheckGeneration = online ? connectorStatus?.capabilities.turnReceiptGeneration : undefined;
+  const recheckOutgoing = useCallback((row: OutgoingTurn) => {
+    const saved = outgoingRef.current.find(item => item.id === row.id);
+    if (saved && saved.account === outboxAccount && saved.environment === environmentIdRef.current
+      && canRecheckReceipt(saved, recheckGeneration)) {
+      updateOutgoing(saved.id, { ...saved, state: 'checking', verifyOnly: true });
+    }
+  }, [outgoingRef, updateOutgoing, outboxAccount, recheckGeneration]);
+  const dismissOutgoing = useCallback((row: OutgoingTurn) => {
+    updateOutgoing(row.id, null);
+    setTimeline(current => current.filter(item => item.id !== row.itemId || !item.transient));
+  }, [updateOutgoing]);
 
   const openMessageEditor = useCallback((item: TimelineItem) => {
     const id = threadIdRef.current;
@@ -2881,7 +3004,11 @@ export default function App({ initialPairingInput = null, workspacePage = false 
           historyLoading={historyLoading}
           olderHistoryError={olderHistoryError}
           olderHistoryAutoLoadEnabled={olderHistoryAutoLoadEnabled}
-          timeline={timeline}
+          timeline={displayTimeline}
+          outgoing={receiptNotes.length ? receiptNotes : undefined}
+          onRetryOutgoing={online && receiptNotes.some(row => row.state === 'rejected') ? retryOutgoing : undefined}
+          onDismissOutgoing={dismissOutgoing}
+          recheckGeneration={recheckGeneration} onRecheckOutgoing={recheckOutgoing}
           questionReplyDisabled={!online || uploading || legacyAppServerBusy || (running && !steeringAvailable)}
           onQuestionReply={answerQuestions}
           resolvedQuestionAnswers={resolvedQuestionAnswers}

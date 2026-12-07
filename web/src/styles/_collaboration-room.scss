@@ -165,6 +165,11 @@
 .room-byline { flex-wrap: wrap; gap: 5px 9px; min-height: 24px; }
 .room-byline strong { font-size: 13px; overflow-wrap: anywhere; }
 .room-byline time, .room-role { font-size: 11px; color: var(--workspace-muted); }
+.room-reply-progress { color: var(--workspace-muted); font-size: 12px; margin-block: 4px; }
+.room-reply-progress summary { cursor: pointer; width: fit-content; padding-block: 4px; }
+.room-reply-progress ol { margin: 2px 0; padding: 0; list-style: none; width: fit-content; max-width: 100%; }
+.room-reply-progress li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+
 .room-response { margin: 12px 0 0 14px; padding: 4px 0 3px 16px; border-inline-start: 2px solid var(--workspace-border); }
 .workspace-page .room-assign { margin-inline-start: auto; min-height: 26px; padding: 2px 4px; font-size: 11px; border: 0; background: transparent; color: var(--room-key); }
 .room-composer {

@@ -35,6 +35,7 @@ export type CollabRoomMessage = {
   text: string;
   targetDeviceIds: string[];
   explicitTargetDeviceIds?: string[];
+  clientSentAt?: number;
   publicationId?: string;
   attachments?: RoomAttachment[];
   webSearch?: boolean;
@@ -71,6 +72,9 @@ export type PublicationWorkerEvent = {
   createdAt: number; reply?: string; repliedAt?: number;
 };
 
+export const ROOM_REPLY_MILESTONES = ['received', 'started', 'tool', 'testing', 'reply'] as const;
+export type RoomReplyMilestone = typeof ROOM_REPLY_MILESTONES[number];
+
 export type CollabTask = {
   id: string;
   decisionGate?: { createdBy: string; releasedBy?: string; releasedName?: string; releasedAt?: number };
@@ -87,6 +91,7 @@ export type CollabTask = {
   workspaceEdits?: boolean;
   webSearch?: boolean;
   roomMessageId?: string;
+  roomProgress?: { claimedAt: number; events: Array<{ kind: RoomReplyMilestone; at: number }> };
   roomAgentName?: string;
   roomBotId?: string;
   botModel?: string;
