@@ -241,7 +241,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const [sessionsInitialized, setSessionsInitialized] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [online, setOnline] = useState(false);
-  const [statusText, setStatusText] = useState(t('未连接', 'Disconnected'));
+  const [statusText, setStatusText] = useState(t('正在连接服务器…', 'Connecting to the server…'));
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionAttention, setSessionAttention] = useState<SessionAttentionState>(() => (
     loadSessionAttention(initialEnvironmentIdRef.current)
@@ -419,7 +419,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const directAccount = !workspacePage && authenticated ? teamAuth?.account?.id || '' : '';
   const direct = useDirectChannels(directAccount, relayOnline, collaborationRevision, requestCollaboration);
   const directId = direct.error === 'unsupported_relay_action' ? '' : direct.id;
-  const viewport = useConversationScroll(messageListRef, messageContentRef, `${environmentId}:${threadId}`, initialBootstrapPending || !!directId);
+  const viewport = useConversationScroll(messageListRef, messageContentRef, `${environmentId}:${threadId}`, !authenticated || initialBootstrapPending || !!directId);
   if (!relayRequestsRef.current) relayRequestsRef.current = new BridgeRequestManager({
     isConnected: () => Boolean(socketAuthenticatedRef.current && socketRef.current?.readyState === WebSocket.OPEN),
     send: frame => {
@@ -1142,7 +1142,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     updateExecution({ running: false, ownedTurnThreadId: null });
     clearReconnectTimer();
     setConnecting(true);
-    setStatusText(reconnectAttemptRef.current ? t('正在重新连接…', 'Reconnecting…') : t('正在连接…', 'Connecting…'));
+    setStatusText(reconnectAttemptRef.current ? t('正在重新连接…', 'Reconnecting…') : t('正在连接服务器…', 'Connecting to the server…'));
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(`${scheme}//${location.host}/ws`);
     socketRef.current = socket;
@@ -1156,6 +1156,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         if (message.type === 'auth.challenge') {
           const protocol = requireCurrentProtocol(message.protocol);
           setRelayUsesPairing(!message.teamAuth?.directLogin);
+          setStatusText(t('正在验证设备身份…', 'Verifying device identity…'));
           const challenge = String(message.challenge || '');
           const pairing = pairingCredentialRef.current;
           if (pairing) {
@@ -1298,7 +1299,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     const seconds = Math.max(1, Math.ceil(delay / 1_000));
     setStatusText(delay
       ? t(`将在 ${seconds} 秒后重连…`, `Reconnecting in ${seconds}s…`)
-      : t('正在重新连接…', 'Reconnecting…'));
+      : t('正在连接服务器…', 'Connecting to the server…'));
     reconnectTimerRef.current = setTimeout(() => {
       reconnectTimerRef.current = null;
       openSocket(true);
@@ -1867,10 +1868,10 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   ]);
 
   useEffect(() => {
-    if (!initialBootstrapPending) return undefined;
+    if (!authenticated || !initialBootstrapPending) return undefined;
     const timer = setTimeout(finishInitialBootstrap, INITIAL_BOOTSTRAP_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [finishInitialBootstrap, initialBootstrapPending]);
+  }, [authenticated, finishInitialBootstrap, initialBootstrapPending]);
 
   const loadOlder = useCallback(() => {
     if (!threadId || !nextCursor || olderHistoryLoadingRef.current !== null) return;
@@ -2448,13 +2449,16 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     title: sharedDeviceSession ? String(sessions.find((session) => session.id === threadId)?.title || '').slice(0, 160) : '',
     online: sharedDeviceSession && online }, authenticated && !workspacePage);
 
-  if (!pairingDialogOpen && ((initialBootstrapPending && !directId) || (!authenticated && !teamAuth && !relayUsesPairing))) {
-    return <StartupScreen status={statusText} />;
+  if (!authenticated && !pairingDialogOpen && (
+    (!teamAuth && (reconnectWantedRef.current || !relayUsesPairing)) || teamAuth?.account
+  )) {
+    return <StartupScreen status={statusText} onRetry={
+      reconnectWantedRef.current && navigator.onLine !== false ? () => scheduleReconnect(true) : undefined
+    } />;
   }
 
   if (teamAuth?.required && !authenticated && !pairingDialogOpen) {
-    if (teamAuth.account) return <StartupScreen status={statusText} />;
-    return <Suspense fallback={<StartupScreen status={statusText} />}>
+    return <Suspense fallback={<StartupScreen status={t('正在打开登录页…', 'Opening sign-in…')} />}>
       <TeamLogin configured={teamAuth.configured} canBootstrap={teamAuth.canBootstrap ?? !teamAuth.directLogin}
         request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} />
     </Suspense>;
@@ -2513,6 +2517,8 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   }
 
   const showNativeComposer = !missingHistory && Boolean(threadId || creatingNewSession);
+  const waitingForChatList = !threadId && !creatingNewSession && !missingHistory
+    && (initialBootstrapPending || (!sessionsInitialized && onlineEnvironmentIds.includes(environmentId)));
   const sessionControls = <>
     <ModelConfigControl
       config={modelConfig}
@@ -2846,7 +2852,11 @@ export default function App({ initialPairingInput = null, workspacePage = false 
         {editTarget && editTarget.environment === environmentId && editTarget.threadId === threadId
           && editTarget.selection === selectedRequestRef.current && <MessageEditDialog
           originalText={editTarget.item.text} onPrepare={prepareMessageEdit} onSubmit={submitMessageEdit} onClose={closeMessageEditor} />}
-        {missingHistory ? <div className="message-list">
+        {waitingForChatList ? <div className="message-list">
+          <div className="history-skeleton" role="status">
+            {online ? t('正在读取会话列表…', 'Loading chats…') : statusText}
+          </div>
+        </div> : missingHistory ? <div className="message-list">
           <section className="session-notice" role="status">
             <div className="session-notice-copy"><strong>{missingHistory === 'restored'
               ? t('当前设备找不到上次打开的会话。请选择要继续的会话。', 'The last chat is unavailable on this device. Choose a chat to continue.')

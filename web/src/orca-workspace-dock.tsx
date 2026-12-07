@@ -16,6 +16,7 @@ type Layout = { tree: TabGroupLayoutNode; active: Pane };
 type DockProps = {
   projectId: string;
   primary: Pane;
+  simple?: boolean;
   focusRequest?: number;
   openNative?: boolean;
   closeNativeRequest?: number;
@@ -152,7 +153,7 @@ export function OrcaWorkspaceDock(props: DockProps) {
   return <ProjectDock key={props.projectId} {...props} />;
 }
 
-function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false, closeNativeRequest = 0, run, room, inspect, native, mobileNative, nativeTitle }: DockProps) {
+function ProjectDock({ projectId, primary, simple = false, focusRequest = 0, openNative = false, closeNativeRequest = 0, run, room, inspect, native, mobileNative, nativeTitle }: DockProps) {
   const narrow = useSyncExternalStore(subscribeViewport, narrowViewport, () => false);
   const hasInspect = inspect !== undefined;
   const hasNative = native !== undefined;
@@ -179,13 +180,13 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   const groups = panesIn(usableTree);
   const desktopFocus = groups.includes(active) ? active : items.find(item => groups.includes(item.id))?.id ?? 'room';
   const mobileFocus = items.find(item => item.id === (mobileActive ?? desktopFocus))?.id ?? 'room';
-  const focused = narrow ? mobileFocus : desktopFocus;
+  const focused = simple ? primary : narrow ? mobileFocus : desktopFocus;
   const next = items.find(item => !groups.includes(item.id));
-  const geometry = measureTree(narrow ? leaf(focused) : usableTree);
+  const geometry = measureTree(simple || narrow ? leaf(focused) : usableTree);
 
   useEffect(() => {
     if (!menu) return;
-    if (narrow || !groups.includes(menu.pane)) { setMenu(undefined); return; }
+    if (simple || narrow || !groups.includes(menu.pane)) { setMenu(undefined); return; }
     const dismissOutside = (event: PointerEvent) => {
       if (!menuHeader.current?.contains(event.target as Node)) setMenu(undefined);
     };
@@ -200,16 +201,17 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
       document.removeEventListener('pointerdown', dismissOutside);
       document.removeEventListener('keydown', dismissEscape);
     };
-  }, [menu, narrow, tree, hasInspect, hasNative]);
+  }, [menu, simple, narrow, tree, hasInspect, hasNative]);
 
   useEffect(() => {
     if (lastFocusRequest.current.primary === primary && lastFocusRequest.current.focusRequest === focusRequest) return;
     lastFocusRequest.current = { primary, focusRequest };
+    if (simple) return;
     if ((primary === 'inspect' && !hasInspect) || (primary === 'native' && (!hasNative || (narrow && !mobileNative)))) return;
     if (narrow) { setMobileActive(primary); return; }
     setActive(primary);
     setTree(previous => openPane(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), primary));
-  }, [primary, focusRequest, narrow, hasInspect, hasNative, mobileNative]);
+  }, [primary, focusRequest, simple, narrow, hasInspect, hasNative, mobileNative]);
 
   useEffect(() => {
     if (!openNative || legacyOpened.current || (narrow && !mobileNative) || !hasNative) return;
@@ -276,7 +278,7 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   }
 
   return <section className="orca-dock" aria-label={t('Orca 工作区', 'Orca workspace')}>
-    {narrow && <div className="orca-dock-tabs">
+    {!simple && narrow && <div className="orca-dock-tabs">
       <div className="orca-dock-panes" role="group" aria-label={t('工作区面板', 'Workspace panes')}>
         {items.map(({ id, title }) => <button key={id} type="button" aria-pressed={focused === id}
           aria-controls={`orca-pane-${projectId}-${id}`} onClick={() => focus(id)}>
@@ -287,11 +289,11 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
     <div ref={viewport} className="orca-dock-viewport">
       {items.map(({ id, title, content }) => <section key={id} id={`orca-pane-${projectId}-${id}`} className="orca-dock-pane"
         data-focused={focused === id} hidden={!geometry.panels[id]} style={geometry.panels[id] && rectStyle(geometry.panels[id])}
-        aria-label={title} tabIndex={-1} onFocusCapture={() => (narrow ? setMobileActive(id) : setActive(id))}
-        onPointerDown={() => (narrow ? setMobileActive(id) : setActive(id))}
+        aria-label={title} tabIndex={-1} onFocusCapture={() => !simple && (narrow ? setMobileActive(id) : setActive(id))}
+        onPointerDown={() => !simple && (narrow ? setMobileActive(id) : setActive(id))}
         onDragOver={event => { if (event.dataTransfer.types.includes(paneKind)) event.preventDefault(); }}
         onDrop={event => drop(event, id)}>
-        {!narrow && geometry.panels[id] && <header className="orca-dock-pane-title" ref={menu?.pane === id ? menuHeader : undefined}>
+        {!simple && !narrow && geometry.panels[id] && <header className="orca-dock-pane-title" ref={menu?.pane === id ? menuHeader : undefined}>
           <div className="orca-pane-tab" draggable onDragStart={event => {
             event.dataTransfer.setData(paneKind, id); event.dataTransfer.effectAllowed = 'move';
           }}>
@@ -329,7 +331,7 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
               </>}
             </div>)}
         </header>}
-        <div className="orca-dock-pane-content">{(id !== 'native' || geometry.panels.native) && content}</div>
+        <div className="orca-dock-pane-content">{(id !== 'native' || geometry.panels.native || (simple && groups.includes('native'))) && content}</div>
       </section>)}
       {geometry.dividers.map(divider => {
         const path = divider.path.join('/') || '/';

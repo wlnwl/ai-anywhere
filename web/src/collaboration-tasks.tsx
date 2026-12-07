@@ -124,10 +124,8 @@ export function CollaborationTasks({ tasks, name, busy, onRetry, onDecision, loa
             <dt>{t('分支', 'Branch')}</dt><dd><code>{worktree.branch}</code></dd>
             <dt>{t('基线提交', 'Base commit')}</dt><dd><code>{worktree.base}</code></dd>
           </dl>}
-          {task.result && <div className="collab-result"><h4>{task.reviewOfTaskId ? t('复查结果', 'Review outcome') : t('执行结果', 'Result')}</h4>{
-            /`{3}|~{3}/.test(task.result)
-              ? <div className="progress-markdown"><MessageMarkdown text={task.result} highlightCode /></div>
-              : <pre>{task.result}</pre>}</div>}
+          {task.result && <div className="collab-result"><h4>{task.reviewOfTaskId ? t('复查结果', 'Review outcome') : t('执行结果', 'Result')}</h4>
+            <div className="progress-markdown"><MessageMarkdown text={task.result} highlightCode /></div></div>}
           {task.status === 'completed' && task.worktree && task.worktreePatchHash && loadPatch &&
             <PublishedPatch key={task.worktreePatchHash} load={() => loadPatch(task.id)} />}
           {task.reviewResumeError === 'collab_file_missing' && <p>{t('原任务所需的共享文件已被移除，无法自动重试。', 'The original task needs a removed shared file and cannot resume automatically.')}</p>}

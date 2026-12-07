@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
@@ -36,7 +36,13 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
+const roomPageSize = 50;
+
+export function CollaborationRoom(props: RoomProps) {
+  return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
+}
+
+function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const [text, setText] = useState(() => {
     try { return (draftKey && window.sessionStorage?.getItem(draftKey)) || ''; } catch { return ''; }
@@ -71,13 +77,31 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
   const handledMention = useRef<RoomProps['requestedMention']>(undefined);
   const timeline = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const previousScrollTop = useRef(0);
+  const prependAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
+  const jumpTarget = useRef<string | undefined>(undefined);
+  const [firstThreadId, setFirstThreadId] = useState<string>();
   const composing = useRef(false);
   const hintId = useId();
   const listId = useId();
   const choices = draft ? agents.filter(agent => matchesQuery(agent, draft.query)) : [];
   const activeOption = choices[activeChoice] ?? choices[0];
-  const messages = (project.roomMessages ?? []).filter(message => message.workspaceId === space?.id);
-  const replies = project.tasks.filter(task => task.roomMessageId);
+  const messages = useMemo(() => (project.roomMessages ?? []).filter(message => message.workspaceId === space?.id), [project.roomMessages, space?.id]);
+  const recentStart = Math.max(0, messages.length - roomPageSize);
+  // The relay trims its oldest messages. Keep the remaining history visible if the anchor expires.
+  const start = firstThreadId
+    ? Math.max(0, Math.min(recentStart, messages.findIndex(message => message.id === firstThreadId)))
+    : recentStart;
+  const replies = useMemo(() => {
+    const byThread = new Map<string, CollabProject['tasks']>();
+    for (const task of project.tasks) {
+      if (!task.roomMessageId) continue;
+      const thread = byThread.get(task.roomMessageId);
+      if (thread) thread.push(task);
+      else byThread.set(task.roomMessageId, [task]);
+    }
+    return byThread;
+  }, [project.tasks]);
   const coordinatorId = project.coordinatorId;
   let mentions: string[] = [];
   let problem = '';
@@ -117,10 +141,29 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
   if (invited.length > COLLAB_ROOM_MAX_TARGETS) problem = t(`一条消息最多邀请 ${COLLAB_ROOM_MAX_TARGETS} 个成员。`, `Invite up to ${COLLAB_ROOM_MAX_TARGETS} members per message.`);
   const searchAvailable = !problem && targets.length === invited.length && targets.length > 0 && targets.every(agent => agent.webSearch);
   const canSend = !busy && !sending && !uploading && (!!text.trim() || filesOnly) && !problem && targets.length === invited.length;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pane = timeline.current;
-    if (pane && pinned.current) pane.scrollTop = pane.scrollHeight;
-  }, [project.roomMessages, project.tasks, project.publications]);
+    if (!pane || browsingFiles) return;
+    if (jumpTarget.current) {
+      const original = document.getElementById(historyId + '-message-' + jumpTarget.current);
+      jumpTarget.current = undefined;
+      original?.focus({ preventScroll: true });
+      original?.scrollIntoView?.({ block: 'center' });
+    } else if (prependAnchor.current) {
+      const { element, top } = prependAnchor.current;
+      pane.scrollTop += element.getBoundingClientRect().top - top;
+      prependAnchor.current = null;
+    } else if (pinned.current) pane.scrollTop = pane.scrollHeight;
+    previousScrollTop.current = pane.scrollTop;
+  }, [start, project.roomMessages, project.tasks, project.publications, browsingFiles, historyId]);
+
+  function loadOlder() {
+    const first = timeline.current?.querySelector<HTMLElement>('.room-thread');
+    if (!start || !first || prependAnchor.current) return;
+    prependAnchor.current = { element: first, top: first.getBoundingClientRect().top };
+    pinned.current = false;
+    setFirstThreadId(messages[Math.max(0, start - roomPageSize)].id);
+  }
 
   async function send(event: FormEvent) {
     event.preventDefault();
@@ -134,6 +177,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
     setSending(false);
     if (result) {
       setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); setShowShortcuts(false); sent.current.signature = ''; pinned.current = true;
+      setFirstThreadId(undefined);
       if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
       input.current?.focus();
     }
@@ -146,14 +190,12 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
 
   function closeHistory(messageId?: string) {
     setBrowsingFiles(false);
-    if (messageId) pinned.current = false;
-    requestAnimationFrame(() => {
-      const original = messageId && document.getElementById(historyId + '-message-' + messageId);
-      if (original) {
-        original.focus({ preventScroll: true });
-        original.scrollIntoView?.({ block: 'center' });
-      } else historyButton.current?.focus();
-    });
+    if (messageId) {
+      pinned.current = false;
+      const index = messages.findIndex(message => message.id === messageId);
+      if (index >= 0) setFirstThreadId(messages[Math.min(index, start)].id);
+      jumpTarget.current = messageId;
+    } else requestAnimationFrame(() => historyButton.current?.focus());
   }
 
   function mentionAtCaret(field: HTMLTextAreaElement) {
@@ -236,7 +278,18 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
       {browsingFiles && <RoomAttachmentHistory id={historyId} messages={messages} access={attachmentAccess}
         jump={closeHistory} close={() => closeHistory()} useInTask={useAttachment} />}
       <div ref={timeline} className="room-history" role="log" aria-label={t('讨论记录', 'Conversation history')} aria-live="polite"
-        onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 54; }}>
+        onScroll={event => {
+          const el = event.currentTarget;
+          const scrollingUp = el.scrollTop < previousScrollTop.current;
+          previousScrollTop.current = el.scrollTop;
+          const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 54;
+          if (pinned.current && !atBottom) setFirstThreadId(messages[start]?.id);
+          if (!pinned.current && atBottom) setFirstThreadId(undefined);
+          pinned.current = atBottom;
+          if (scrollingUp && !atBottom && el.scrollTop < 64) loadOlder();
+        }}>
+        {start > 0 && <button className="room-load-older" type="button" onClick={loadOlder}>
+          {t('加载较早消息', 'Load earlier messages')}</button>}
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
           <h4>{t('开始项目讨论', 'Start the discussion')}</h4>
           <p>{t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p>
@@ -249,7 +302,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
             requestAnimationFrame(() => shortcutButton.current?.focus());
           }}>{t('打开快捷指令', 'Open shortcuts')}</button>}
         </div>}
-        {messages.map(message => {
+        {messages.slice(start).map(message => {
           const publication = message.publicationId && project.publications?.find(item => item.id === message.publicationId);
           if (publication) return <article key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1} className="room-thread"><PublicationCard projectId={project.id} publication={publication}
             tasks={project.tasks.filter(task => task.publicationId === publication.id)} viewerId={viewerId}
@@ -265,7 +318,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
               {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}
             </div>
           </div>
-          {replies.filter(reply => reply.roomMessageId === message.id).map(reply => {
+          {replies.get(message.id)?.map(reply => {
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
@@ -296,7 +349,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
         close={(published, id) => {
         setPublishing(false);
         if (published && id && openRun && (coordinatorId || agents.some(agent => agent.publicationRead))) { openRun(id); return; }
-        if (published) pinned.current = true;
+        if (published) { pinned.current = true; setFirstThreadId(undefined); }
         requestAnimationFrame(() => {
           if (published && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
           publishButton.current?.focus({ preventScroll: true });
@@ -339,6 +392,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
         </div>
         {problem && <p className="collab-error" id={hintId} role="status">{problem}</p>}
         <div className="room-actions">
+          <div className="room-compose-tools">
           {attachmentAccess && <RoomAttachmentPicker access={attachmentAccess} files={attachments} busy={busy || sending}
             uploading={uploading} setUploading={setUploading} add={file => setAttachments(current => [...current, file])}
             remove={id => setAttachments(current => current.filter(file => file.id !== id))} />}
@@ -368,6 +422,7 @@ export function CollaborationRoom({ project, space, agents, busy, viewerId, memb
           </div>
           <label className="room-search" title={!searchAvailable ? t('选择支持联网搜索的 Agent 后可启用', 'Select search-capable agents to enable') : undefined}>
             <input type="checkbox" checked={searchAvailable && webSearch} disabled={!searchAvailable || sending} onChange={e => setWebSearch(e.target.checked)} />{t('联网搜索', 'Web search')}</label>
+          </div>
         {!!(invited.length || autoTargets.length) && <div className="room-composer-recipients">
           {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
             const name = agents.find(agent => agent.id === id)?.name || id;

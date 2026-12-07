@@ -16,15 +16,19 @@ function Icon({ name }: { name: WorkspaceAction }) {
 }
 export const searchLabel = () => t('搜索 Bot、作业和工作树', 'Search bots, runs and worktrees');
 
-export function FusionActivityRail({ active, onSelect }: { active?: WorkspaceAction; onSelect(action: WorkspaceAction): void }) {
+export function FusionActivityRail({ active, engineering, onSelect }: { active?: WorkspaceAction; engineering: boolean; onSelect(action: WorkspaceAction): void }) {
   const entries = [
-    ['search', searchLabel()], ['room', t('协作聊天室', 'Team chat')], ['tasks', t('任务队列', 'Task queue')],
-    ['native', t('开发工具','Developer tools')], ['files', t('共享文件', 'Shared files')], ['settings', t('项目设置', 'Project settings')],
+    ['search', searchLabel(), t('搜索', 'Search')], ['room', t('协作聊天室', 'Team chat'), t('聊天', 'Chat')],
+    ['tasks', t('任务队列', 'Task queue'), t('任务', 'Tasks')],
+    ['native', t('开发工具', 'Developer tools'), t('工具', 'Tools')], ['files', t('共享文件', 'Shared files'), t('文件', 'Files')],
+    ['settings', t('项目设置', 'Project settings'), t('设置', 'Settings')],
   ] as const;
   return <nav className="fusion-activity" aria-label={t('工作区工具栏', 'Workspace toolbar')}>
-    {entries.map(([action, label]) => <button key={action} type="button" aria-label={label} title={label}
+    {entries.filter(([action]) => engineering || action !== 'native').map(([action, label, compact]) => <button key={action} type="button" aria-label={label} title={label}
       className={action === 'settings' ? 'fusion-activity-settings' : undefined}
-      aria-current={active === action ? 'page' : undefined} onClick={() => onSelect(action)}><Icon name={action} /></button>)}
+      aria-current={active === action ? 'page' : undefined} onClick={() => onSelect(action)}><Icon name={action} />
+      <span className="activity-label">{action === 'search' ? compact : label}</span><span className="activity-compact-label">{compact}</span>
+    </button>)}
   </nav>;
 }
 

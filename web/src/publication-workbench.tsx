@@ -3,6 +3,7 @@ import { COLLAB_TASK_MAX_FILE_BYTES, type CollabFile, type CollabProject, type C
 import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
 import { IssueLinks, RunStartGate } from './task-flow-controls';
+import { MessageMarkdown } from './message-markdown';
 import { PublishedPatch, statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { PublicationCard, PublicationForm, publicationIssue, publicationStages } from './room-publication';
@@ -729,7 +730,7 @@ function WorkerReports({ task, projectId, author, busy, commit, attachmentAccess
       })}
       {task.workerHistory?.map(item => <details key={item.attempt}>
         <summary>{t(`第 ${item.attempt} 次执行回执`, `Attempt ${item.attempt} receipt`)}</summary>
-        <p>{item.result}</p>
+        <div className="progress-markdown"><MessageMarkdown text={item.result} highlightCode /></div>
         {!!item.artifacts?.length && <RoomAttachmentList files={item.artifacts} access={attachmentAccess} />}
       </details>)}
   </section>;

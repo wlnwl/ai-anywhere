@@ -3,7 +3,7 @@ import type { CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { t } from './i18n';
 import { PaneDivider, RunSidebar } from './publication-workbench';
 import './fusion-project-rail.css';
-import { FusionActivityRail, WorkspaceSearch, searchLabel, type SearchItem } from './fusion-activity-rail';
+import { FusionActivityRail, WorkspaceSearch, type SearchItem } from './fusion-activity-rail';
 
 export type FusionRailAgent = {
   id: string;
@@ -18,6 +18,8 @@ export type FusionRailAgent = {
 type ProjectTool = 'tasks' | 'files' | 'settings' | 'native';
 type RailProps = {
   project: CollabProject;
+  engineering: boolean;
+  changeMode(value: boolean): void;
   agents: FusionRailAgent[];
   currentRunId?: string;
   currentWorktreeId?: string;
@@ -41,7 +43,7 @@ type RailProps = {
 
 const narrow = () => typeof window !== 'undefined' && window.innerWidth <= 760;
 
-export function FusionProjectRail({ project, agents, currentRunId, currentWorktreeId, creatingRun, busy, activeTool,
+export function FusionProjectRail({ project, engineering, changeMode, agents, currentRunId, currentWorktreeId, creatingRun, busy, activeTool,
   openChat, selectRun, createRun, selectWorktree, selectAgent, currentWorkspaceId, selectWorkspace, createWorkspace, createBot, editBot, selectTool, name, children }: RailProps) {
   const [expanded, setExpanded] = useState(() => !narrow());
   const [width, setWidth] = useState(240);
@@ -84,7 +86,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
     ...project.tasks.filter(task => task.worktree).map(task => ({ id: 'tree-' + task.id, label: task.worktree!.branch, detail: t('工作树', 'Worktree'), run: () => navigate(() => selectWorktree(task)) })),
   ] : [];
 
-  return <div className="fusion-project-grid" data-expanded={expanded} style={{ '--fusion-rail-width': width + 'px' } as CSSProperties}>
+  return <div className="fusion-project-grid" data-expanded={expanded} data-engineering={engineering} style={{ '--fusion-rail-width': width + 'px' } as CSSProperties}>
     <aside className="fusion-project-rail" aria-label={t('项目导航', 'Project navigation')}
       onKeyDown={event => {
         if (event.key !== 'Escape' || !expanded || !narrow() || (event.target as Element).closest('dialog')) return;
@@ -92,7 +94,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
         setExpanded(false);
         toggle.current?.focus();
       }}>
-      <FusionActivityRail active={activeTool} onSelect={action => {
+      <FusionActivityRail active={activeTool} engineering={engineering} onSelect={action => {
         if (action === 'search') setSearchOpen(true);
         else navigate(action === 'room' ? openChat : () => selectTool(action));
       }} />
@@ -103,12 +105,14 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
           onClick={() => setExpanded(value => !value)}>
           <span className="fusion-rail-toggle" aria-hidden="true" />
         </button>
-        <button type="button" className="fusion-rail-find" title={searchLabel()} aria-label={searchLabel()}
-          onClick={() => setSearchOpen(true)}>{t('搜索', 'Search')}<kbd>Ctrl K</kbd></button>
+        <div className="workspace-mode" role="group" aria-label={t('工作台模式', 'Workspace mode')}>
+          {([false, true] as const).map(value => <button type="button" key={String(value)} aria-pressed={engineering === value}
+            onClick={() => changeMode(value)}>{value ? t('工程', 'Engineering') : t('极简', 'Simple')}</button>)}
+        </div>
       </header>
       <div id={railId} className="fusion-rail-scroll" hidden={!expanded}>
-        <button type="button" className="fusion-rail-chat" aria-current={activeTool === 'room' && !currentWorkspaceId ? 'page' : undefined}
-          onClick={() => navigate(currentWorkspaceId && selectWorkspace ? () => selectWorkspace('') : openChat)}>{t('协作聊天室', 'Team chat')}</button>
+        {currentWorkspaceId && selectWorkspace && <button type="button" className="fusion-rail-chat"
+          onClick={() => navigate(() => selectWorkspace(''))}>{t('返回项目聊天室', 'Back to project chat')}</button>}
         <nav className="fusion-rail-agents" aria-label="Bots">
           <div className="fusion-bots-heading"><h3>Bots</h3>
             {createBot && <button type="button" className="fusion-bots-create" disabled={busy} onClick={createBot}
@@ -121,7 +125,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
             {editBot && <button type="button" className="fusion-bot-edit" aria-label={t('编辑 ', 'Edit ') + bot.name}
               title={t('编辑 Bot', 'Edit bot')} onClick={() => editBot(bot.id)}>···</button>}
           </li>)}</ul>
-          {agentGroups.map(([group, label]) => {
+          {agentGroups.filter(([group]) => engineering || group === 'assistant').map(([group, label]) => {
             const members = agents.filter(agent => agent.group === group);
             if (!members.length) return null;
             return <details key={group} open={group === 'assistant'}>
@@ -139,7 +143,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
             </details>;
           })}
         </nav>
-        {createWorkspace && <nav className="fusion-rail-agents fusion-rail-workspaces" aria-label={t('工作区', 'Workspaces')}>
+        {engineering && createWorkspace && <nav className="fusion-rail-agents fusion-rail-workspaces" aria-label={t('工作区', 'Workspaces')}>
           <div className="fusion-bots-heading"><h3>{t('工作区', 'Workspaces')}</h3>
             <button className="fusion-bots-create" type="button" disabled={busy} onClick={createWorkspace}>
               <span aria-hidden="true">＋</span> {t('创建工作区', 'Create workspace')}</button></div>
@@ -149,15 +153,10 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
             <span className="fusion-space-icon" aria-hidden="true">▱</span><strong>{space.name}</strong>
           </button></li>)}</ul>
         </nav>}
-        <RunSidebar project={project} runs={runs} currentId={currentRunId} currentWorktreeId={currentWorktreeId}
+        {engineering && <RunSidebar project={project} runs={runs} currentId={currentRunId} currentWorktreeId={currentWorktreeId}
           creating={creatingRun} busy={busy} name={name}
           onCreate={() => navigate(createRun)} select={id => navigate(() => selectRun(id))}
-          selectWorktree={task => navigate(() => selectWorktree(task))} />
-
-        <nav className="fusion-rail-tools" aria-label={t('项目工具', 'Project tools')}>
-          {tools.map(([tool, label]) => <button type="button" key={tool}
-            aria-current={activeTool === tool ? 'page' : undefined} onClick={() => navigate(() => selectTool(tool))}>{label}</button>)}
-        </nav>
+          selectWorktree={task => navigate(() => selectWorktree(task))} />}
       </div>
       {searchOpen && <WorkspaceSearch items={searchItems} close={() => setSearchOpen(false)} />}
     </aside>

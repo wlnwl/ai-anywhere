@@ -8,10 +8,19 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/ai-anywhere-32.png">
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/ai-anywhere-180.png">
     <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="stylesheet" href="/src/startup.css">
     <title>AI Anywhere</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="startup-shell" aria-label="AI Anywhere">
+        <header class="startup-bar"><img src="/icons/ai-anywhere-32.png" width="20" height="20" alt="">AI Anywhere</header>
+        <div class="startup-content">
+          <div class="startup-sidebar" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="startup-stage"><div class="startup-placeholder" aria-hidden="true"></div></div>
+        </div>
+      </main>
+    </div>
     <script vite-ignore src="/config.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

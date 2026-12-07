@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import type { CollabFile, CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { describeTextPreviewFile } from '../../src/shared/text-preview';
 import { CodePreview } from './code-preview';
+import { MessageMarkdown } from './message-markdown';
 import { statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { RoomAttachmentList, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
@@ -50,7 +51,7 @@ function WorkerOutput({ task, attempt }: { task: CollabTask; attempt?: Attempt }
     </section>}
     <section>
       <h3>{t('Worker 回执', 'Worker report')}</h3>
-      {result ? <pre>{result}</pre>
+      {result ? <div className="progress-markdown"><MessageMarkdown text={result} highlightCode /></div>
         : <p className="collab-meta">{t('这个任务还没有提交回执。', 'This task has not reported an outcome yet.')}</p>}
     </section>
     {!!tests?.length && <section>

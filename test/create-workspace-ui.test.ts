@@ -16,7 +16,8 @@ test('workspace creation opens the chosen project and host, retries one creation
     replaceState(_state: unknown, _title: string, url: URL) { address.href = url.href; },
   }, configurable: true });
   Object.assign(window.HTMLElement.prototype, { showModal() {}, close() {} });
-  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: (cb: FrameRequestCallback) => cb(0) };
+  const saved = new Map<string, string>();
+  const globals = { localStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) }, window, document, IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: (cb: FrameRequestCallback) => cb(0) };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
   const { createRoot } = await import('react-dom/client');
@@ -81,6 +82,8 @@ test('workspace creation opens the chosen project and host, retries one creation
     assert.ok(document.querySelector('.project-bot-dialog'));
     assert.ok(!document.querySelector('.workspace-create-dialog'));
     await click('.project-bot-close');
+    assert.equal(element('.workspace-mode button').getAttribute('aria-pressed'), 'true');
+    await click('.workspace-mode button:last-child');
     await click('.fusion-rail-workspaces .fusion-bots-create');
     assert.ok(document.querySelector('.workspace-create-dialog'));
     assert.ok(!document.querySelector('.project-bot-dialog'));
@@ -114,7 +117,7 @@ test('workspace creation opens the chosen project and host, retries one creation
     await click('.fusion-rail-chat');
     assert.equal(address.searchParams.get('workspace'), null);
     assert.equal(address.searchParams.get('project'), 'remote');
-    assert.equal(element('.fusion-rail-chat').getAttribute('aria-current'), 'page');
+    assert.equal(element('.fusion-activity button[aria-label=协作聊天室]').getAttribute('aria-current'), 'page');
     assert.ok(!document.querySelector(activeSpace));
     assert.match(document.body.textContent!, /Only in the project room/);
     assert.doesNotMatch(document.body.textContent!, /Only in the workspace room/);

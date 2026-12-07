@@ -34,7 +34,7 @@ test('project navigation opens a single controlled run editor and targets the se
   function Workspace() {
     const [creating, setCreating] = useState(false);
     return createElement(FusionProjectRail, {
-      project, currentRunId: 'run', creatingRun: creating, busy: false, name,
+      project, engineering: true, changeMode() {}, currentRunId: 'run', creatingRun: creating, busy: false, name,
       agents: [{ id: 'assistant-1', name: 'Dot', online: true, group: 'assistant' }],
       openChat() {}, selectRun: id => clicks.push(id), createRun: () => setCreating(true),
       selectAgent: id => clicks.push(id), selectWorktree: task => clicks.push(task.id), selectTool() {},

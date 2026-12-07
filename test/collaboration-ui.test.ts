@@ -16,6 +16,10 @@ test('project review selector targets enabled native AGY members and persists th
   }`), import.meta.url);
   const { default: CollaborationBoard } = await import('../web/src/collaboration-board.js');
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.assign(window.HTMLElement.prototype, {
+    showModal() { this.setAttribute('open', ''); },
+    close() { this.removeAttribute('open'); },
+  });
   const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
@@ -47,7 +51,7 @@ test('project review selector targets enabled native AGY members and persists th
     assert.ok(document.querySelector('main.workspace-page'));
     assert.equal(document.querySelector('dialog'), null);
     const press = async (text: string) => {
-      const button = [...document.querySelectorAll('button')].find(node => node.textContent === text);
+      const button = [...document.querySelectorAll('button')].find(node => (node.getAttribute('aria-label') ?? node.textContent) === text);
       assert.ok(button, text);
       await act(async () => { button.click(); });
     };
@@ -59,6 +63,10 @@ test('project review selector targets enabled native AGY members and persists th
     assert.equal(document.querySelector<HTMLTextAreaElement>('textarea[name=instructions]')?.defaultValue, 'Please verify src/chat.ts');
     assert.equal(document.querySelector('select[name=target] option[value="api:old-dot"]'), null);
     assert.equal(writes.length, 0);
+    assert.ok(document.querySelector('.workspace-tool-drawer[open]'));
+    assert.equal(document.querySelector('.workspace-dock-region')!.hasAttribute('hidden'), false);
+    await act(async () => document.querySelector<HTMLButtonElement>('.workspace-tool-drawer > header button')!.click());
+    assert.equal(document.querySelector('.workspace-tool-drawer[open]'), null);
     await press('项目设置');
     assert.match(document.querySelector('section[aria-label="项目设置"]')!.textContent!, /Former Dot.*历史通道/);
     const label = [...document.querySelectorAll('label')].find(node => node.textContent?.includes('失败任务复查节点'));
@@ -142,7 +150,7 @@ test('the dependency graph puts a forward-referenced prerequisite before its dep
 test('dependent task names the blocking worker and only a failed task can be requeued', () => {
   const first: CollabTask = {
     id: 'patch', title: 'Patch', instructions: 'Fix issue', dependsOnTaskId: null, targetDeviceId: 'worker-1',
-    fileIds: [], status: 'failed', deviceId: 'worker-1', result: '<test> & details', createdAt: 1, updatedAt: 2,
+    fileIds: [], status: 'failed', deviceId: 'worker-1', result: '## Report\n\n- **Failed** <test> & details\n- [bad](javascript:alert)', createdAt: 1, updatedAt: 2,
   };
   const second: CollabTask = {
     ...first, id: 'review', title: 'Review', status: 'queued', deviceId: null, targetDeviceId: 'worker-2',
@@ -155,7 +163,10 @@ test('dependent task names the blocking worker and only a failed task can be req
   const [review, patch] = document.querySelectorAll('.collab-tasks li');
   assert.match(review.querySelector('summary')!.textContent!, /Antigravity.*等待 Patch（需检查）/);
   assert.equal(review.querySelector('button'), null);
-  assert.equal(patch.querySelector('.collab-result pre')?.textContent, '<test> & details');
+  assert.equal(patch.querySelector('.collab-result h2')?.textContent, 'Report');
+  assert.equal(patch.querySelector('.collab-result li strong')?.textContent, 'Failed');
+  assert.match(patch.querySelector('.collab-result li')!.textContent!, /<test> & details/);
+  assert.notEqual(patch.querySelector('.collab-result a')?.getAttribute('href'), 'javascript:alert');
   assert.equal(patch.querySelector('test'), null);
   assert.equal(patch.querySelector('button')?.textContent, '已检查，重新排队');
 });

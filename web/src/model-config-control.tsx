@@ -154,7 +154,7 @@ export function ModelConfigControl({
               }}
             />
           </div>
-          <label className="model-reasoning-slider">
+          <label className="model-reasoning-slider" data-effort={draft.reasoningEffort}>
             <span className="visually-hidden">{t('思考强度', 'Reasoning effort')}</span>
             <input
               type="range"

@@ -143,6 +143,7 @@
   flex: 1 1 0; min-height: 72px; overflow-y: auto;
   overscroll-behavior: contain; scrollbar-gutter: stable; padding: 18px; overflow-anchor: none;
 }
+.room-load-older { display: block; margin: 0 auto 12px; }
 .room-empty { display: grid; place-items: center; align-content: center; gap: 10px; min-height: 100%; text-align: center; }
 .room-empty > span { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 14px; font: 600 28px/1 monospace; color: var(--room-key); background: var(--appearance-control, #1b2b41); }
 .room-empty h4 { font-size: 16px; }
@@ -168,6 +169,7 @@
 .workspace-page .room-assign { margin-inline-start: auto; min-height: 26px; padding: 2px 4px; font-size: 11px; border: 0; background: transparent; color: var(--room-key); }
 .room-composer {
   flex: none;
+  container: room-composer / inline-size;
   position: relative;
   box-sizing: border-box;
   width: min(calc(100% - 28px), 920px);
@@ -177,6 +179,7 @@
 }
 .workspace-page .room-composer textarea { display: block; field-sizing: content; background: none; border: 0; resize: vertical; padding: 6px; font-size: 14px; line-height: 1.5; min-height: 34px; max-height: 220px; }
 .room-actions { justify-content: flex-start; gap: 5px; flex-wrap: wrap; margin-top: 3px; }
+.room-compose-tools { display: contents; }
 .workspace-page .room-actions button { font-size: 12px; min-height: 30px; padding: 3px 7px; border-radius: 5px; white-space: nowrap; }
 .workspace-page .room-actions .room-mention { min-width: 30px; }
 .room-actions .room-attachment-picker { flex: none; min-width: 0; }
@@ -373,10 +376,31 @@ html[data-keyboard-open='true'] .workspace-page {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 759px) {
+@container room-composer (max-width: 620px) {
+  .workspace-page .room-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 4px 8px;
+    align-items: end;
+  }
+  .room-compose-tools {
+    grid-area: 1 / 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .room-compose-tools .room-drop-label { display: none; }
+  .room-compose-tools .room-search { white-space: nowrap; }
+  .workspace-page .room-actions .room-send { grid-area: 1 / 2; }
   .workspace-page .room-actions .room-composer-recipients {
-    order: 5;
-    flex-basis: 100%;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+  }
+  .room-composer-recipients .room-api-notice {
+    flex: 0 1 auto;
+    max-width: 100%;
   }
 }
 html[data-keyboard-open='true'] .workspace-page :is(.room-shortcuts, .room-composer-recipients) {

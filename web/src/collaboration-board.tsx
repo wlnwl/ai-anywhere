@@ -269,7 +269,7 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
           : view === 'board' && spaceId && !space ? <section role="status" className="collab-section">
             <h3>{t('工作区不可用', 'Workspace unavailable')}</h3>
             <button onClick={() => openWorkspace(project.id, '')}>{t('返回项目聊天室', 'Return to project chat')}</button>
-          </section> : view === 'board' && <ProjectWorkspace key={JSON.stringify([project.id,spaceId])} project={project} space={space} flowOwner={isOwner}
+          </section> : view === 'board' && <ProjectWorkspace key={JSON.stringify([project.id,spaceId])} project={project} space={space} flowOwner={isOwner} writeError={writeError}
               openSpace={id => openWorkspace(project.id, id)} createWorkspace={() => setCreatingWorkspace(true)} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
@@ -315,9 +315,10 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
+function ProjectWorkspace({ project, space, flowOwner, writeError, openSpace, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
   hostRequest?: HostRequest;
   flowOwner: boolean;
+  writeError: string;
   space?: NamedWorkspace; openSpace(id: string): void; createWorkspace(): void;
   project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number; nativeWorkspace?: NativeWorkspace;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
@@ -334,6 +335,12 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
   const [dock, setDock] = useState<{ primary: DockPane; focusRequest: number }>(() => ({
     primary: tab === 'runs' || tab === 'inspect' || tab === 'native' ? tab : 'room', focusRequest: 0,
   }));
+  const [engineering, setEngineering] = useState(() => {
+    if (legacyNative || tab === 'native' || tab === 'inspect') return true;
+    try { return localStorage.getItem('bridge.workspace.mode') === 'engineering'; } catch { return false; }
+  });
+  const [drawerVisited, setDrawerVisited] = useState(tab === 'tasks' || tab === 'files' || tab === 'settings');
+  const drawer = useRef<HTMLDialogElement>(null);
   const [runCreating, setRunCreating] = useState(false);
   const [inspection, setInspection] = useState<{ id: string; request: number }>();
   const [requestedMention, setRequestedMention] = useState<{ id: string }>();
@@ -475,6 +482,7 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
   }
 
   function inspectTask(task: CollabTask) {
+    setEngineering(true);
     setRunId(task.publicationId ?? '');
     setRunExecution(false);
     setInspection(previous => ({ id: task.id, request: (previous?.request ?? 0) + 1 }));
@@ -483,7 +491,16 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
     writeLocation('inspect', task.publicationId ?? '');
   }
 
+  function changeMode(value: boolean) {
+    if (value === engineering) return;
+    if (!value) selectTab('room');
+    setEngineering(value);
+    try { localStorage.setItem('bridge.workspace.mode', value ? 'engineering' : 'simple'); } catch { /* Keep the mode for this visit. */ }
+  }
+
   function selectTab(value: ProjectSection) {
+    if (value === 'native' || value === 'inspect') setEngineering(true);
+    if (value === 'tasks' || value === 'files' || value === 'settings') setDrawerVisited(true);
     setTab(value);
     if (value === 'runs' || value === 'room' || value === 'inspect' || value === 'native') focusPane(value);
     writeLocation(value, runId, runExecution);
@@ -493,18 +510,29 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
     selectTab('room');
     setRequestedMention({ id });
   }
-  useEffect(() => {
-    if (tab === 'tasks' && taskDraft) titleField.current?.focus();
-  }, [taskDraft, tab]);
 
   const commitRoom: Commit = (action, payload, onError) => commit(action, space && (action === 'collab.room.send' || action === 'collab.publishTask')
     ? { ...payload, workspaceId: space.id } : payload, onError);
   const tool = tab === 'tasks' || tab === 'files' || tab === 'settings' ? tab : undefined;
+  const drawerOpen = !!tool;
+  useEffect(() => {
+    const dialog = drawer.current;
+    if (!dialog || !drawerOpen) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [drawerOpen]);
+  useEffect(() => {
+    if (tab === 'tasks' && taskDraft) titleField.current?.focus();
+  }, [taskDraft, tab]);
+  function closeDrawer() {
+    setTab(dock.primary);
+    writeLocation(dock.primary, runId, runExecution);
+  }
   const developerTools = <WorkspaceDeveloperTools key={JSON.stringify([project.id, space?.id])} project={project} space={space} requestHost={hostRequest}
     onlineIds={onlineIds} knownIds={deviceIds} name={name} legacy={nativeWorkspace && <OrcaNativeTools projectId={project.id}
       workspaceId={nativeWorkspace.workspaceId} taskId={nativeWorkspace.taskId} request={request} onShowWorktree={() => selectTab('inspect')} />} />;
   if (new URLSearchParams(window.location?.search).get('popout') === '1') return developerTools;
-  return <FusionProjectRail project={project} agents={railAgents} currentRunId={runId} currentWorktreeId={inspection?.id} creatingRun={runCreating}
+  return <FusionProjectRail engineering={engineering} changeMode={changeMode} project={project} agents={railAgents} currentRunId={runId} currentWorktreeId={inspection?.id} creatingRun={runCreating}
     busy={busy} activeTool={tool ?? (tab === 'room' || tab === 'native' ? tab : undefined)} selectRun={openRun} createRun={createRun}
     selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}
     currentWorkspaceId={space?.id} selectWorkspace={openSpace} createWorkspace={createWorkspace}
@@ -521,8 +549,8 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
               labels={{ ...labels, ...Object.fromEntries(catalog.map(agent => [agent.id, agent.name])) }} selected={selectedWorker} onSelect={setSelectedWorker}
               busy={busy} commit={(action, payload) => commit(action, payload, onError)} /></section></>;
       }} />}
-    <div className="workspace-dock-region" hidden={!!tool}>
-      <OrcaWorkspaceDock projectId={space ? project.id + '/' + space.id : project.id} primary={dock.primary} focusRequest={dock.focusRequest}
+    <div className="workspace-dock-region">
+      <OrcaWorkspaceDock simple={!engineering} projectId={space ? project.id + '/' + space.id : project.id} primary={dock.primary} focusRequest={dock.focusRequest}
         openNative={legacyNative || tab === 'native'}
         run={runCreating || (project.publications?.length ?? 0) > 0 ? <PublicationWorkbench key={`${runId}:${runExecution}`}
           project={project} agents={projectAgents} busy={busy} viewerId={viewerId} flowOwner={flowOwner}
@@ -547,6 +575,18 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
           selectedRunId={runId || undefined} selectedTaskId={inspection?.id} name={name} />}
         native={developerTools} mobileNative nativeTitle={t('开发工具', 'Developer tools')} />
     </div>
+    {drawerVisited && <dialog ref={drawer} className="workspace-tool-drawer" aria-labelledby="workspace-drawer-title"
+      onCancel={event => { event.preventDefault(); closeDrawer(); }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDrawer();
+      }}>
+      <header><h2 id="workspace-drawer-title">{tool === 'settings' ? t('项目设置', 'Project settings')
+        : tool === 'files' ? t('共享文件', 'Shared files') : t('任务队列', 'Task queue')}</h2>
+        <button type="button" autoFocus onClick={closeDrawer} aria-label={t('关闭面板', 'Close panel')}>×</button>
+      </header>
+    {writeError && <p role="alert" className="collab-error">{writeError}</p>}
     {tab === 'files' && <section className="workspace-form-pane" aria-label={t('共享文件', 'Shared files')}>
       <CollaborationFiles projectId={project.id} request={request} revision={revision}
         selected={fileIds} onSelect={setFileIds} language={t('zh-CN', 'en')} />
@@ -667,5 +707,6 @@ function ProjectWorkspace({ project, space, flowOwner, openSpace, createWorkspac
         onClick={() => setConfirmDelete(true)}>{t('删除项目', 'Delete project')}</button>}
     </div>
     </section>
+    </dialog>}
   </FusionProjectRail>;
 }

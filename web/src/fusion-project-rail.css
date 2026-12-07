@@ -122,7 +122,7 @@
 }
 
 .fusion-project-rail small { color: var(--workspace-muted); font-size: 11px; }
-.fusion-rail-agents, .fusion-rail-tools { border-top: 1px solid var(--workspace-border); padding: 7px 6px; }
+.fusion-rail-agents { border-top: 1px solid var(--workspace-border); padding: 7px 6px; }
 .fusion-bots-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 3px 3px; }
 .fusion-bots-heading h3 { font-size: 12px; font-weight: 550; color: var(--workspace-muted); }
 .collab-board .fusion-project-rail .fusion-bots-create { width: auto; min-height: 24px; color: var(--appearance-text); font-size: 12px; }
@@ -157,9 +157,6 @@
 .fusion-bot-row > :first-child { min-width: 0; }
 .fusion-bot-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .collab-board .fusion-project-rail .fusion-bot-edit { width: 26px; flex: none; justify-content: center; color: var(--workspace-muted); }
-.fusion-rail-tools { display: flex; flex-direction: column; gap: 1px; }
-.collab-board .fusion-rail-tools button { text-align: start; width: 100%; }
-
 .fusion-rail-divider {
   min-height: 0;
   cursor: col-resize;
@@ -187,7 +184,19 @@
 }
 
 .fusion-project-content > [hidden] { display: none; }
-.fusion-project-content:has(> .workspace-form-pane:not([hidden])) { overflow-y: auto; }
+.workspace-page .workspace-tool-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; box-sizing: border-box;
+  width: min(620px, 100%); max-width: 100%; height: 100dvh; max-height: 100dvh; overflow: auto;
+  color: var(--appearance-text); background: var(--workspace-chrome);
+  border: 0; border-inline-start: 1px solid var(--workspace-border); box-shadow: -8px 0 36px #0003;
+}
+.workspace-tool-drawer::backdrop { background: rgb(0 0 0 / 30%); }
+.workspace-tool-drawer > header {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 16px; border-bottom: 1px solid var(--workspace-border); background: var(--workspace-chrome);
+}
+.workspace-tool-drawer > header h2 { margin: 0; font-size: 16px; }
+.workspace-tool-drawer > header button { min-width: 32px; min-height: 32px; }
 
 @media (max-width: 760px) {
   .workspace-page .collab-body > .fusion-project-grid,

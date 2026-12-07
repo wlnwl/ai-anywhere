@@ -20,12 +20,44 @@
   .workspace-page .fusion-project-grid[data-expanded='false'] .fusion-project-rail > header { grid-column: 1; justify-content: center; }
   .workspace-page .fusion-project-grid[data-expanded='false'] .fusion-activity { grid-row: 2; border-inline-end: 0; }
 }
-.workspace-page .fusion-project-rail > header .fusion-rail-find {
-  display: flex; flex: 1; gap: 6px; align-items: center; justify-content: flex-start; width: auto; min-width: 0;
-  padding-inline: 8px; color: var(--workspace-muted); background: color-mix(in srgb, currentColor 7%, transparent);
+.workspace-page .workspace-mode {
+  display: inline-flex; gap: 2px; padding: 2px; border-radius: 6px;
+  background: color-mix(in srgb, var(--appearance-text) 6%, transparent);
 }
-.fusion-rail-find kbd { font: inherit; font-size: 10px; margin-inline-start: auto; opacity: .8; }
-@media (min-width: 761px) { .fusion-project-grid[data-expanded='false'] header .fusion-rail-find { display: none; } }
+.workspace-page .fusion-project-rail .workspace-mode button {
+  width: auto; min-height: 25px; padding-inline: 9px; color: var(--workspace-muted);
+}
+.workspace-page .fusion-project-rail .workspace-mode button[aria-pressed='true'] {
+  color: var(--appearance-text); background: var(--appearance-control);
+}
+.fusion-activity button span { display: none; }
+@media (min-width: 761px) {
+  .workspace-page .fusion-project-grid[data-expanded='false'] .workspace-mode { display: none; }
+  .workspace-page .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-project-rail {
+    display: flex; flex-direction: column;
+  }
+  .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-project-rail > header { order: -1; }
+  .workspace-page .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-activity {
+    padding: 6px; gap: 2px; border: 0; border-bottom: 1px solid var(--workspace-border);
+  }
+  .workspace-page .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-activity button {
+    width: 100%; display: flex; align-items: center; gap: 8px; justify-content: flex-start; padding-inline: 8px;
+  }
+  .fusion-project-grid[data-engineering='false'][data-expanded='true'] .fusion-activity button .activity-label { display: inline; }
+}
+@media (max-width: 760px) {
+  .workspace-page .fusion-project-rail {
+    display: flex; flex-direction: row; align-items: center; border-bottom: 1px solid var(--workspace-border);
+  }
+  .workspace-page .fusion-project-rail > header { order: -1; border: 0; padding-inline: 3px; gap: 2px; }
+  .workspace-page .fusion-project-rail .workspace-mode button { padding-inline: 6px; }
+  .workspace-page .fusion-activity { display: flex; flex: 1; justify-content: flex-end; overflow-x: auto; }
+  .workspace-page .fusion-activity button { flex: none; min-width: 30px; min-height: 34px; display: grid; place-items: center; }
+  .fusion-project-grid[data-engineering='false'] .fusion-activity button svg { display: none; }
+  .fusion-project-grid[data-engineering='false'] .fusion-activity button .activity-compact-label { display: inline; }
+  .workspace-page .fusion-project-grid[data-engineering='false'] .fusion-activity button { padding-inline: 5px; }
+  .workspace-page .fusion-project-grid[data-engineering='false'] .fusion-activity { justify-content: safe flex-end; }
+}
 .workspace-page .fusion-search-dialog {
   position: fixed; inset: max(12vh, 24px) auto auto 50%; transform: translateX(-50%); margin: 0;
   width: min(450px, calc(100vw - 24px)); max-height: 75dvh; overflow: hidden;

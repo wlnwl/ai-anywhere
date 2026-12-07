@@ -32,7 +32,7 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
   const container = document.getElementById('root')!;
   let root = createRoot(container);
   const render = (projectId = 'project', primary: 'runs' | 'room' = 'runs', focusRequest = 0,
-    options?: { native?: string; openNative?: boolean; closeNativeRequest?: number }) => act(async () => root.render(createElement(OrcaWorkspaceDock, {
+    options?: { simple?: boolean; native?: string; openNative?: boolean; closeNativeRequest?: number }) => act(async () => root.render(createElement(OrcaWorkspaceDock, {
       projectId, primary, focusRequest, run: createElement('textarea', { id: 'run-draft' }), room: 'Chat messages', inspect: 'Worker records', ...options,
     })));
   const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
@@ -58,6 +58,13 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     assert.equal(percentage(container.querySelector<HTMLElement>('#orca-pane-project-room')!.style.width), 56);
     const draft = document.querySelector<HTMLTextAreaElement>('#run-draft')!;
     draft.value = 'Unsaved plan';
+    await render('project', 'room', 1, { simple: true });
+    assert.deepEqual(visible(), ['协作聊天']);
+    assert.equal(container.querySelector('.orca-dock-pane-title, .orca-dock-divider'), null);
+    await render('project', 'room', 1, { simple: false });
+    assert.deepEqual(visible(), ['协作聊天', '作业']);
+    assert.equal(document.querySelector('#run-draft'), draft);
+    assert.equal(draft.value, 'Unsaved plan');
 
     await openMenu('layout');
     await click('向下分屏');
