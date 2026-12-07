@@ -29,6 +29,7 @@ function errorLabel(code: string, phase: 'send' | 'read') {
   switch (code) {
     case 'dot_disabled': return t('当前连接器未启用 Dot。', 'Dot is not enabled on this connector.');
     case 'dot_not_authorized': return t('桥接服务拒绝了连接器的凭据。', 'The bridge rejected the connector credentials.');
+    case 'dot_bridge_redirect': return t('Dot 桥接地址发生了跳转。请使用可直接访问的桥接 API 地址。', 'Use the bridge API’s direct address. The current address redirects the request.');
     case 'dot_no_subscription': return t('请先让 Dot 订阅桥接任务。', 'Ask Dot to subscribe to bridge tasks first.');
     case 'dot_ambiguous_subscription': return t('这个通道有多个订阅，请只保留要接收任务的 Dot。', 'Multiple subscriptions use this channel. Keep the Dot that should receive these tasks.');
     case 'dot_delivery_failed': return t('桥接服务未能把任务交给 Dot。', 'The bridge could not deliver this task to Dot.');
