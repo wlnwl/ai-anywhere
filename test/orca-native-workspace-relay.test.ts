@@ -100,8 +100,22 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
     projects: [{
       id: 'project', name: 'Fixture', context: '', members: [{ deviceId: 'worker', enabled: true, workspace }], createdAt: 1,
       tasks: [{ id: 'task', title: 'Worktree', status: 'completed', deviceId: 'worker', workerAttempt: 2, worktree }],
+    }, {
+      id: 'new-project', name: 'New project', context: '', members: [{ deviceId: 'worker', enabled: true, workspace }], createdAt: 2, tasks: [],
+    }, {
+      id: 'unbound-project', name: 'Unbound project', context: '', members: [{ deviceId: 'worker', enabled: true, workspace }], createdAt: 3, tasks: [],
+    }, {
+      id: 'disabled-project', name: 'Disabled worker', context: '', members: [{ deviceId: 'worker', enabled: false, workspace }], createdAt: 4, tasks: [],
+    }, {
+      id: 'different-checkout', name: 'Different checkout', context: '', members: [{ deviceId: 'worker', enabled: true, workspace: workspace + '-other' }], createdAt: 5, tasks: [],
     }],
-    bindings: { project: { 'route:worker': worker.id } },
+    bindings: {
+      project: { 'route:worker': worker.id },
+      'new-project': { 'route:worker': worker.id },
+      'unbound-project': {},
+      'disabled-project': { 'route:worker': worker.id },
+      'different-checkout': { 'route:worker': worker.id },
+    },
     claims: { task: { deviceIdentity: worker.id } },
   }));
   await mkdir(publicDir);
@@ -135,7 +149,24 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
   assert.equal(response.ok, true, response.error);
   assert.deepEqual(response.data, { webUrl, path: worktree.path, branch: worktree.branch });
   assert.equal((await rpc(ownerSocket, action, { ...request, attempt: 1 })).error, 'orca_worktree_attempt_changed');
+  const rootDirectory = await rpc(ownerSocket, 'collab.list', { projectId: 'new-project' });
+  assert.deepEqual((rootDirectory.data as {nativeWorkspace?: unknown}).nativeWorkspace, { projectId: 'new-project' });
+  assert.ok(!JSON.stringify(rootDirectory).includes(pairingMarker));
+  const rootDenied = await rpc(memberSocket, action, { projectId: 'new-project' });
+  assert.equal(rootDenied.error, 'account_forbidden');
+  assert.equal(rootDenied.data, undefined);
+  const rootLaunch = await rpc(ownerSocket, action, { projectId: 'new-project', path: 'D:/caller-controlled' });
+  assert.equal(rootLaunch.ok, true, rootLaunch.error);
+  assert.deepEqual(rootLaunch.data, { webUrl, path: workspace });
+  for (const projectId of ['unbound-project', 'disabled-project', 'different-checkout']) {
+    const directory = await rpc(ownerSocket, 'collab.list', { projectId });
+    assert.equal((directory.data as {nativeWorkspace?: unknown}).nativeWorkspace, undefined);
+    assert.equal((await rpc(ownerSocket, action, { projectId })).error, 'orca_runtime_not_configured');
+  }
+  assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project', taskId: 'task' })).error, 'collab_task_not_found');
+  assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project', attempt: 2 })).error, 'orca_worktree_attempt_changed');
   registry.remove('connector', worker.id);
+  assert.equal((await rpc(ownerSocket, action, { projectId: 'new-project' })).error, 'orca_runtime_not_configured');
   assert.equal((await rpc(ownerSocket, action, request)).error, 'orca_worktree_connector_changed');
 
   const base = 'http://127.0.0.1:' + port;

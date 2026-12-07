@@ -37,6 +37,7 @@ type RunProps = {
   openSection?(section: 'room' | 'tasks' | 'settings'): void;
   navWidth?: number;
   resizeNav?(pixels: number): void;
+  externalNavigation?: { creating: boolean; onCreatingChange(creating: boolean): void };
   select(id: string): void;
   name(id: string): string;
   commit: Commit;
@@ -117,11 +118,14 @@ function runState(run: Run, waiting: boolean) {
   return 'running';
 }
 
-function PaneDivider({ width, resize, right = false }: { width: number; resize(pixels: number): void; right?: boolean }) {
+export function PaneDivider({ width, resize, right = false, railId }: {
+  width: number; resize(pixels: number): void; right?: boolean; railId?: string;
+}) {
   const min = right ? 200 : 176, max = right ? 400 : 360;
   const clamp = (pixels: number) => resize(Math.max(min, Math.min(max, Math.round(pixels))));
-  return <div className={right ? 'run-context-divider' : 'run-nav-divider'} role="separator" tabIndex={0}
-    aria-label={right ? t('调整详情面板宽度', 'Resize detail pane') : t('调整作业导航宽度', 'Resize run navigation')}
+  return <div className={railId ? 'fusion-rail-divider' : right ? 'run-context-divider' : 'run-nav-divider'} role="separator" tabIndex={0}
+    aria-label={railId ? t('调整项目导航宽度', 'Resize project navigation') : right ? t('调整详情面板宽度', 'Resize detail pane') : t('调整作业导航宽度', 'Resize run navigation')}
+    aria-controls={railId}
     aria-orientation="vertical" aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
     onPointerDown={event => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId); }}
     onPointerMove={event => {
@@ -135,9 +139,10 @@ function PaneDivider({ width, resize, right = false }: { width: number; resize(p
     }} />;
 }
 
-function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select, name }: {
+export function RunSidebar({ project, runs, currentId, currentWorktreeId, creating, busy, onCreate, select, name, selectWorktree }: {
   project: RunProject; runs: Run[]; currentId?: string; creating: boolean; busy: boolean;
-  onCreate(): void; select(id: string): void; name(id: string): string;
+  currentWorktreeId?: string; onCreate(): void; select(id: string): void; name(id: string): string;
+  selectWorktree?(task: CollabTask): void;
 }) {
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -151,7 +156,7 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
   ] as const;
   const visible = runs.filter(run => !filter || [run.goal, run.authorName, run.coordinatorId ? name(run.coordinatorId) : '']
     .some(value => value.toLocaleLowerCase().includes(filter)));
-  const trees = new Map(project.tasks.filter(task => task.worktree && (!currentId || task.publicationId === currentId)).map(task => [
+  const trees = new Map(project.tasks.filter(task => task.worktree && (selectWorktree || !currentId || task.publicationId === currentId)).map(task => [
     JSON.stringify([task.deviceId || task.targetDeviceId, task.worktree!.path]), task,
   ]));
   return <aside className="run-sidebar" data-open={expanded} aria-label={t('作业导航', 'Run navigation')} onKeyDown={event => {
@@ -161,7 +166,7 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
       <h3>{t('作业导航', 'Run navigator')}</h3>
       <button ref={mobileToggle} type="button" className="run-mobile-toggle" aria-expanded={expanded}
         onClick={() => setExpanded(previous => !previous)}>{t('作业列表', 'Run list')}</button>
-      {(currentId || creating) && <button type="button" className="run-create" disabled={busy || creating} aria-expanded={creating}
+      {(selectWorktree || currentId || creating) && <button type="button" className="run-create" disabled={busy || creating} aria-expanded={creating}
         onClick={onCreate}><span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button>}
     </header>
     <div className="run-sidebar-content">
@@ -190,8 +195,15 @@ function RunSidebar({ project, runs, currentId, creating, busy, onCreate, select
       {!visible.length && filter && <p className="run-nav-empty collab-meta">{t('没有匹配的作业', 'No matching runs')}</p>}
       {trees.size > 0 && <details className="run-tree-nav" open><summary>{t('工作树', 'Worktrees')} · {trees.size}</summary>
         <ul>{[...trees].map(([key, task]) => <li key={key}>
-          <strong title={task.worktree!.branch}>{task.worktree!.branch}</strong><span>{task.deviceId || task.targetDeviceId ? name((task.deviceId || task.targetDeviceId)!) : task.title}</span>
-          <code title={task.worktree!.path}>{task.worktree!.path}</code>
+          {selectWorktree ? <button type="button" className="fusion-worktree-link" title={task.worktree!.path}
+            aria-current={task.id === currentWorktreeId ? 'true' : undefined}
+            onClick={() => selectWorktree(task)}>
+            <strong>{task.worktree!.branch}</strong><small>{task.title}</small>
+          </button> : <>
+            <strong title={task.worktree!.branch}>{task.worktree!.branch}</strong>
+            <span>{task.deviceId || task.targetDeviceId ? name((task.deviceId || task.targetDeviceId)!) : task.title}</span>
+            <code title={task.worktree!.path}>{task.worktree!.path}</code>
+          </>}
         </li>)}</ul></details>}
     </div>
     {project.coordinatorId && <div className="run-project-coordinator"><span>{t('项目总指挥', 'Project coordinator')}</span>
@@ -806,9 +818,11 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
 }
 
 export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
-  select, name, commit, loadPatch, openSection, navWidth = 232, resizeNav }: RunProps) {
+  select, name, commit, loadPatch, openSection, navWidth = 232, resizeNav, externalNavigation }: RunProps) {
   const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
-  const [creating, setCreating] = useState(false);
+  const [localCreating, setLocalCreating] = useState(false);
+  const creating = externalNavigation?.creating ?? localCreating;
+  const setCreating = externalNavigation?.onCreatingChange ?? setLocalCreating;
   const [contextWidth, setContextWidth] = useState(280);
   const contextDivider = <PaneDivider right width={contextWidth} resize={setContextWidth} />;
   const attachmentAccess = useRoomAttachmentAccess(project.id, request);
@@ -836,15 +850,15 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
   const devices = agents.filter(agent => !agent.id.startsWith('api:'));
   const onlineCount = devices.filter(agent => agent.online).length;
   const channelCount = agents.length - devices.length;
-  return <section className="run-workbench" style={{ '--run-nav-width': navWidth + 'px', '--run-context-width': contextWidth + 'px' } as CSSProperties} aria-label={t('作业中心', 'Run center')}>
-    <RunSidebar project={project} runs={runs} currentId={selectedId} creating={creating} busy={busy} name={name}
+  return <section className="run-workbench" data-external-navigation={!!externalNavigation} style={{ '--run-nav-width': navWidth + 'px', '--run-context-width': contextWidth + 'px' } as CSSProperties} aria-label={t('作业中心', 'Run center')}>
+    {!externalNavigation && <RunSidebar project={project} runs={runs} currentId={selectedId} creating={creating} busy={busy} name={name}
       onCreate={() => setCreating(true)} select={id => {
         setCreating(false);
         setTaskId('');
         setView(runs.find(item => item.id === id)?.archivedAt ? 'delivery' : 'canvas');
         select(id);
-      }} />
-    {resizeNav && <PaneDivider width={navWidth} resize={resizeNav} />}
+      }} />}
+    {!externalNavigation && resizeNav && <PaneDivider width={navWidth} resize={resizeNav} />}
     <div className="run-detail">
       {attachmentForRun && <div className="run-link-details" role="status">
         <p><strong>{attachmentForRun.name}</strong> · {isRoomTaskText(attachmentForRun)
@@ -859,8 +873,8 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
           <button type="button" onClick={() => select('')}>{t('返回项目概览', 'Return to project overview')}</button></div>
         : !run ? <section className="run-home" aria-label={t('项目概览', 'Project overview')}>
           <header className="run-home-head"><h2>{t('项目概览', 'Project overview')}</h2>
-            <button type="button" className="collab-primary" disabled={busy} onClick={() => setCreating(true)}>
-              <span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button></header>
+            {!externalNavigation && <button type="button" className="collab-primary" disabled={busy} onClick={() => setCreating(true)}>
+              <span aria-hidden="true">+</span> {t('新建作业', 'New run')}</button>}</header>
           {project.context && <details className="run-project-context"><summary>{t('项目上下文', 'Project context')}</summary><p>{project.context}</p></details>}
           <section className="run-home-panel"><header><h3>{t('最近作业', 'Recent runs')}</h3><span>{runs.length}</span></header>
             {runs.length ? <ul className="run-recent-list">{runs.slice(0, 5).map(item => <li key={item.id}>

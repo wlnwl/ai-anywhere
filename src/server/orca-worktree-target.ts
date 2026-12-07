@@ -17,7 +17,7 @@ export type OrcaWorktreeTarget = {
   worktree: NonNullable<CollabTask['worktree']>;
 };
 
-function pathPlatform(path: string): OrcaWorktreeTarget['platform'] | undefined {
+export function orcaWorkspacePlatform(path: string): OrcaWorktreeTarget['platform'] | undefined {
   if (!path || path.length > 4096 || /[\x00-\x1f\x7f]/.test(path)) return;
   if (/^[a-z]:[\\/]/i.test(path) || /^(?:\\\\|\/\/)[^\\/?\.][^\\/]*[\\/][^\\/]+/.test(path)) return 'win32';
   if (path.startsWith('/') && !path.startsWith('//')) return 'posix';
@@ -44,8 +44,8 @@ export function resolveOrcaWorktreeTarget(state: TargetState, payload: Record<st
       approvedIdentityForRoute(deviceId) !== deviceIdentity) {
     throw new Error('orca_worktree_connector_changed');
   }
-  const platform = pathPlatform(worktree.path);
-  if (!platform || pathPlatform(member.workspace) !== platform ||
+  const platform = orcaWorkspacePlatform(worktree.path);
+  if (!platform || orcaWorkspacePlatform(member.workspace) !== platform ||
       !/^aianywhere\/task-[0-9a-f]{24}$/.test(worktree.branch) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(worktree.base)) {
     throw new Error('orca_worktree_invalid_target');
   }

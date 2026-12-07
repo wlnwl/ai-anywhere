@@ -2,7 +2,6 @@ import { useEffect, useId, useState } from 'react';
 import type { CollabFile, CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { describeTextPreviewFile } from '../../src/shared/text-preview';
 import { CodePreview } from './code-preview';
-import { OrcaNativeTools } from './orca-native-tools';
 import { statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { RoomAttachmentList, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
@@ -12,7 +11,7 @@ type InspectorProps = {
   project: CollabProject;
   request: RoomAttachmentRequest;
   selectedRunId?: string;
-  canOpenNativeOrca?: boolean;
+  selectedTaskId?: string;
   name: (id: string) => string;
 };
 
@@ -23,7 +22,6 @@ const inspectorViews = [
   ['output', t('执行输出', 'Output')],
   ['changes', t('代码变更', 'Changes')],
   ['files', t('交付文件', 'Files')],
-  ['native', t('Orca 原生工具', 'Native Orca tools')],
 ] as const;
 const eventTime = new Intl.DateTimeFormat(dateLocale, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -148,10 +146,10 @@ export function OrcaWorktreeInspector(props: InspectorProps) {
   return <WorktreeInspectorPane key={props.project.id + '/' + (props.selectedRunId ?? '')} {...props} />;
 }
 
-function WorktreeInspectorPane({ project, request, selectedRunId, canOpenNativeOrca, name }: InspectorProps) {
+function WorktreeInspectorPane({ project, request, selectedRunId, selectedTaskId, name }: InspectorProps) {
   const headingId = useId();
   const [view, setView] = useState<(typeof inspectorViews)[number][0]>('output');
-  const [taskId, setTaskId] = useState<string>();
+  const [taskId, setTaskId] = useState(selectedTaskId);
   const [attemptNumber, setAttemptNumber] = useState(0);
   const tasks = project.tasks.filter(task => selectedRunId
     ? task.publicationId === selectedRunId
@@ -166,8 +164,6 @@ function WorktreeInspectorPane({ project, request, selectedRunId, canOpenNativeO
   const worktree = attempt ? attempt.worktree : task?.worktree;
   const deviceId = attempt ? attempt.deviceId : task?.deviceId ?? task?.targetDeviceId;
   const hasPatch = !attempt && task?.status === 'completed' && task.worktree && task.worktreePatchHash;
-  const nativeTask = canOpenNativeOrca && !attempt && task?.worktree ? task : undefined;
-  const currentView = view === 'native' && !nativeTask ? 'output' : view;
 
   return <section className="orca-inspector" aria-labelledby={headingId}>
     <header className="orca-inspector-head">
@@ -204,20 +200,18 @@ function WorktreeInspectorPane({ project, request, selectedRunId, canOpenNativeO
       </dl>}
     </header>
     <div className="orca-inspector-views" role="group" aria-label={t('工作树视图', 'Worktree views')}>
-      {inspectorViews.filter(([value]) => value !== 'native' || nativeTask).map(([value, label]) => <button key={value} type="button" aria-pressed={currentView === value}
+      {inspectorViews.map(([value, label]) => <button key={value} type="button" aria-pressed={view === value}
         onClick={() => setView(value)}>{label}</button>)}
     </div>
     <div className="orca-inspector-body">
-      {currentView === 'native' && nativeTask && <OrcaNativeTools key={nativeTask.id + '/' + (nativeTask.workerAttempt ?? '')}
-        projectId={project.id} taskId={nativeTask.id} attempt={nativeTask.workerAttempt} request={request} />}
-      {currentView === 'output' && (task ? <WorkerOutput task={task} attempt={attempt} />
+      {view === 'output' && (task ? <WorkerOutput task={task} attempt={attempt} />
         : <p className="collab-meta">{t('派发任务后，可在这里追踪执行结果。', 'Dispatched tasks will report their outcomes here.')}</p>)}
-      {currentView === 'changes' && (hasPatch
+      {view === 'changes' && (hasPatch
         ? <SavedChanges key={task.id + '/' + task.worktreePatchHash} projectId={project.id} taskId={task.id} request={request} />
         : <p className="collab-meta">{attempt
           ? t('历史尝试保留了回执和产物。', 'Past attempts retain their reports and artifacts.')
           : t('当前还没有已发布的 Git 补丁。', 'No Git patch has been published yet.')}</p>)}
-      {currentView === 'files' && (task || !selectedRunId
+      {view === 'files' && (task || !selectedRunId
         ? <InspectorFiles key={(task?.id ?? 'project') + '/' + (attempt?.attempt ?? 'current')}
           project={project} task={task} attempt={attempt} request={request} />
         : <p className="collab-meta">{t('这次运行还没有可浏览的文件。', 'No files are available for this run yet.')}</p>)}

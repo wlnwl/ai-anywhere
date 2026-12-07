@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { createPortal } from 'react-dom';
-import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type PublicationAgent } from '../../src/shared/collaboration';
+import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type CollabTask, type PublicationAgent } from '../../src/shared/collaboration';
 import { defaultRoomResponders } from '../../src/shared/agent-mentions';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { CollaborationRoom, type RoomAgent } from './collaboration-room';
@@ -9,6 +8,7 @@ import { PublicationWorkbench } from './publication-workbench';
 import { OrcaWorkspaceDock } from './orca-workspace-dock';
 import { OrcaWorktreeInspector } from './orca-worktree-inspector';
 import { OrcaNativeTools } from './orca-native-tools';
+import { FusionProjectRail, type FusionRailAgent } from './fusion-project-rail';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
 import { BotArkPanel } from './botark-panel';
@@ -26,9 +26,9 @@ type Commit = (action: string, payload: Record<string, unknown>) => Promise<Coll
 type Devices = { deviceIds: string[]; onlineIds: string[]; labels: EnvironmentLabels };
 type CatalogEntry = PublicationAgent & { id: string; name: string; roomName?: string; aliases: string[]; runtime: string; collaborationPermissionMode?: string; webSearch?: boolean };
 type BoardView = 'board' | 'local' | 'api' | 'botark';
-type WorkspaceLayout = 'desktop' | 'team';
-type NativeWorkspace = { projectId: string; taskId: string };
-type ProjectSection = 'runs' | 'room' | 'tasks' | 'settings';
+type NativeWorkspace = { projectId: string; taskId?: string };
+type DockPane = 'runs' | 'room' | 'inspect' | 'native';
+type ProjectSection = DockPane | 'tasks' | 'files' | 'settings';
 type BoardProps = Devices & { view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
 
 function errorLabel(err: unknown) {
@@ -64,14 +64,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   const [canManageChannels, setCanManageChannels] = useState(false);
   const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location?.search).get('project') || '');
   const [nativeWorkspace, setNativeWorkspace] = useState<NativeWorkspace>();
-  const [layout, setLayout] = useState<WorkspaceLayout>(() => {
-    const params = new URLSearchParams(window.location?.search);
-    const requested = params.get('layout');
-    if (requested === 'desktop' || requested === 'team') return requested;
-    return params.has('run') || params.has('section') || window.innerWidth < 920 ? 'team' : 'desktop';
-  });
   const [selectedWorker, setSelectedWorker] = useState('');
-  const [projectNavSlot, setProjectNavSlot] = useState<HTMLDivElement | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const busy = saving || !relayOnline;
@@ -81,16 +74,6 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
   const mutating = useRef(false);
   const project = selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
   const missingProject = Boolean(selectedId && projects !== null && !project);
-
-  const desktopTarget = isOwner && nativeWorkspace?.projectId === project?.id ? nativeWorkspace : undefined;
-  const showDesktop = view === 'board' && !creating && layout === 'desktop' && !!desktopTarget;
-
-  function switchLayout(value: WorkspaceLayout) {
-    setLayout(value);
-    const url = new URL(window.location.href);
-    url.searchParams.set('layout', value);
-    window.history.replaceState(window.history.state, '', url);
-  }
 
   function selectProject(id: string) {
     setSelectedId(id);
@@ -161,7 +144,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
     if (created) { selectProject(created.id); setCreating(false); }
   }
 
-  return <main className="collab-board workspace-page" data-workspace-view={view} data-workspace-layout={showDesktop ? 'desktop' : 'team'} aria-labelledby="collab-title">
+  return <main className="collab-board workspace-page" data-workspace-view={view} aria-labelledby="collab-title">
     <header className="collab-head"><div className="workspace-head-inner">
       <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={24} />
         <span className="workspace-brand-name">AI Anywhere</span>
@@ -177,18 +160,13 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
           title={creating ? t('取消', 'Cancel') : t('新建项目', 'New project')} disabled={busy}
           onClick={() => { setCreating(value => !value); setWriteError(''); }}><span aria-hidden="true">{creating ? '×' : '+'}</span></button>
       </div>}
-      {view === 'board' && desktopTarget && <nav className="workspace-layout-switch" aria-label={t('工作台布局', 'Workspace layout')}>
-        <button type="button" aria-pressed={showDesktop} onClick={() => switchLayout('desktop')}>{t('桌面工作区', 'Desktop workspace')}</button>
-        <button type="button" aria-pressed={!showDesktop} onClick={() => switchLayout('team')}>{t('协作工作台', 'Team workspace')}</button>
-      </nav>}
-      <div className="workspace-project-nav-slot" hidden={showDesktop} ref={setProjectNavSlot} />
       <div className="workspace-head-actions">
-        {!showDesktop && <WorkspaceSuiteControl
+        <WorkspaceSuiteControl
           project={project}
           agents={catalog
             .filter(agent => project?.members.some(member => member.deviceId === agent.id && member.enabled))
             .map(agent => ({ id: agent.id, name: agent.roomName || agent.name, runtime: agent.runtime, online: agent.online ?? onlineIds.includes(agent.id) }))}
-        />}
+        />
         <a className="workspace-back" href="/" onClick={event => {
           if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onClose(); }
         }} aria-label={t('返回直聊', 'Direct chat')} title={t('返回直聊', 'Direct chat')}>
@@ -196,11 +174,7 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
         </a>
       </div>
     </div></header>
-    {desktopTarget && view === 'board' && <div className="workspace-native-main" hidden={!showDesktop}>
-      <OrcaNativeTools key={desktopTarget.projectId + '/' + desktopTarget.taskId}
-        projectId={desktopTarget.projectId} taskId={desktopTarget.taskId} fullWorkspace request={request} />
-    </div>}
-    <div className="collab-body" hidden={showDesktop}>
+    <div className="collab-body">
       {!relayOnline && <p role="status">{t('正在重新连接中继…', 'Reconnecting to the relay…')}</p>}
       {readError && <div role="alert" className="collab-error">{readError} <button type="button" disabled={!relayOnline} onClick={() => setRefresh(value => value + 1)}>{t('重新加载', 'Reload')}</button></div>}
       {writeError && <p role="alert" className="collab-error">{writeError}</p>}
@@ -238,7 +212,8 @@ export default function CollaborationBoard({ request, revision, relayOnline, dev
                 busy={busy} commit={commit} selected={selectedWorker} onSelect={setSelectedWorker} />
             </section>
           : view === 'board' && <ProjectWorkspace key={project.id} project={project} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
-              labels={labels} busy={busy} commit={commit} request={request} revision={revision} navSlot={projectNavSlot}
+              labels={labels} busy={busy} commit={commit} request={request} revision={revision}
+              nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id ? nativeWorkspace : undefined}
               channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
       </>}
     </div>
@@ -279,21 +254,26 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, navSlot, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
-  project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number; navSlot: HTMLElement | null;
+function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, nativeWorkspace, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
+  project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number; nativeWorkspace?: NativeWorkspace;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
 }) {
   const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
   const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
-  const [navWidth, setNavWidth] = useState(232);
   const [attachmentForRun, setAttachmentForRun] = useState<RoomAttachment>();
   const [tab, setTab] = useState<ProjectSection>(() => {
     const section = new URLSearchParams(window.location?.search).get('section');
-    return !runId && (section === 'room' || section === 'tasks' || section === 'settings') ? section : 'runs';
+    if (section === 'room' || section === 'tasks' || section === 'files' || section === 'settings' || section === 'inspect') return section;
+    return runId ? 'runs' : 'room';
   });
-  const [dock, setDock] = useState<{ primary: 'runs' | 'room'; focusRequest: number }>(() => ({
-    primary: tab === 'room' ? 'room' : 'runs', focusRequest: 0,
+  const [legacyNative, setLegacyNative] = useState(() => new URLSearchParams(window.location?.search).get('layout') === 'desktop');
+  const [dock, setDock] = useState<{ primary: DockPane; focusRequest: number }>(() => ({
+    primary: tab === 'runs' || tab === 'inspect' ? tab : 'room', focusRequest: 0,
   }));
+  const [runCreating, setRunCreating] = useState(false);
+  const [inspection, setInspection] = useState<{ id: string; request: number }>();
+  const [requestedMention, setRequestedMention] = useState<{ id: string }>();
+  const [closeNativeRequest, setCloseNativeRequest] = useState(0);
   const [taskDraft, setTaskDraft] = useState<{ text: string; target?: string }>();
   const titleField = useRef<HTMLInputElement>(null);
   const [fileIds, setFileIds] = useState<string[]>([]);
@@ -334,6 +314,13 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
   const projectAgents = catalog.filter(agent => enabledMembers.some(member => member.deviceId === agent.id)).map(agent => ({
     ...agent, name: name(agent.id), aliases: [...agent.aliases, agent.name], availability: availability(agent.id), online: agent.online ?? onlineIds.includes(agent.id),
   }));
+  const railAgents: FusionRailAgent[] = projectAgents.map(agent => {
+    const channel = channels.find(item => item.id === agent.id);
+    const assistant = isBotArkProvider(channel?.provider ?? agent.runtime) || agent.runtime === 'dot' || channel?.provider === 'dot';
+    return { id: agent.id, name: agent.name, group: assistant ? 'assistant' : agent.id.startsWith('api:') ? 'api' : 'device',
+      online: agent.online, availability: agent.availability,
+      workspace: enabledMembers.find(member => member.deviceId === agent.id)?.workspace };
+  });
   const coordinators = projectAgents.filter(agent => agent.online && agent.publicationRead);
   const tasks = project.tasks.filter(task => !task.roomMessageId && !task.publicationId).sort((a, b) => b.createdAt - a.createdAt);
   const loadPatch = async (taskId: string) => (await request<{content: string}>('collab.taskPatch', { projectId: project.id, taskId })).content;
@@ -372,56 +359,98 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
     setTaskMode('simple');
     selectTab('tasks');
   }
+  function focusPane(pane: DockPane) {
+    setDock(previous => ({ primary: pane, focusRequest: previous.focusRequest + 1 }));
+  }
+
+  function writeLocation(section: ProjectSection, selectedRun: string, execution = false) {
+    if (!window.location?.href) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('layout');
+    if (section === 'runs') url.searchParams.delete('section');
+    else url.searchParams.set('section', section === 'native' ? 'inspect' : section);
+    if (selectedRun && (section === 'runs' || section === 'inspect')) url.searchParams.set('run', selectedRun);
+    else url.searchParams.delete('run');
+    if (execution && selectedRun && section === 'runs') url.searchParams.set('run-view', 'execution');
+    else url.searchParams.delete('run-view');
+    window.history.replaceState(window.history.state, '', url);
+    setLegacyNative(false);
+  }
+
   function openRun(id: string, section?: 'execution') {
     setRunId(id);
     setRunExecution(section === 'execution');
+    setRunCreating(false);
+    setInspection(undefined);
     setTab('runs');
-    setDock(previous => ({ primary: 'runs', focusRequest: previous.focusRequest + 1 }));
-    if (!window.location?.href) return;
-    const url = new URL(window.location.href);
-    url.searchParams.delete('section');
-    if (id) url.searchParams.set('run', id);
-    else url.searchParams.delete('run');
-    if (section) url.searchParams.set('run-view', section);
-    else url.searchParams.delete('run-view');
-    window.history.replaceState(window.history.state, '', url);
+    focusPane('runs');
+    writeLocation('runs', id, section === 'execution');
   }
+
+  function createRun() {
+    openRun('');
+    setRunCreating(true);
+  }
+
+  function inspectTask(task: CollabTask) {
+    setRunId(task.publicationId ?? '');
+    setRunExecution(false);
+    setInspection(previous => ({ id: task.id, request: (previous?.request ?? 0) + 1 }));
+    setTab('inspect');
+    focusPane('inspect');
+    writeLocation('inspect', task.publicationId ?? '');
+  }
+
   function selectTab(value: ProjectSection) {
-    if (value === 'runs' && runId) { openRun(runId, runExecution ? 'execution' : undefined); return; }
     setTab(value);
-    if (value === 'runs' || value === 'room') setDock(previous => ({ primary: value, focusRequest: previous.focusRequest + 1 }));
-    if (!window.location?.href) return;
-    const url = new URL(window.location.href);
-    url.searchParams.delete('run');
-    url.searchParams.delete('run-view');
-    if (value === 'runs') url.searchParams.delete('section');
-    else url.searchParams.set('section', value);
-    window.history.replaceState(window.history.state, '', url);
+    if (value === 'runs' || value === 'room' || value === 'inspect' || value === 'native') focusPane(value);
+    writeLocation(value, runId, runExecution);
+  }
+
+  function mentionAgent(id: string) {
+    selectTab('room');
+    setRequestedMention({ id });
   }
   useEffect(() => {
     if (tab === 'tasks' && taskDraft) titleField.current?.focus();
   }, [taskDraft, tab]);
 
-  return <>
-    {navSlot && createPortal(<nav className="workspace-tabs workspace-project-tabs" aria-label={t('项目视图', 'Project views')}>
-      {([['runs', t('运行', 'Runs')], ['room', t('聊天室', 'Chat room')], ['tasks', t('任务', 'Tasks')], ['settings', t('项目设置', 'Project settings')]] as const)
-        .map(([value, label]) => <button key={value} data-section={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => selectTab(value)}>
-          {label}</button>)}
-    </nav>, navSlot)}
-    <div className="workspace-dock-region" hidden={tab !== 'runs' && tab !== 'room'}>
+  const tool = tab === 'tasks' || tab === 'files' || tab === 'settings' ? tab : undefined;
+  return <FusionProjectRail project={project} agents={railAgents} currentRunId={runId} currentWorktreeId={inspection?.id} creatingRun={runCreating}
+    busy={busy} activeTool={tool ?? (tab === 'room' ? 'room' : undefined)} selectRun={openRun} createRun={createRun}
+    selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}>
+    <div className="workspace-dock-region" hidden={!!tool}>
       <OrcaWorkspaceDock projectId={project.id} primary={dock.primary} focusRequest={dock.focusRequest}
-        run={<PublicationWorkbench key={`${runId}:${runExecution}`} project={project} agents={projectAgents} busy={busy} viewerId={viewerId}
+        openNative={legacyNative} closeNativeRequest={closeNativeRequest}
+        run={runCreating || (project.publications?.length ?? 0) > 0 ? <PublicationWorkbench key={`${runId}:${runExecution}`}
+          project={project} agents={projectAgents} busy={busy} viewerId={viewerId}
           initialExecution={runExecution} selectedId={runId} select={openRun} name={name} commit={commit} loadPatch={loadPatch}
-          openSection={selectTab} navWidth={navWidth} resizeNav={setNavWidth} request={request}
-          attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />}
+          openSection={selectTab} request={request}
+          externalNavigation={{ creating: runCreating, onCreatingChange: setRunCreating }}
+          attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />
+          : <section className="workspace-run-empty"><h3>{t('项目作业', 'Project runs')}</h3>
+            <p className="collab-meta">{t(`执行节点在线 ${railAgents.filter(agent => agent.online && agent.group === 'device').length} / ${railAgents.filter(agent => agent.group === 'device').length}`,
+              `Workers online ${railAgents.filter(agent => agent.online && agent.group === 'device').length} / ${railAgents.filter(agent => agent.group === 'device').length}`)}</p>
+            <div><button type="button" onClick={() => selectTab('room')}>{t('发起群聊讨论', 'Discuss in team chat')}</button>
+              <button type="button" onClick={createRun} disabled={busy}>{t('创建对比作业', 'Create a comparison run')}</button>
+              <button type="button" onClick={connectAgent}>{t('连接执行设备', 'Connect a worker')}</button></div>
+          </section>}
         room={<div className="workspace-room-pane">
           <CollaborationRoom project={project} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commit}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
-            openRun={openRun} request={request} agents={projectAgents}
-            useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else selectTab('runs'); }} />
+            openRun={openRun} request={request} agents={projectAgents} requestedMention={requestedMention}
+            useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />
         </div>}
-        inspect={<OrcaWorktreeInspector project={project} request={request} selectedRunId={runId || undefined} canOpenNativeOrca={canManageChannels} name={name} />} />
+        inspect={<OrcaWorktreeInspector key={inspection?.request} project={project} request={request}
+          selectedRunId={runId || undefined} selectedTaskId={inspection?.id} name={name} />}
+        native={nativeWorkspace ? <OrcaNativeTools key={nativeWorkspace.taskId ?? project.id} projectId={project.id}
+          taskId={nativeWorkspace.taskId} request={request} onClose={() => setCloseNativeRequest(value => value + 1)}
+          onShowWorktree={() => selectTab('inspect')} /> : undefined} />
     </div>
+    {tab === 'files' && <section className="workspace-form-pane" aria-label={t('共享文件', 'Shared files')}>
+      <CollaborationFiles projectId={project.id} request={request} revision={revision}
+        selected={fileIds} onSelect={setFileIds} language={t('zh-CN', 'en')} />
+    </section>}
     <section className="workspace-form-pane" hidden={tab !== 'tasks'} aria-label={t('任务', 'Tasks')}>
     <CollaborationTasks tasks={tasks} name={name} busy={busy}
       loadPatch={loadPatch}
@@ -535,5 +564,5 @@ function ProjectWorkspace({ project, viewerId, deviceIds, onlineIds, labels, bus
         onClick={() => setConfirmDelete(true)}>{t('删除项目', 'Delete project')}</button>}
     </div>
     </section>
-  </>;
+  </FusionProjectRail>;
 }

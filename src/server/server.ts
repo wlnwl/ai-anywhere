@@ -27,7 +27,9 @@ import {
 import { DeviceRegistry } from './device-registry.js';
 import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
-import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces, matchNativeOrcaWorkspace } from './orca-native-workspaces.js';
+import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces, matchNativeOrcaWorkspace, type NativeOrcaTarget } from './orca-native-workspaces.js';
+import { orcaWorkspacePlatform } from './orca-worktree-target.js';
+import type { CollabProject } from '../shared/collaboration.js';
 import { AgentChannels } from './agent-channels.js';
 import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
@@ -182,6 +184,17 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       return channel?.botArkMode && (!channel.enabled || channel.botArkMode !== botArkMode()) ? undefined : channel?.id;
     }
     return deviceRegistry.listApproved().find(entry => entry.role === 'connector' && entry.routeDeviceId === route)?.id;
+  }
+  function projectOrcaTarget(project: CollabProject): NativeOrcaTarget | undefined {
+    for (const member of project.members) {
+      if (!member.enabled || member.deviceId.startsWith('api:')) continue;
+      const deviceIdentity = approvedIdentityForRoute(member.deviceId);
+      const platform = orcaWorkspacePlatform(member.workspace);
+      if (!deviceIdentity || !platform || !board.publicationWorkspaces(member.deviceId, deviceIdentity)
+        .some(row => row.projectId === project.id && row.workspace === member.workspace)) continue;
+      const target = { platform, deviceIdentity, workspace: member.workspace };
+      if (matchNativeOrcaWorkspace(nativeOrca, target)) return target;
+    }
   }
   function directChannels(): DirectChannel[] {
     const names = botArkNodes();
@@ -496,14 +509,18 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               const projectId = typeof payload.projectId === 'string' && board.projectExists(payload.projectId) ? payload.projectId : undefined;
               const directory = board.list();
               const project = directory.projects.find(item => item.id === projectId);
-              const eligibleTask = meta.account?.role === 'owner' && nativeOrca.length ? project?.tasks
-                .filter(task => task.worktree).sort((a, b) => b.createdAt - a.createdAt).find(task => {
-                  try {
-                    return matchNativeOrcaWorkspace(nativeOrca,
-                      board.orcaWorktreeTarget({ projectId, taskId: task.id }, approvedIdentityForRoute));
-                  } catch { return false; }
-                }) : undefined;
-              const nativeWorkspace = eligibleTask ? { projectId, taskId: eligibleTask.id } : undefined;
+              let nativeWorkspace: { projectId: string; taskId?: string } | undefined;
+              if (meta.account?.role === 'owner' && nativeOrca.length && project) {
+                const eligibleTask = project.tasks.filter(task => task.worktree)
+                  .sort((a, b) => b.createdAt - a.createdAt).find(task => {
+                    try {
+                      return matchNativeOrcaWorkspace(nativeOrca,
+                        board.orcaWorktreeTarget({ projectId: project.id, taskId: task.id }, approvedIdentityForRoute));
+                    } catch { return false; }
+                  });
+                if (eligibleTask) nativeWorkspace = { projectId: project.id, taskId: eligibleTask.id };
+                else if (projectOrcaTarget(project)) nativeWorkspace = { projectId: project.id };
+              }
               data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
@@ -556,7 +573,15 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               } else throw new Error('unsupported_relay_action');
             } else if (action === 'collab.openOrcaWorktree') {
               if (meta.account?.role !== 'owner') throw new Error('account_forbidden');
-              const target = board.orcaWorktreeTarget(payload, approvedIdentityForRoute);
+              let target: NativeOrcaTarget | undefined;
+              if (payload.taskId !== undefined) target = board.orcaWorktreeTarget(payload, approvedIdentityForRoute);
+              else {
+                if (payload.attempt !== undefined) throw new Error('orca_worktree_attempt_changed');
+                const project = board.list().projects.find(item => item.id === payload.projectId);
+                if (!project) throw new Error('collab_project_not_found');
+                target = projectOrcaTarget(project);
+              }
+              if (!target) throw new Error('orca_runtime_not_configured');
               const source = currentWebSocketSource(request, trustProxy).replace(/^ws/, 'http');
               data = findNativeOrcaWorkspace(nativeOrca, target, source);
             } else if (action === 'collab.taskPatch') {

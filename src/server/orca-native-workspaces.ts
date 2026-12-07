@@ -3,6 +3,9 @@ import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import type { OrcaWorktreeTarget } from './orca-worktree-target.js';
 
+export type NativeOrcaTarget = Pick<OrcaWorktreeTarget, 'platform' | 'deviceIdentity' | 'workspace'>
+  & Partial<Pick<OrcaWorktreeTarget, 'worktree'>>;
+
 const nativeWorkspace = z.object({
   deviceIdentity: z.string().trim().min(1).max(256),
   workspace: z.string().trim().min(1).max(4096),
@@ -40,7 +43,7 @@ export function decodeNativeOrcaWorkspaces(raw: unknown) {
 
 export function matchNativeOrcaWorkspace(
   workspaces: ReturnType<typeof decodeNativeOrcaWorkspaces>,
-  target: OrcaWorktreeTarget,
+  target: NativeOrcaTarget,
 ) {
   const paths = target.platform === 'win32' ? win32 : posix;
   return workspaces.find(row => row.deviceIdentity === target.deviceIdentity
@@ -50,12 +53,16 @@ export function matchNativeOrcaWorkspace(
 
 export function findNativeOrcaWorkspace(
   workspaces: ReturnType<typeof decodeNativeOrcaWorkspaces>,
-  target: OrcaWorktreeTarget,
+  target: NativeOrcaTarget,
   relayOrigin: string,
 ) {
   const runtime = matchNativeOrcaWorkspace(workspaces, target);
   if (!runtime) throw new Error('orca_runtime_not_configured');
   // Orca's independent credentials and the AI Anywhere login must have separate browser origins.
   if (runtime.url.origin === new URL(relayOrigin).origin) throw new Error('orca_runtime_same_origin');
-  return { webUrl: runtime.url.href, path: target.worktree.path, branch: target.worktree.branch };
+  return {
+    webUrl: runtime.url.href,
+    path: target.worktree?.path ?? target.workspace,
+    ...(target.worktree && { branch: target.worktree.branch }),
+  };
 }

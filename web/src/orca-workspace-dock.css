@@ -1,14 +1,4 @@
 .workspace-page .orca-dock {
-  --workspace-surface: #171717;
-  --workspace-field: #0a0a0a;
-  --workspace-chrome: #171717;
-  --workspace-border: rgba(255, 255, 255, .10);
-  --workspace-muted: #a3a3a3;
-  --appearance-text: #f0f0f0;
-  --appearance-muted: #a3a3a3;
-  --appearance-card: #171717;
-  --appearance-control: #262626;
-  --appearance-accent: #93b5ff;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -28,7 +18,9 @@
 .orca-dock-tabs {
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 6px 5px;
+  padding: 3px 5px;
+  border-bottom: 1px solid var(--workspace-border);
+  background: var(--workspace-chrome);
 }
 
 .orca-dock-panes {
@@ -51,6 +43,17 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+
+.workspace-page .orca-dock .orca-dock-presets {
+  width: auto;
+  min-height: 28px;
+  padding: 3px 5px;
+  margin-inline-end: 4px;
+  color: var(--appearance-text);
+  background: var(--workspace-field);
+  border-radius: 6px;
+  font-size: 12px;
 }
 
 .orca-dock .orca-dock-panes button {
@@ -95,7 +98,6 @@
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  margin: 0 3px 3px;
 }
 
 .orca-dock-pane {
@@ -105,15 +107,11 @@
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--workspace-border);
-  border-radius: 8px;
-  background: var(--workspace-surface);
+  border-inline-end: 1px solid var(--workspace-border);
+  border-bottom: 1px solid var(--workspace-border);
+  background: var(--appearance-card);
   overflow: hidden;
   container: orca-pane / inline-size;
-}
-
-.orca-dock-pane[data-focused='true'] {
-  border-color: color-mix(in srgb, var(--appearance-text) 22%, transparent);
 }
 
 .orca-dock-pane[hidden] {
@@ -127,6 +125,7 @@
   padding: 0 5px 0 10px;
   border-bottom: 1px solid var(--workspace-border);
   color: var(--workspace-muted);
+  background: var(--workspace-chrome);
   font-size: 12px;
 }
 
@@ -171,18 +170,7 @@
   cursor: row-resize;
 }
 
-@media (max-width: 760px) {
-  .orca-dock-pane {
-    inset: 3px !important;
-    width: auto !important;
-    height: auto !important;
-  }
-
-  .orca-dock-pane[data-focused='false'], .orca-dock-divider, .orca-dock-tools {
-    display: none;
-  }
-
-  .orca-dock .orca-dock-pane-title button {
-    display: none;
-  }
+.workspace-page[data-density='compact'] .orca-dock-pane-title,
+[data-density='compact'] .workspace-page .orca-dock-pane-title {
+  height: 27px;
 }

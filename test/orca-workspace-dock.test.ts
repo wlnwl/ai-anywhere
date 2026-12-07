@@ -10,6 +10,16 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }`), import.meta.url);
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  let width = 1280;
+  const viewportListeners = new Set<() => void>();
+  Object.defineProperties(window, {
+    innerWidth: { get: () => width },
+    matchMedia: { value: () => ({
+      get matches() { return width < 760; },
+      addEventListener: (_type: string, change: () => void) => viewportListeners.add(change),
+      removeEventListener: (_type: string, change: () => void) => viewportListeners.delete(change),
+    }) },
+  });
   const saved = new Map<string, string>();
   const globals = {
     window, document, IS_REACT_ACT_ENVIRONMENT: true,
@@ -21,9 +31,10 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
   const { OrcaWorkspaceDock } = await import('../web/src/orca-workspace-dock.js');
   const container = document.getElementById('root')!;
   let root = createRoot(container);
-  const render = (projectId = 'project', primary: 'runs' | 'room' = 'runs', focusRequest = 0) => act(async () => root.render(createElement(OrcaWorkspaceDock, {
-    projectId, primary, focusRequest, run: createElement('textarea', { id: 'run-draft' }), room: 'Chat messages', inspect: 'Worker records',
-  })));
+  const render = (projectId = 'project', primary: 'runs' | 'room' = 'runs', focusRequest = 0,
+    options?: { native?: string; openNative?: boolean; closeNativeRequest?: number }) => act(async () => root.render(createElement(OrcaWorkspaceDock, {
+      projectId, primary, focusRequest, run: createElement('textarea', { id: 'run-draft' }), room: 'Chat messages', inspect: 'Worker records', ...options,
+    })));
   const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
     .find(element => (element.getAttribute('aria-label') ?? element.textContent) === label);
   const click = async (label: string) => {
@@ -36,12 +47,14 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
   const focused = () => container.querySelector('.orca-dock-pane[data-focused="true"]')?.getAttribute('aria-label');
   try {
     await render();
-    assert.deepEqual(visible(), ['作业', '协作聊天']);
+    assert.deepEqual(visible(), ['协作聊天', '作业']);
+    const percentage = (style: string) => Math.round(Number.parseFloat(style.slice('calc('.length)));
+    assert.equal(percentage(container.querySelector<HTMLElement>('#orca-pane-project-room')!.style.width), 56);
     const draft = document.querySelector<HTMLTextAreaElement>('#run-draft')!;
     draft.value = 'Unsaved plan';
 
     await click('向下分屏');
-    assert.deepEqual(visible(), ['作业', '协作聊天', '工作树']);
+    assert.deepEqual(visible(), ['协作聊天', '作业', '工作树']);
     assert.equal(focused(), '工作树');
     const separator = container.querySelector('[role="separator"][aria-orientation="horizontal"]')!;
     await act(async () => {
@@ -69,7 +82,43 @@ test('Orca panes can split, resize, retain mounted drafts, and restore a project
     assert.deepEqual(visible(), ['协作聊天']);
     assert.equal(focused(), '协作聊天');
     await render('another-project');
-    assert.deepEqual(visible(), ['作业', '协作聊天']);
+    assert.deepEqual(visible(), ['协作聊天', '作业']);
+
+    await render('legacy', 'room', 0, { openNative: true });
+    assert.equal(button('本地终端与预览'), undefined);
+    await render('legacy', 'room', 0, { openNative: true, native: 'PTY session' });
+    assert.deepEqual(visible(), ['协作聊天', '作业', '本地终端与预览']);
+    assert.equal(focused(), '本地终端与预览');
+    const nativePane = container.querySelector<HTMLElement>('#orca-pane-legacy-native')!;
+    assert.equal(percentage(nativePane.style.height), 50);
+    await click('工作树');
+    assert.deepEqual(visible(), ['协作聊天', '作业', '工作树', '本地终端与预览']);
+    assert.equal(percentage(nativePane.style.height), 50);
+    await click('关闭工作树面板');
+    await render('legacy', 'room', 0, { openNative: true, native: 'PTY session', closeNativeRequest: 1 });
+    assert.deepEqual(visible(), ['协作聊天', '作业']);
+    assert.equal(container.textContent?.includes('PTY session'), false);
+
+    const presets = container.querySelector<HTMLSelectElement>('select[aria-label="布局预设"]')!;
+    const choose = async (value: string) => act(async () => {
+      Object.defineProperty(presets, 'value', { value, configurable: true });
+      presets.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    await choose('inspect');
+    assert.deepEqual(visible(), ['协作聊天', '工作树']);
+    await choose('engineering');
+    assert.deepEqual(visible(), ['协作聊天', '作业', '工作树']);
+    assert.equal(container.querySelectorAll('[role="separator"][aria-orientation="vertical"]').length, 2);
+    await click('本地终端与预览');
+    assert.deepEqual(visible(), ['协作聊天', '作业', '工作树', '本地终端与预览']);
+
+    await act(async () => { width = 390; viewportListeners.forEach(change => change()); });
+    assert.deepEqual(visible(), ['协作聊天']);
+    assert.equal(button('本地终端与预览'), undefined);
+    await click('作业');
+    assert.deepEqual(visible(), ['作业']);
+    await act(async () => { width = 1280; viewportListeners.forEach(change => change()); });
+    assert.deepEqual(visible(), ['协作聊天', '作业', '工作树', '本地终端与预览']);
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of previous) {

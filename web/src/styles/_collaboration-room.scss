@@ -340,3 +340,55 @@ html[data-keyboard-open='true'] .workspace-page {
   .room-response { margin-top: 8px; padding: 2px 0 2px 12px; }
   .room-composer { margin: 2px auto 10px; padding: 8px 10px; }
 }
+
+.workspace-page .workspace-head-inner {
+  min-height: 44px;
+}
+.workspace-page .workspace-project-switch {
+  flex: 0 1 auto;
+  max-width: min(240px, 35vw);
+}
+.workspace-page .workspace-project-switch select {
+  field-sizing: content;
+  max-width: 100%;
+}
+.workspace-page .room-actions {
+  flex-wrap: wrap;
+}
+.workspace-page .room-actions .room-composer-recipients {
+  flex: 1 1 105px;
+  max-width: 100%;
+  margin: 0;
+}
+.workspace-page .room-composer-recipients .room-targets {
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.workspace-page .room-auto-names,
+.workspace-page .room-targets :is(button, span),
+.workspace-page .room-api-notice {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 759px) {
+  .workspace-page .room-actions .room-composer-recipients {
+    order: 5;
+    flex-basis: 100%;
+  }
+}
+html[data-keyboard-open='true'] .workspace-page :is(.room-shortcuts, .room-composer-recipients) {
+  display: none;
+}
+
+.workspace-page .workspace-room-pane .project-room:not(:has(.room-people.open)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace-page .workspace-room-pane .room-people:not(.open) {
+  display: none;
+}
+.workspace-page .workspace-room-pane .room-show-people {
+  display: inline-flex;
+}

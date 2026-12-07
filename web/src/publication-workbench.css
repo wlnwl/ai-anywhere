@@ -13,6 +13,11 @@
   background: var(--workspace-field);
 }
 
+.run-workbench[data-external-navigation='true'] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
 .run-nav-divider, .run-context-divider { display: none; cursor: col-resize; touch-action: none; background: var(--run-chrome); }
 .run-nav-divider:focus-visible, .run-context-divider:focus-visible { outline: 2px solid var(--run-accent); outline-offset: -2px; }
 @media (hover: hover) and (pointer: fine) {

@@ -1,0 +1,53 @@
+.orca-native-tools.orca-native-tools-docked {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  overflow: auto;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.orca-native-tools-docked .orca-native-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+
+.orca-native-tools-docked .orca-native-toolbar p {
+  flex: 1 1 140px;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.orca-native-tools-docked .orca-native-toolbar button,
+.orca-native-tools-docked .orca-native-toolbar a {
+  min-height: 26px;
+  font-size: 11px;
+}
+
+.orca-native-tools-docked .orca-native-toolbar a {
+  color: var(--appearance-accent);
+}
+
+.orca-native-tools-docked .orca-native-status {
+  padding: 6px 8px;
+  margin: 0;
+}
+
+.orca-native-tools.orca-native-tools-docked > iframe {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 180px;
+  height: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--appearance-field, var(--workspace-surface));
+}

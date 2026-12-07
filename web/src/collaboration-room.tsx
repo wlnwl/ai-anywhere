@@ -25,6 +25,7 @@ type RoomProps = {
   openRun?(id: string, section?: 'execution'): void;
   useAttachment?(file: RoomAttachment): void;
   request?: RoomAttachmentRequest;
+  requestedMention?: { id: string };
 };
 
 const timeFormat = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -34,7 +35,7 @@ function matchesQuery(agent: RoomAgent, query: string) {
   return [agent.name, agent.id, ...agent.aliases].some(label => label.normalize('NFKC').toLowerCase().includes(normalized));
 }
 
-export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request }: RoomProps) {
+export function CollaborationRoom({ project, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -56,6 +57,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
   const [activeChoice, setActiveChoice] = useState(0);
   const sent = useRef({ signature: '', id: '' });
   const input = useRef<HTMLTextAreaElement>(null);
+  const handledMention = useRef<RoomProps['requestedMention']>(undefined);
   const timeline = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const composing = useRef(false);
@@ -167,9 +169,9 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
     setActiveChoice(0);
   }
 
-  function insertMention(agent: RoomAgent) {
+  function insertMention(agent: RoomAgent, range = draft) {
     const field = input.current;
-    if (!field || !draft) return;
+    if (!field || !range) return;
     const id = agent.id;
     let label = id;
     if (!/[\]\r\n]/.test(agent.name) && !agent.name.endsWith(' · ' + id.replace(/^api:/, '').slice(0, 8))) {
@@ -177,7 +179,7 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
         if (resolveRoomMentions(`@[${agent.name}]`, agents)[0] === id) label = agent.name;
       } catch { /* Duplicate names require an exact route ID. */ }
     }
-    const { start, end } = draft;
+    const { start, end } = range;
     const prefix = start && !/\s/.test(text[start - 1]) ? ' ' : '';
     const insertion = prefix + `@[${label}] `;
     const next = text.slice(0, start) + insertion + text.slice(end);
@@ -186,6 +188,16 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
     field.focus();
     requestAnimationFrame(() => field.setSelectionRange(start + insertion.length, start + insertion.length));
   }
+
+  useEffect(() => {
+    const field = input.current;
+    if (!field || sending || !requestedMention || handledMention.current === requestedMention) return;
+    const agent = agents.find(item => item.id === requestedMention.id);
+    if (!agent) return;
+    handledMention.current = requestedMention;
+    const end = field.value.length;
+    insertMention(agent, { start: end, end, query: '' });
+  }, [requestedMention, agents, sending, browsingFiles, publishing]);
 
   function insertDiagram() {
     const field = input.current;
@@ -278,20 +290,6 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           publishButton.current?.focus({ preventScroll: true });
         });
       }} /> : <form className="room-composer" onSubmit={send}>
-        {!!(invited.length || autoTargets.length) && <div className="room-composer-recipients">
-          {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
-            const name = agents.find(agent => agent.id === id)?.name || id;
-            return selected.includes(id) ? <button type="button" key={id} disabled={sending} onClick={() => toggleAgent(id)}
-              aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name} title={name}>@{name} ×</button>
-              : <span key={id} title={name}>@{name}</span>;
-          })}</div> : <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
-            <span className="room-targets-label">{t('无需 @', 'Auto-reply')}</span>
-            <span className="room-auto-names" title={autoNames}>{autoNames}</span>
-          </div>}
-          {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>
-            {t('附带近期讨论发送到模型 API', 'Send recent discussion to model API')}
-          </span>}
-        </div>}
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
           placeholder={t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={1}
@@ -358,6 +356,20 @@ export function CollaborationRoom({ project, agents, busy, viewerId, memberName,
           </div>
           <label className="room-search" title={!searchAvailable ? t('选择支持联网搜索的 Agent 后可启用', 'Select search-capable agents to enable') : undefined}>
             <input type="checkbox" checked={searchAvailable && webSearch} disabled={!searchAvailable || sending} onChange={e => setWebSearch(e.target.checked)} />{t('联网搜索', 'Web search')}</label>
+        {!!(invited.length || autoTargets.length) && <div className="room-composer-recipients">
+          {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
+            const name = agents.find(agent => agent.id === id)?.name || id;
+            return selected.includes(id) ? <button type="button" key={id} disabled={sending} onClick={() => toggleAgent(id)}
+              aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name} title={name}>@{name} ×</button>
+              : <span key={id} title={name}>@{name}</span>;
+          })}</div> : <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
+            <span className="room-targets-label">{t('无需 @', 'Auto-reply')}</span>
+            <span className="room-auto-names" title={autoNames}>{autoNames}</span>
+          </div>}
+          {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>
+            {t('附带近期讨论发送到模型 API', 'Send recent discussion to model API')}
+          </span>}
+        </div>}
           <button className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} <span aria-hidden="true">↑</span></button>
         </div>
       </form>}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { t } from './i18n';
 import {
   buildSplitNode, moveGroupLeafBeside, removeGroupLayoutLeaf, replaceLeaf, updateSplitRatio,
@@ -7,13 +7,35 @@ import {
 import { getDraggedSplitRatio, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO } from './orca-vendor/pane-split-drag-ratio';
 import './orca-workspace-dock.css';
 
-type Pane = 'runs' | 'room' | 'inspect';
+const paneIds = ['room', 'runs', 'inspect', 'native'] as const;
+type Pane = typeof paneIds[number];
 type Side = 'left' | 'right' | 'up' | 'down';
 type Rect = { x: number; y: number; width: number; height: number };
 type Divider = { rect: Rect; path: string[]; horizontal: boolean; ratio: number };
 type Layout = { tree: TabGroupLayoutNode; active: Pane };
-type DockProps = { projectId: string; primary: 'runs' | 'room'; focusRequest?: number; run: ReactNode; room: ReactNode; inspect?: ReactNode };
+type DockProps = {
+  projectId: string;
+  primary: Pane;
+  focusRequest?: number;
+  openNative?: boolean;
+  closeNativeRequest?: number;
+  run: ReactNode;
+  room: ReactNode;
+  inspect?: ReactNode;
+  native?: ReactNode;
+};
 const paneKind = 'application/x-ai-anywhere-workspace-pane';
+const narrowQuery = '(width < 760px)';
+
+function subscribeViewport(change: () => void) {
+  const media = window.matchMedia?.(narrowQuery);
+  media?.addEventListener('change', change);
+  return () => media?.removeEventListener('change', change);
+}
+
+function narrowViewport() {
+  return window.matchMedia?.(narrowQuery).matches ?? window.innerWidth < 760;
+}
 
 function leaf(groupId: string): TabGroupLayoutNode {
   return { type: 'leaf', groupId };
@@ -23,19 +45,40 @@ function panesIn(node: TabGroupLayoutNode): string[] {
   return node.type === 'leaf' ? [node.groupId] : [...panesIn(node.first), ...panesIn(node.second)];
 }
 
-function readLayout(key: string, primary: Pane, available: readonly Pane[]): Layout {
+function conversationLayout(work: 'runs' | 'inspect'): TabGroupLayoutNode {
+  return updateSplitRatio(buildSplitNode('room', work, 'horizontal', 'second'), [], .56);
+}
+
+function retainPanes(tree: TabGroupLayoutNode, hasInspect: boolean, hasNative: boolean): TabGroupLayoutNode | null {
+  const withoutInspector = hasInspect ? tree : removeGroupLayoutLeaf(tree, 'inspect');
+  return hasNative || !withoutInspector ? withoutInspector : removeGroupLayoutLeaf(withoutInspector, 'native');
+}
+
+function openPane(tree: TabGroupLayoutNode, id: Pane): TabGroupLayoutNode {
+  const groups = panesIn(tree);
+  if (groups.includes(id)) return tree;
+  if (groups.length === 1 && (id === 'room' || id === 'runs')) return leaf(id);
+  if (id === 'room') return { type: 'split', direction: 'horizontal', first: leaf('room'), second: tree, ratio: .56 };
+  // Keep the local runtime and the task inspector on independent vertical splits.
+  const anchor = id === 'native' ? 'room' : 'runs';
+  const beside = groups.includes(anchor) ? anchor : groups.find(group => group !== 'native') ?? 'native';
+  return replaceLeaf(tree, beside, buildSplitNode(beside, id, 'vertical', 'second'));
+}
+
+function readLayout(key: string, primary: Pane): Layout {
   const used = new Set<Pane>();
   function parse(value: unknown): TabGroupLayoutNode | undefined {
     if (!value || typeof value !== 'object') return;
     const node = value as Record<string, unknown>;
     if (node.type === 'leaf') {
-      const id = available.find(pane => pane === node.groupId);
+      const id = paneIds.find(pane => pane === node.groupId);
       if (!id || used.has(id)) return;
       used.add(id);
       return leaf(id);
     }
     if (node.type !== 'split' || (node.direction !== 'horizontal' && node.direction !== 'vertical') ||
-        typeof node.ratio !== 'number' || node.ratio < MIN_SPLIT_RATIO || node.ratio > MAX_SPLIT_RATIO) return;
+        typeof node.ratio !== 'number' || !Number.isFinite(node.ratio) ||
+        node.ratio < MIN_SPLIT_RATIO || node.ratio > MAX_SPLIT_RATIO) return;
     const first = parse(node.first);
     const second = parse(node.second);
     return first && second ? { type: 'split', direction: node.direction, ratio: node.ratio, first, second } : undefined;
@@ -44,14 +87,12 @@ function readLayout(key: string, primary: Pane, available: readonly Pane[]): Lay
     const stored = JSON.parse(localStorage.getItem(key) ?? 'null');
     const saved = parse(stored?.tree);
     if (saved) {
-      const active = available.find(pane => pane === stored.active && used.has(pane));
-      return { tree: saved, active: active ?? available.find(pane => used.has(pane)) ?? primary };
+      const active = paneIds.find(pane => pane === stored.active && used.has(pane));
+      return { tree: saved, active: active ?? primary };
     }
   } catch { /* The project can still be opened when layout storage is unavailable. */ }
-  return {
-    tree: updateSplitRatio(buildSplitNode(primary, primary === 'runs' ? 'room' : 'runs', 'horizontal', 'second'), [], .62),
-    active: primary,
-  };
+  const desktop = window.innerWidth >= 1080 || narrowViewport();
+  return { tree: desktop ? openPane(conversationLayout('runs'), primary) : leaf(primary), active: primary };
 }
 
 function measureTree(tree: TabGroupLayoutNode) {
@@ -77,7 +118,13 @@ function measureTree(tree: TabGroupLayoutNode) {
 }
 
 function rectStyle(rect: Rect): CSSProperties {
-  return { left: `${rect.x}%`, top: `${rect.y}%`, width: `${rect.width}%`, height: `${rect.height}%` };
+  const gutter = 'var(--orca-pane-gutter, 0px)';
+  return {
+    left: `calc(${rect.x}% + ${gutter})`,
+    top: `calc(${rect.y}% + ${gutter})`,
+    width: `calc(${rect.width}% - 2 * ${gutter})`,
+    height: `calc(${rect.height}% - 2 * ${gutter})`,
+  };
 }
 
 function closestSide(event: DragEvent<HTMLElement>): Side {
@@ -92,46 +139,80 @@ export function OrcaWorkspaceDock(props: DockProps) {
   return <ProjectDock key={props.projectId} {...props} />;
 }
 
-function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect }: DockProps) {
+function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false, closeNativeRequest = 0, run, room, inspect, native }: DockProps) {
+  const narrow = useSyncExternalStore(subscribeViewport, narrowViewport, () => false);
+  const hasInspect = inspect !== undefined;
+  const hasNative = native !== undefined;
   const items: { id: Pane; title: string; content: ReactNode }[] = [
-    { id: 'runs', title: t('作业', 'Runs'), content: run },
     { id: 'room', title: t('协作聊天', 'Team chat'), content: room },
+    { id: 'runs', title: t('作业', 'Runs'), content: run },
   ];
-  if (inspect !== undefined) items.push({ id: 'inspect', title: t('工作树', 'Worktrees'), content: inspect });
+  if (hasInspect) items.push({ id: 'inspect', title: t('工作树', 'Worktrees'), content: inspect });
+  if (hasNative && !narrow) items.push({ id: 'native', title: t('本地终端与预览', 'Local terminal & preview'), content: native });
   const key = `bridge.orcaWorkspaceLayout.v1.${projectId}`;
-  const [initial] = useState(() => readLayout(key, primary, items.map(item => item.id)));
+  const [initial] = useState(() => readLayout(key, primary));
   const [tree, setTree] = useState(initial.tree);
   const [active, setActive] = useState(initial.active);
+  const [mobileActive, setMobileActive] = useState<Pane>();
   const lastFocusRequest = useRef({ primary, focusRequest });
+  const lastCloseRequest = useRef(closeNativeRequest);
+  const legacyOpened = useRef(false);
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ path: string; pointer: number; startRatio: number; startPos: number; startContainerPos: number; startAvailablePx: number } | undefined>(undefined);
-  const groups = panesIn(tree);
-  const focused = groups.includes(active) ? active : items.find(item => groups.includes(item.id))?.id ?? primary;
+  const usableTree = retainPanes(tree, hasInspect, hasNative) ?? leaf('room');
+  const groups = panesIn(usableTree);
+  const desktopFocus = groups.includes(active) ? active : items.find(item => groups.includes(item.id))?.id ?? 'room';
+  const mobileFocus = items.find(item => item.id === (mobileActive ?? desktopFocus))?.id ?? 'room';
+  const focused = narrow ? mobileFocus : desktopFocus;
   const next = items.find(item => !groups.includes(item.id));
-  const geometry = measureTree(tree);
+  const geometry = measureTree(narrow ? leaf(focused) : usableTree);
 
   useEffect(() => {
     if (lastFocusRequest.current.primary === primary && lastFocusRequest.current.focusRequest === focusRequest) return;
     lastFocusRequest.current = { primary, focusRequest };
+    if ((primary === 'inspect' && !hasInspect) || (primary === 'native' && (!hasNative || narrow))) return;
+    if (narrow) { setMobileActive(primary); return; }
     setActive(primary);
-    setTree(previous => panesIn(previous).includes(primary) ? previous : replaceLeaf(previous, panesIn(previous)[0], leaf(primary)));
-  }, [primary, focusRequest]);
+    setTree(previous => openPane(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), primary));
+  }, [primary, focusRequest, narrow, hasInspect, hasNative]);
+
+  useEffect(() => {
+    if (!openNative || legacyOpened.current || narrow || !hasNative) return;
+    legacyOpened.current = true;
+    setActive('native');
+    setTree(previous => openPane(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), 'native'));
+  }, [openNative, narrow, hasInspect, hasNative]);
+
+  useEffect(() => {
+    if (lastCloseRequest.current === closeNativeRequest) return;
+    lastCloseRequest.current = closeNativeRequest;
+    setTree(previous => removeGroupLayoutLeaf(previous, 'native') ?? leaf('room'));
+  }, [closeNativeRequest]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try { localStorage.setItem(key, JSON.stringify({ tree, active: focused })); } catch { /* Layout remains usable in memory. */ }
+      try { localStorage.setItem(key, JSON.stringify({ tree, active })); } catch { /* Layout remains usable in memory. */ }
     }, 160);
     return () => window.clearTimeout(timer);
-  }, [focused, key, tree]);
+  }, [active, key, tree]);
 
   function focus(id: Pane) {
-    if (!groups.includes(id)) setTree(previous => replaceLeaf(previous, focused, leaf(id)));
+    if (narrow) { setMobileActive(id); return; }
+    if (!groups.includes(id)) setTree(openPane(usableTree, id));
     setActive(id);
+  }
+
+  function preset(value: 'runs' | 'inspect' | 'engineering') {
+    const next = conversationLayout(value === 'inspect' ? 'inspect' : 'runs');
+    setTree(value === 'engineering'
+      ? replaceLeaf(updateSplitRatio(next, [], .4), 'runs', buildSplitNode('runs', 'inspect', 'horizontal', 'second'))
+      : next);
+    setActive('room');
   }
 
   function split(direction: 'horizontal' | 'vertical') {
     if (!next) return;
-    setTree(previous => replaceLeaf(previous, focused, buildSplitNode(focused, next.id, direction, 'second')));
+    setTree(replaceLeaf(usableTree, focused, buildSplitNode(focused, next.id, direction, 'second')));
     setActive(next.id);
   }
 
@@ -141,12 +222,10 @@ function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect 
     const source = items.find(item => item.id === event.dataTransfer.getData(paneKind));
     if (!source || source.id === beside) return;
     const side = closestSide(event);
-    setTree(previous => {
-      if (panesIn(previous).includes(source.id)) return moveGroupLeafBeside(previous, source.id, beside, side);
-      return replaceLeaf(previous, beside, buildSplitNode(beside, source.id,
-        side === 'left' || side === 'right' ? 'horizontal' : 'vertical',
-        side === 'left' || side === 'up' ? 'first' : 'second'));
-    });
+    setTree(groups.includes(source.id) ? moveGroupLeafBeside(usableTree, source.id, beside, side)
+      : replaceLeaf(usableTree, beside, buildSplitNode(beside, source.id,
+          side === 'left' || side === 'right' ? 'horizontal' : 'vertical',
+          side === 'left' || side === 'up' ? 'first' : 'second')));
     setActive(source.id);
   }
 
@@ -160,13 +239,24 @@ function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect 
   return <section className="orca-dock" aria-label={t('Orca 工作区', 'Orca workspace')}>
     <div className="orca-dock-tabs">
       <div className="orca-dock-panes" role="group" aria-label={t('工作区面板', 'Workspace panes')}>
-        {items.map(({ id, title }) => <button key={id} type="button" draggable aria-pressed={focused === id}
+        {items.map(({ id, title }) => <button key={id} type="button" draggable={!narrow} aria-pressed={focused === id}
           aria-controls={`orca-pane-${projectId}-${id}`} onClick={() => focus(id)}
           onDragStart={event => { event.dataTransfer.setData(paneKind, id); event.dataTransfer.effectAllowed = 'move'; }}>
           {title}
         </button>)}
       </div>
-      <div className="orca-dock-tools">
+      {!narrow && <div className="orca-dock-tools">
+        <select className="orca-dock-presets" aria-label={t('布局预设', 'Layout presets')} value="" onChange={event => {
+          const value = event.currentTarget.value;
+          if (value === 'runs' || value === 'inspect' || value === 'engineering') preset(value);
+        }}>
+          <option value="" disabled>{t('布局', 'Layout')}</option>
+          <option value="runs">{t('对话 + 作业', 'Chat + Runs')}</option>
+          {hasInspect && <>
+            <option value="inspect">{t('对话 + Diff', 'Chat + Diff')}</option>
+            <option value="engineering">{t('三栏工程', 'Three-column workspace')}</option>
+          </>}
+        </select>
         <button type="button" disabled={!next} onClick={() => split('horizontal')}
           aria-label={t('向右分屏', 'Split right')} title={next ? t(`右侧打开${next.title}`, `Open ${next.title} to the right`) : t('向右分屏', 'Split right')}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /><path d="M8 3v10" /></svg>
@@ -175,23 +265,24 @@ function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect 
           aria-label={t('向下分屏', 'Split down')} title={next ? t(`下方打开${next.title}`, `Open ${next.title} below`) : t('向下分屏', 'Split down')}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /><path d="M2 8h12" /></svg>
         </button>
-        <button type="button" disabled={groups.length < 2} onClick={() => setTree(leaf(focused))}
+        <button type="button" disabled={groups.length < 2 || focused === 'native'} onClick={() => setTree(leaf(focused))}
           aria-label={t('只显示当前面板', 'Show only this pane')} title={t('只显示当前面板', 'Show only this pane')}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1" /></svg>
         </button>
-      </div>
+      </div>}
     </div>
     <div ref={viewport} className="orca-dock-viewport">
       {items.map(({ id, title, content }) => <section key={id} id={`orca-pane-${projectId}-${id}`} className="orca-dock-pane"
         data-focused={focused === id} hidden={!geometry.panels[id]} style={geometry.panels[id] && rectStyle(geometry.panels[id])}
-        aria-label={title} onFocusCapture={() => setActive(id)} onPointerDown={() => setActive(id)}
+        aria-label={title} onFocusCapture={() => (narrow ? setMobileActive(id) : setActive(id))}
+        onPointerDown={() => (narrow ? setMobileActive(id) : setActive(id))}
         onDragOver={event => { if (event.dataTransfer.types.includes(paneKind)) event.preventDefault(); }}
         onDrop={event => drop(event, id)}>
         <header className="orca-dock-pane-title"><span>{title}</span>
-          {groups.length > 1 && <button type="button" aria-label={t(`关闭${title}面板`, `Close ${title} pane`)}
-            onClick={() => setTree(previous => removeGroupLayoutLeaf(previous, id) ?? previous)}>×</button>}
+          {!narrow && groups.length > 1 && <button type="button" aria-label={t(`关闭${title}面板`, `Close ${title} pane`)}
+            onClick={() => setTree(removeGroupLayoutLeaf(usableTree, id) ?? usableTree)}>×</button>}
         </header>
-        <div className="orca-dock-pane-content">{content}</div>
+        <div className="orca-dock-pane-content">{(id !== 'native' || geometry.panels.native) && content}</div>
       </section>)}
       {geometry.dividers.map(divider => {
         const path = divider.path.join('/') || '/';
@@ -214,7 +305,7 @@ function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect 
             if (current?.path !== path || current.pointer !== event.pointerId) return;
             const { offset, length } = axis(divider);
             const value = getDraggedSplitRatio({ ...current, pos: horizontal ? event.clientX : event.clientY, containerPos: offset, availablePx: length });
-            if (value !== null) setTree(previous => updateSplitRatio(previous, divider.path, value));
+            if (value !== null) setTree(previous => updateSplitRatio(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), divider.path, value));
           }}
           onLostPointerCapture={() => { drag.current = undefined; }}
           onKeyDown={event => {
@@ -222,7 +313,7 @@ function ProjectDock({ projectId, primary, focusRequest = 0, run, room, inspect 
               : event.key === (horizontal ? 'ArrowLeft' : 'ArrowUp') ? -1 : 0;
             if (!direction) return;
             event.preventDefault();
-            setTree(previous => updateSplitRatio(previous, divider.path, Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio + direction * .04))));
+            setTree(updateSplitRatio(usableTree, divider.path, Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, ratio + direction * .04))));
           }} />;
       })}
     </div>
