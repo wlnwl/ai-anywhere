@@ -20,7 +20,7 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
   const { default: Board } = await import('../web/src/collaboration-board.js');
   const root = createRoot(document.getElementById('root')!);
   let project: CollabProject = { id: 'p', name: 'Team', context: '', createdAt: 1, tasks: [],
-    members: ['server', 'second', 'fixed'].map(deviceId => ({ deviceId, enabled: true, workspace: '/repo' })) };
+    members: ['server', 'second', 'fixed', 'remote'].map(deviceId => ({ deviceId, enabled: true, workspace: '/repo' })) };
   let revision = 0, reads = 0;
   const writes: Record<string, unknown>[] = [];
   let apply = (_action: string, _data: Record<string, unknown>) => {};
@@ -34,6 +34,8 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
         ] },
         { id: 'second', name: 'Second CLI', host: 'build-server', runtime: 'antigravity', aliases: [], botModels: [{ id: 'solo', efforts: [] }] },
         { id: 'fixed', name: 'Fixed', host: 'assistant-host', runtime: 'dot', aliases: [] },
+        { id: 'remote', name: 'Remote Codex', host: 'other-server', runtime: 'codex', aliases: [],
+          botModels: [{ id: 'remote-model', efforts: ['low', 'high'] }] },
       ] } as T;
     }
     if (action === 'collab.saveBot' || action === 'collab.removeBot') { writes.push(data); apply(action, data); throw Error(error); }
@@ -144,6 +146,7 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     assert.ok(!dialog(), 'exact creation is confirmed by readback');
 
     await click('.fusion-bot-edit');
+    assert.equal(document.querySelector('.project-bot-open-presets'), null, 'existing roles are edited in place');
     await click('.project-bot-agent-trigger');
     assert.equal(document.querySelector('[data-model=reasoner]')?.getAttribute('aria-selected'), 'true');
     assert.equal(slider().getAttribute('aria-valuetext'), '高');
@@ -176,6 +179,48 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     await submit();
     assert.equal(reads, priorReads);
     assert.match(dialog()!.querySelector('[role=alert]')!.textContent!, /account_forbidden/);
+
+    await click('.project-bot-close');
+    await click('.fusion-bots-create');
+    await chooseHost('other-server');
+    await click('.project-bot-agent-trigger');
+    await click('[data-model=remote-model]');
+    await editField('input[name=reasoningEffort]', '2');
+    await escapePicker();
+
+    const { orcaBotPresets } = await import('../web/src/orca-bot-presets.js');
+    const selected = orcaBotPresets.find(preset => preset.id === 'bug-investigation')!;
+    assert.ok(selected);
+    assert.match(selected.name, /[\u3400-\u9fff]/u, 'the default locale exposes Chinese preset names');
+    const writesBeforeBrowsing = writes.length;
+    await click('.project-bot-open-presets');
+    const search = 'input.project-bot-preset-search, .project-bot-preset-search input';
+    await editField(search, 'no-matching-orca-preset');
+    assert.equal(document.querySelectorAll('[data-orca-preset]').length, 0);
+    await click('.project-bot-preset-back');
+    assert.equal(document.querySelector<HTMLInputElement>('dialog input[name=name]')!.value, '');
+    await click('.project-bot-open-presets');
+    await click('[data-orca-preset="pr-review"]');
+    await click('.project-bot-open-presets');
+    await editField(search, selected.name);
+    assert.deepEqual([...document.querySelectorAll('[data-orca-preset]')].map(el => el.getAttribute('data-orca-preset')), [selected.id]);
+    await click('[data-orca-preset="bug-investigation"]');
+    assert.equal(document.querySelector<HTMLInputElement>('dialog input[name=name]')!.value, selected.name);
+    // React initializes a freshly mounted textarea via defaultValue. LinkeDOM does not reflect it to value.
+    assert.equal(document.querySelector<HTMLTextAreaElement>('dialog textarea[name=instructions]')!.defaultValue, selected.instructions);
+    assert.equal(writes.length, writesBeforeBrowsing, 'browsing or choosing a preset never creates a bot');
+    assert.equal(document.querySelector<HTMLButtonElement>('dialog button[type=submit]')!.disabled, false);
+    error = 'request_timeout';
+    apply = (_action, data) => {
+      project = { ...project, bots: [{ id: String(data.createId), name: selected.name, instructions: selected.instructions,
+        routeId: 'remote', model: 'remote-model', reasoningEffort: 'high' }] };
+    };
+    await submit();
+    const saved = writes.at(-1)!;
+    assert.match(String(saved.createId), /^bot:[\da-f-]{36}$/);
+    assert.deepEqual(saved, { projectId: project.id, createId: saved.createId, routeId: 'remote', name: selected.name,
+      instructions: selected.instructions, model: 'remote-model', reasoningEffort: 'high' });
+    assert.equal(dialog(), null, 'the board confirms the selected preset and runtime on readback');
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of previous) {

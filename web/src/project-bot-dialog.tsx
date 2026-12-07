@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { CollabProject, ProjectBot } from '../../src/shared/collaboration';
 import { t } from './i18n';
 import { exportBotTemplate, readBotTemplate, type BotTemplate } from './project-bot-template';
+import { OrcaBotPresetPicker } from './orca-bot-preset-picker';
 import { BotAgentPicker, type BotRuntime } from './bot-agent-picker';
 import { workspaceHosts, WorkspaceHostPicker } from './workspace-host-picker';
 import './project-bot-dialog.css';
@@ -31,6 +32,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const submitHintId = useId();
   const [source, setSource] = useState<BotSource>();
   const importFile = useRef<HTMLInputElement>(null);
+  const [showPresets, setShowPresets] = useState(false);
   const [templateNeedsHost, setTemplateNeedsHost] = useState(false);
   const pendingTemplate = useRef<BotTemplate | undefined>(undefined);
   const previousRoutes = useRef(new Set<string>());
@@ -130,11 +132,20 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
 
   return <dialog ref={dialog} className="project-bot-dialog" aria-labelledby={heading} onCancel={event => {
     event.preventDefault();
-    if (!busy) close();
+    if (showPresets) setShowPresets(false);
+    else if (!busy) close();
   }}>
-    <header><h2 id={heading}>{source === 'manage' ? sources.manage : source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
+    <header><h2 id={heading}>{showPresets ? t('Orca 预设', 'Orca presets') : source === 'manage' ? sources.manage : source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
       <button type="button" className="project-bot-close" disabled={busy} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
-    {source ? <div className="project-bot-source"><button type="button" onClick={() => {
+    {showPresets ? <OrcaBotPresetPicker back={() => setShowPresets(false)} choose={preset => {
+      setName(preset.name);
+      setInstructions(preset.instructions);
+      pendingTemplate.current = undefined;
+      setTemplateNeedsHost(false);
+      setUnconfirmed(undefined);
+      setError('');
+      setShowPresets(false);
+    }} /> : source ? <div className="project-bot-source"><button type="button" onClick={() => {
       const added = routes.find(route => !previousRoutes.current.has(route.id));
       if (added) switchRoute(added.id);
       setSource(undefined); setError('');
@@ -145,6 +156,9 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         event.preventDefault();
         if (!removing) void submitChange(false);
       }} onChange={() => { if (unconfirmed) { setUnconfirmed(undefined); setError(''); } }}>
+      {!bot && <button type="button" className="project-bot-open-presets" disabled={busy} onClick={() => setShowPresets(true)}>
+        <span>{t('从 Orca 预设创建', 'Choose an Orca preset')}</span><span aria-hidden="true">›</span>
+      </button>}
       <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
         <label className="project-bot-name">{t('Bot 名称（必填）', 'Bot name (required)')}
           <input autoFocus required name="name" maxLength={64} value={name} aria-describedby={missingName && !removing ? submitHintId : undefined}
