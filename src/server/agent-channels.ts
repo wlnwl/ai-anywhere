@@ -64,6 +64,8 @@ async function responseJson(response: Response): Promise<ProviderResponse> {
   catch { throw new Error('agent_api_invalid_response'); }
 }
 
+const DOT_RELAY_REQUEST_TIMEOUT_MS = 15_000;
+
 export class AgentChannels {
   private channels: StoredChannel[] = [];
   private desktop?: Pick<BotArkPairing, 'baseUrl' | 'deviceToken'>;
@@ -299,7 +301,7 @@ export class AgentChannels {
     const deadline = AbortSignal.timeout(testing ? 45_000 : 300_000);
     const stop = direct && signal ? signal : signal ? AbortSignal.any([signal, deadline]) : deadline;
     if (channel.provider === 'dot') {
-      const bridge = new DotBridge(new URL(baseUrl + '/'), channel.apiKey, channel.model, this.fetcher);
+      const bridge = new DotBridge(new URL(baseUrl + '/'), channel.apiKey, channel.model, this.fetcher, DOT_RELAY_REQUEST_TIMEOUT_MS);
       const text = testing || direct ? prompt : instructions + '\n\n' + prompt;
       if (text.length > DOT_MAX_TEXT_LENGTH) throw new Error(direct ? 'dot_invalid_text' : 'dot_task_context_too_large');
       try { return await bridge.waitForReply(id, text, direct ? purpose.requestId : randomUUID(), stop); }

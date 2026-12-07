@@ -27,6 +27,7 @@ export class DotBridge {
     private readonly apiKey: string,
     private readonly channel: string,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly requestTimeoutMs = TIMEOUT_MS,
   ) {}
 
   async send(deviceId: string, text: unknown, clientRequestId: unknown, signal?: AbortSignal) {
@@ -127,7 +128,7 @@ export class DotBridge {
     };
     let response: Response;
     for (let attempt = 0; ; attempt++) {
-      const timeout = AbortSignal.timeout(TIMEOUT_MS);
+      const timeout = AbortSignal.timeout(this.requestTimeoutMs);
       try {
         response = await this.fetcher(url, {
           ...request, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

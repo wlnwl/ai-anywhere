@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { AgentChannels, type AgentProvider } from '../src/server/agent-channels.js';
 import type { CollabAssignment } from '../src/shared/collaboration.js';
 
@@ -232,4 +233,19 @@ test('Dot waits for the bridge reply and uses the selected event channel for bot
   subscribed = false;
   await assert.rejects(store.test(row.id), /dot_no_subscription/);
   await assert.rejects(store.run(row.id, { ...assignment, task: { ...assignment.task, webSearch: true } }), /collab_web_search_unavailable/);
+});
+
+test('Relay direct chat accepts a Dot response after the connector deadline', async () => {
+  const base = 'https://bridge.example.test';
+  const channels = new AgentChannels(null, { allowedOrigins: [base], fetch: async (url, init) => {
+    if (init?.method === 'POST') {
+      await delay(7_250, undefined, { signal: init.signal ?? undefined });
+      return Response.json({ request_id: 'accepted' }, { status: 202 });
+    }
+    if (String(url).includes('/responses')) return Response.json({ messages: [] });
+    return Response.json({ request_id: 'accepted', reply_status: 'replied', reply: 'Recovered' });
+  } });
+  const channel = channels.save({ provider: 'dot', name: 'Dot', model: 'design', baseUrl: base,
+    apiKey: secret, directChat: true });
+  assert.equal(await channels.runDirect(channel.id, 'Hello', 'unique-direct-attempt', new AbortController().signal), 'Recovered');
 });
