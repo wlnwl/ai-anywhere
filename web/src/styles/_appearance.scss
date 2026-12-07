@@ -270,7 +270,7 @@ $day-colors: ();
         border: 1px solid var(--appearance-border);
         border-radius: 17px;
       }
-      .fusion-rail-divider:not(:hover, :focus-visible) { background: transparent; }
+      .fusion-rail-divider { --rail-divider-background: transparent; }
 
       :is(.orca-dock, .run-workbench, .project-room, .orca-inspector, .run-sidebar) { background: transparent; }
       .orca-dock-tabs {

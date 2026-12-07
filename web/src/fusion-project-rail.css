@@ -139,7 +139,7 @@
   min-height: 0;
   cursor: col-resize;
   touch-action: none;
-  background: var(--workspace-surface);
+  background: var(--rail-divider-background, var(--workspace-surface));
 }
 
 .fusion-rail-divider:hover, .fusion-rail-divider:focus-visible { background: var(--appearance-accent); }

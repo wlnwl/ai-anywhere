@@ -18,15 +18,17 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [frame, setFrame] = useState<FrameState>('loading');
+  const [pairAttempt, setPairAttempt] = useState(0);
 
   useEffect(() => {
     if (!launch || frame !== 'loading') return;
     const timer = window.setTimeout(() => setFrame('unavailable'), 8000);
     return () => window.clearTimeout(timer);
-  }, [launch, frame]);
+  }, [launch, frame, pairAttempt]);
 
   async function open() {
     setLaunch(undefined);
+    setPairAttempt(0);
     setPending(true);
     setError('');
     try {
@@ -43,7 +45,11 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, 
     }
   }
 
-  const loopback = launch && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(launch.webUrl).hostname);
+  const endpoint = launch && new URL(launch.webUrl);
+  const pairingUrl = endpoint?.hash ? endpoint.href : undefined;
+  if (endpoint) endpoint.hash = '';
+  const resumeUrl = endpoint?.href;
+  const loopback = endpoint && ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
 
   return <section className="orca-native-tools orca-native-tools-docked" aria-label={t('Orca 终端与预览', 'Orca terminal and preview')}>
     <div className="orca-native-toolbar">
@@ -55,7 +61,11 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, 
           ? t('重新连接', 'Reconnect') : t('连接 Orca', 'Connect to Orca')}
       </button>
       {onShowWorktree && <button type="button" onClick={onShowWorktree}>{t('查看远程工作树', 'View remote worktree')}</button>}
-      {launch && <a href={launch.webUrl} target="_blank" rel="noopener noreferrer">{t('独立打开', 'Open in new tab')}</a>}
+      {pairingUrl && <button type="button" title={t('仅在 Orca 要求配对时使用', 'Use only when Orca asks to pair')}
+        onClick={() => { setFrame('loading'); setPairAttempt(attempt => attempt + 1); }}>
+        {t('使用配对链接', 'Use pairing link')}
+      </button>}
+      {resumeUrl && <a href={resumeUrl} target="_blank" rel="noopener noreferrer">{t('独立打开', 'Open in new tab')}</a>}
       {onClose && <button type="button" onClick={onClose}>{t('收起面板', 'Close pane')}</button>}
     </div>
     {!launch && !error && <p className="orca-native-status collab-meta">
@@ -69,11 +79,13 @@ export function OrcaNativeTools({ projectId, taskId, attempt, request, onClose, 
       {frame === 'unavailable' && <p role="status" className="orca-native-status collab-meta">
         {t('Orca 页面暂未响应。可以重试，或继续查看远程工作树和 Diff。', 'The Orca page has not responded. Retry or continue with the remote worktree and diff.')}
       </p>}
-      {frame === 'opened' && loopback && <p className="orca-native-status collab-meta">
-        {t('本地面板仅在 Orca 所在设备可用。若未显示画面，仍可查看远程 Diff。', 'This local pane is available on the Orca device. If it is blank, the remote diff is still available.')}
+      {frame === 'opened' && (loopback || (pairingUrl && !pairAttempt)) && <p className="orca-native-status collab-meta">
+        {pairingUrl && !pairAttempt
+          ? t('若 Orca 要求配对，请点「使用配对链接」。', 'If Orca asks to pair, select Use pairing link.')
+          : loopback && t('本地面板仅在 Orca 所在设备可用。若未显示画面，仍可查看远程 Diff。', 'This local pane is available on the Orca device. If it is blank, the remote diff is still available.')}
       </p>}
-      <iframe title={t('Orca 终端、浏览器与文件树', 'Orca terminal, browser, and file tree')}
-        src={launch.webUrl} hidden={frame === 'unavailable'} referrerPolicy="no-referrer" allow="clipboard-read; clipboard-write; loopback-network; local-network-access"
+      <iframe key={pairAttempt} title={t('Orca 终端、浏览器与文件树', 'Orca terminal, browser, and file tree')}
+        src={pairAttempt ? pairingUrl : resumeUrl} hidden={frame === 'unavailable'} referrerPolicy="no-referrer" allow="clipboard-read; clipboard-write; loopback-network; local-network-access"
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
         onLoad={() => setFrame('opened')} onError={() => setFrame('unavailable')} />
     </>}
