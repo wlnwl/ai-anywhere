@@ -1,0 +1,38 @@
+.host-terminal {
+  display: flex;
+  flex-flow: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+.host-terminal-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+.host-terminal-tools :is(select, button),
+.host-terminal-tools strong {
+  font-size: 12px;
+}
+.host-terminal-screen {
+  flex: 1;
+  min-height: 150px;
+  min-width: 0;
+  padding: 6px;
+  overflow: hidden;
+  background: #10161e;
+}
+.host-terminal-screen .xterm {
+  height: 100%;
+}
+.host-terminal p,
+.host-terminal-hint {
+  margin: 6px 10px;
+  font-size: 13px;
+}
+.host-terminal-hint code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}

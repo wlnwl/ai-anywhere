@@ -13,6 +13,7 @@ import type { OrcaWorktreeTarget } from '../src/server/orca-worktree-target.js';
 import { createBridgeServer } from '../src/server/server.js';
 import { TeamAccounts } from '../src/server/team-accounts.js';
 import { createDeviceAuthProof, createDeviceIdentity, type DeviceIdentity } from '../src/shared/device-auth.js';
+import { createConnectorAuthProof } from '../src/shared/auth.js';
 import { DEVICE_KEY_AUTH_CONTEXT } from '../src/shared/pairing-auth.js';
 import { requireCurrentProtocol } from '../src/shared/protocol-contract.js';
 
@@ -142,6 +143,24 @@ test('relay grants Orca only to a signed-in owner for the authoritative worktree
   const [signedOwner, signedMember] = await Promise.all([authenticate(ownerSocket, owner), authenticate(memberSocket, member)]);
   assert.equal(signedOwner.teamAuth.account.role, 'owner');
   assert.equal(signedMember.teamAuth.account.role, 'member');
+
+  const host = new WebSocket(url);
+  sockets.push(host);
+  const [hello] = await once(host, 'message');
+  const challenge = JSON.parse(String(hello));
+  const proof = createConnectorAuthProof(connectorToken, challenge.challenge, 'worker');
+  const accepted = once(host, 'message');
+  host.send(JSON.stringify({ type: 'auth.connector', role: 'connector', deviceId: 'worker', proof,
+    protocol: requireCurrentProtocol(challenge.protocol), device: createDeviceAuthProof(worker, {
+      challenge: challenge.challenge, role: 'connector', routeDeviceId: 'worker', authProof: proof }, 'Test worker') }));
+  assert.equal(JSON.parse(String((await accepted)[0])).type, 'auth.ok');
+  const clientScope = { projectId: 'project', clientId: signedOwner.clientId, clientDeviceId: owner.id };
+  assert.deepEqual((await rpc(host, 'collab.hostWorkspace', { ...clientScope, path: '/untrusted' })).data, { workspace });
+  assert.deepEqual((await rpc(host, 'collab.hostWorkspace', { ...clientScope, workspaceId: 'named' })).data, { workspace });
+  assert.equal((await rpc(host, 'collab.hostWorkspace', { ...clientScope, workspaceId: 'stale' })).error, 'workspace_host_unbound');
+  assert.equal((await rpc(host, 'collab.hostWorkspace', { ...clientScope, projectId: 'unbound-project' })).error, 'workspace_host_unbound');
+  assert.equal((await rpc(host, 'collab.hostWorkspace', { ...clientScope, clientDeviceId: member.id })).error, 'workspace_access_denied');
+  assert.equal((await rpc(host, 'collab.hostWorkspace', { ...clientScope, clientId: signedMember.clientId, clientDeviceId: member.id })).error, 'workspace_access_denied');
 
   const ownerDirectory = await rpc(ownerSocket, 'collab.list', { projectId: request.projectId });
   const memberDirectory = await rpc(memberSocket, 'collab.list', { projectId: request.projectId });

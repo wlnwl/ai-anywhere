@@ -8,15 +8,16 @@ type StaticHandler = ReturnType<typeof sirv>;
 type HttpContext = {
   extensionOrigins: readonly string[];
   nativeOrcaOrigins?: readonly string[];
+  previewOrigins?: readonly string[];
   request: IncomingMessage;
   response: ServerResponse;
   trustProxy: boolean;
   uiLanguage: string;
   staticHandler: StaticHandler;
 };
-export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins }: HttpContext) {
-  const workbench = request.url?.split('?', 1)[0] === '/workspace';
-  setSecurityHeaders(response, request, trustProxy, undefined, workbench ? nativeOrcaOrigins : undefined);
+export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins = [], previewOrigins = [] }: HttpContext) {
+  const workbench = /^\/workspace\/?$/.test(request.url?.split('?', 1)[0] ?? '');
+  setSecurityHeaders(response, request, trustProxy, undefined, workbench ? [...nativeOrcaOrigins,...previewOrigins] : undefined);
   const method = String(request.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' });
@@ -64,6 +65,21 @@ export function handleHttpRequest({ request, response, trustProxy, uiLanguage, s
     response.writeHead(404, { 'cache-control': 'no-store' });
     response.end(headOnly ? '' : 'Not found');
   });
+}
+
+export function workspacePreviewOrigins(config: string | undefined): string[] {
+  const origins = new Set<string>();
+  for (const raw of (config ?? '').split(',')) {
+    const value = raw.trim();
+    if (!value) continue;
+    const url = new URL(value);
+    if (url.hostname.includes('*') || url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
+        !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) {
+      throw new Error('invalid_workspace_preview_origin');
+    }
+    origins.add(url.origin);
+  }
+  return [...origins];
 }
 
 export function normalizeUiLanguage(value: unknown) {

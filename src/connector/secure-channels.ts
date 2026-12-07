@@ -25,6 +25,8 @@ const FILE_REQUEST_RESULT_TTL_MS = 30 * 60_000;
 const DEDUPLICATED_ACTIONS = new Set([
   'account.sessions.switch', 'account.login.start', 'account.login.cancel', 'account.desktop.restart',
   'dot.send',
+  'workspace.files.save', 'workspace.worktrees.create', 'workspace.worktrees.remove',
+  'workspace.terminal.open', 'workspace.terminal.write', 'workspace.terminal.close',
   'attachment.upload',
   'file.upload.begin', 'file.upload.chunk', 'file.upload.complete', 'file.upload.cancel',
   'file.download.open', 'file.download.chunk', 'file.download.close',

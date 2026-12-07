@@ -1,0 +1,31 @@
+.developer-trees {
+  min-width: 0;
+  padding: 12px;
+  color: var(--appearance-text);
+}
+.developer-trees header, .developer-tree-row, .developer-tree-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.developer-trees h2 { margin: 0 auto 0 0; font-size: 14px; }
+.developer-trees ul { margin: 12px 0; padding: 0; list-style: none; }
+.developer-trees li { padding: 7px 0; border-bottom: 1px solid var(--workspace-border); }
+.developer-trees .developer-tree-select {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  text-align: left;
+  background: transparent;
+}
+.developer-trees .developer-tree-select[aria-pressed=true] { background: var(--appearance-control); box-shadow: inset 2px 0 var(--appearance-accent); }
+.developer-tree-select :is(strong, code) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.developer-trees code, .developer-trees small { font-size: 11px; color: var(--appearance-muted); }
+.developer-trees li > small { padding-inline-start: 8px; }
+.developer-tree-confirm { flex-wrap: wrap; padding: 8px; font-size: 12px; }
+.developer-trees form, .developer-trees label { display: grid; gap: 6px; }
+.developer-trees form { margin-top: 12px; }
+.developer-trees form button { justify-self: start; }
+.developer-trees input { min-width: 0; width: 100%; }

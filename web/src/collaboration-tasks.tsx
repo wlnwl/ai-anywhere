@@ -11,9 +11,12 @@ export const statusLabels = {
   running: t('执行中', 'Running'),
   completed: t('已完成', 'Completed'),
   failed: t('需检查', 'Needs review'),
+  cancelled: t('已取消', 'Cancelled'),
 } satisfies Record<CollabTask['status'], string>;
 
 function taskStatus(task: CollabTask, review?: CollabTask) {
+  if (task.decisionGate) return task.decisionGate.releasedAt ? t('决策已放行', 'Decision released') : t('等待人工决策', 'Awaiting decision');
+  if (task.schedule && task.status === 'queued' && task.schedule.at > Date.now()) return t('定时等待', 'Scheduled');
   if (task.approval?.decision === null && task.status === 'running') return t('等待批准', 'Awaiting approval');
   if (task.reviewOfTaskId) {
     if (task.status === 'failed') return t('复查失败', 'Review failed');

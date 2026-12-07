@@ -1,0 +1,36 @@
+.android-device-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+}
+.android-device-panel header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+}
+.android-device-panel p {
+  margin: 8px;
+  font-size: 13px;
+}
+.android-device-panel code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.android-device-image {
+  flex: 1;
+  min-height: 0;
+  padding: 6px;
+  text-align: center;
+}
+.android-device-image img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  cursor: crosshair;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { CollabProject, ProjectBot } from '../../src/shared/collaboration';
 import { t } from './i18n';
+import { exportBotTemplate, readBotTemplate, type BotTemplate } from './project-bot-template';
 import { BotAgentPicker, type BotRuntime } from './bot-agent-picker';
 import { workspaceHosts, WorkspaceHostPicker } from './workspace-host-picker';
 import './project-bot-dialog.css';
@@ -29,6 +30,9 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const heading = useId();
   const submitHintId = useId();
   const [source, setSource] = useState<BotSource>();
+  const importFile = useRef<HTMLInputElement>(null);
+  const [templateNeedsHost, setTemplateNeedsHost] = useState(false);
+  const pendingTemplate = useRef<BotTemplate | undefined>(undefined);
   const previousRoutes = useRef(new Set<string>());
   const [bot] = useState(initialBot);
   const [id] = useState(() => initialBot?.id ?? 'bot:' + crypto.randomUUID());
@@ -51,7 +55,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const invalidSelection = (unavailableModel && model !== bot?.model)
     || (unavailableEffort && (model !== bot?.model || effort !== bot?.reasoningEffort));
   const missingName = !name.trim();
-  const canSave = !busy && !missingName && !!current && !invalidSelection;
+  const canSave = !busy && !templateNeedsHost && !missingName && !!current && !invalidSelection;
   const submitHint = missingName
     ? (bot ? t('填写名称后即可保存。', 'Enter a name to save.') : t('填写名称后即可创建 Bot。', 'Enter a name to create the bot.'))
     : !current ? t('请在「电脑」里选择或接入一个项目节点。', 'Select or connect a project runtime under Computer.') : '';
@@ -69,11 +73,31 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
     if (unconfirmed && changeApplied(project, unconfirmed)) close();
   }, [project, unconfirmed, close]);
 
+  function applyTemplate(template: BotTemplate) {
+    pendingTemplate.current = template;
+    const compatible = models.find(option => option.id === template.model);
+    setName(template.name); setInstructions(template.instructions);
+    setModel(compatible?.id ?? '');
+    setEffort(compatible && template.reasoningEffort && compatible.efforts?.includes(template.reasoningEffort) ? template.reasoningEffort : '');
+    setTemplateNeedsHost(true); setUnconfirmed(undefined); setError('');
+  }
+
+  function exportTemplate() {
+    const blob = new Blob([exportBotTemplate({ name, instructions, model, reasoningEffort: effort })], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url; link.download = 'bot-template.json'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function switchRoute(nextId: string) {
+    const template = templateNeedsHost ? pendingTemplate.current : undefined;
+    setTemplateNeedsHost(false);
     if (nextId === routeId) return;
+    const compatible = routes.find(route => route.id === nextId)?.botModels?.find(option => option.id === template?.model);
     setRoute(nextId);
-    setModel('');
-    setEffort('');
+    setModel(compatible?.id ?? '');
+    setEffort(template?.reasoningEffort && compatible?.efforts.includes(template.reasoningEffort) ? template.reasoningEffort : '');
     setUnconfirmed(undefined);
     setError('');
   }
@@ -128,6 +152,28 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         </label></div>
       <textarea name="instructions" rows={4} maxLength={2000} aria-label={t('职责说明（可选）', 'Role instructions (optional)')}
         value={instructions} disabled={busy} onChange={event => setInstructions(event.target.value)} placeholder={t('它是谁，负责做什么', 'Who are they and what should they do?')} />
+      <details className="project-bot-templates"><summary>{t('Bot 模板', 'Bot templates')}</summary>
+        <div>
+          {!bot && <><button type="button" disabled={busy} onClick={() => applyTemplate({
+            name: t('代码评审', 'Code reviewer'), instructions: t('检查修改与验收条件，列出可复现的问题、影响和相关文件。', 'Review changes against the acceptance criteria. Report reproducible problems, their impact and files involved.'),
+          })}>{t('套用代码评审', 'Use code reviewer')}</button>
+          <button type="button" disabled={busy} onClick={() => applyTemplate({
+            name: t('回归测试', 'Regression tester'), instructions: t('根据修改点识别回归风险，补充针对性用例并报告实际测试结果。', 'Identify regression risks, add focused coverage, and report the observed test results.'),
+          })}>{t('套用回归测试', 'Use regression tester')}</button>
+          <button type="button" disabled={busy} onClick={() => importFile.current?.click()}>{t('导入模板', 'Import template')}</button>
+          <input hidden ref={importFile} type="file" accept=".json,application/json" onChange={async event => {
+            const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+            if (!file) return;
+            try {
+              if (file.size > 16384) throw new Error('invalid_bot_template');
+              applyTemplate(readBotTemplate(await file.text()));
+            } catch { setError(t('请选择有效的 AI Anywhere Bot 模板 JSON 文件。', 'Choose a valid AI Anywhere bot template JSON file.')); }
+          }} /></>}
+          <button type="button" disabled={busy || missingName} onClick={exportTemplate}>{t('导出模板', 'Export template')}</button>
+        </div>
+      </details>
+      {templateNeedsHost && <div className="project-bot-template-host"><span>{t('请选择模板在本项目运行的节点。', 'Choose a runtime in this project.')}</span>
+        {current && <button type="button" onClick={() => setTemplateNeedsHost(false)}>{t('使用 ', 'Use ') + current.name}</button>}</div>}
       <div className="project-bot-selectors">
         <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy || !!bot}
             onChange={hostId => { const route = hosts.find(item => item.id === hostId)?.routeIds[0]; if (route) switchRoute(route); }}
@@ -135,6 +181,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         <BotAgentPicker current={current} routes={hostRoutes} model={model} effort={effort} disabled={busy}
           setEffort={next => { setEffort(next); setUnconfirmed(undefined); setError(''); }} refresh={refresh}
           choose={(nextRoute, nextModel) => {
+            pendingTemplate.current = undefined;
             setRoute(nextRoute); setModel(nextModel);
             if (nextRoute !== routeId || !models.find(item => item.id === nextModel)?.efforts.includes(effort)) setEffort('');
             setUnconfirmed(undefined); setError('');

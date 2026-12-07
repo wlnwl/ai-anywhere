@@ -64,3 +64,5 @@
 .fusion-bot-row { display:flex; align-items:center; }
 .fusion-bot-row > button:first-child { flex:1; min-width:0; }
 .fusion-bot-row .fusion-bot-edit { width:28px; flex:none; }
+.project-bot-templates > summary { cursor: pointer; color: var(--workspace-muted); }
+.project-bot-templates > div, .project-bot-template-host { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px 0 0; }

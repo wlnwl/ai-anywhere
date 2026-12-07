@@ -15,7 +15,7 @@ export type FusionRailAgent = {
   disabled?: boolean;
 };
 
-type ProjectTool = 'tasks' | 'files' | 'settings';
+type ProjectTool = 'tasks' | 'files' | 'settings' | 'native';
 type RailProps = {
   project: CollabProject;
   agents: FusionRailAgent[];
@@ -65,6 +65,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
     ['api', t('模型 API', 'Model APIs')],
   ] as const;
   const tools = [
+    ['native', t('开发工具', 'Developer tools')],
     ['tasks', t('任务队列', 'Task queue')],
     ['files', t('共享文件', 'Shared files')],
     ['settings', t('项目设置', 'Project settings')],
@@ -76,6 +77,7 @@ export function FusionProjectRail({ project, agents, currentRunId, currentWorktr
   }
 
   const searchItems: SearchItem[] = searchOpen ? [
+    ...tools.map(([tool,label]) => ({id:'command-' + tool, label, detail:t('命令', 'Command'), run:()=>navigate(()=>selectTool(tool))})),
     ...(project.workspaces ?? []).map(space => ({ id: space.id, label: space.name, detail: t('工作区', 'Workspace'), run: () => navigate(() => selectWorkspace?.(space.id)) })),
     ...agents.map(agent => ({ id: 'agent-' + agent.id, label: agent.name, detail: agent.group === 'api' ? 'API' : agent.group === 'device' ? t('设备', 'Device') : 'Bot', run: () => navigate(() => selectAgent(agent.id)) })),
     ...runs.map(run => ({ id: 'run-' + run.id, label: run.goal, detail: t('作业', 'Run'), run: () => navigate(() => selectRun(run.id)) })),

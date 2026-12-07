@@ -103,6 +103,26 @@ test('an offline default coordinator can be replaced for this run and the publis
   assert.match(view().tasks.find(task => task.publicationRole === 'review')!.instructions, /Reconnect after switching networks/);
 });
 
+test('a Run planner can propose a graph while the owner start gate fences its workers until manual release', () => {
+  const f = setup(), runId = f.publish(), gateId = randomUUID();
+  const projectId = f.projectId, admin = { ...owner, owner: true };
+  f.board.manageFlow('collab.addDecisionGate', { projectId, gateId, title: 'Approve rollout' }, admin);
+  assert.throws(() => f.board.manageFlow('collab.setRunGate', { projectId, runId, gateId },
+    { ...other, owner: false }), /account_forbidden/);
+  f.board.manageFlow('collab.setRunGate', { projectId, runId, gateId }, admin);
+  f.propose(runId, [step('repair', 'cx')]);
+  f.confirm(runId);
+  assert.equal(f.view().publications![0].startGateId, gateId);
+  assert.throws(() => f.board.manageFlow('collab.setRunGate', { projectId, runId, gateId: null }, admin), /gate_run_locked/);
+  assert.equal(f.claim('cx'), null);
+  assert.equal(f.claim('agy'), null);
+  f.board.manageFlow('collab.releaseDecisionGate', { projectId, taskId: gateId }, admin);
+  assert.equal(f.claim('agy'), null);
+  const assigned = f.claim('cx');
+  assert.equal(assigned.task.publicationId, runId);
+  assert.equal(assigned.task.publicationRole, 'work');
+});
+
 test('publication binds the original author, checked file scopes, disclosed baseline, independent review and a single confirmed task graph', () => {
   const f = setup(),
     id = f.publish(),

@@ -1,3 +1,4 @@
+import { workspacePreviewOrigins } from './http.js';
 import { pairBotArk, refreshBotArk, type BotArkPairing } from './botark-pairing.js';
 import { botArkMode, botArkNodes, botArkTurnTimeout, requestedBotArkNode } from './botark-native.js';
 import { existsSync } from 'node:fs';
@@ -140,6 +141,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const deviceRegistry = options.deviceRegistry || new DeviceRegistry(configuredRegistryPath);
   const registryPath = deviceRegistry.filePath;
   const nativeOrca = loadNativeOrcaWorkspaces(registryPath);
+  const previewOrigins = workspacePreviewOrigins(process.env.BRIDGE_WORKSPACE_PREVIEW_ORIGINS);
   const nativeOrcaOrigins = [...new Set(nativeOrca.map(runtime => runtime.url.origin))];
   const accounts = (options.requireAccount ?? (process.env.BRIDGE_REQUIRE_ACCOUNT === '1'))
     ? new TeamAccounts(registryPath ? registryPath + '.team.json' : null) : null;
@@ -354,7 +356,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const httpServer = createServer(async (request, response) => {
     if (request.url?.startsWith('/api/room-attachments/') && await roomAttachments.handle(request, response)) return;
     handleHttpRequest({
-      request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins,
+      request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins, previewOrigins,
     });
   });
   const webSocketServer = new WebSocketServer({
@@ -437,7 +439,15 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             let changed = false;
             if (meta.role === 'connector') {
               if (connectors.get(meta.deviceId) !== socket) throw new Error('connector_replaced');
-              if (action === 'collab.claim') {
+              if (action === 'collab.hostWorkspace') {
+                const client = clients.get(payload.clientId);
+                const browser = client && socketMeta.get(client);
+                if (!client || !clientAuthorized(client) || browser?.role !== 'client' ||
+                    browser.device.id !== payload.clientDeviceId || (accounts && browser.account?.role !== 'owner')) {
+                  throw new Error('workspace_access_denied');
+                }
+                data = { workspace: board.hostWorkspace(payload.projectId, payload.workspaceId, meta.deviceId, meta.device.id) };
+              } else if (action === 'collab.claim') {
                 const mode = ['ask','auto','full'].includes(payload.collaborationPermissionMode) ? payload.collaborationPermissionMode : undefined;
                 const previous = workerSettings.get(socket);
                 const botModels = readBotModels(payload.botModels);
@@ -611,6 +621,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               if (!target) throw new Error('orca_runtime_not_configured');
               const source = currentWebSocketSource(request, trustProxy).replace(/^ws/, 'http');
               data = findNativeOrcaWorkspace(nativeOrca, target, source);
+            } else if (['collab.addDecisionGate', 'collab.releaseDecisionGate', 'collab.setRunGate', 'collab.cancelScheduled', 'collab.linkIssue'].includes(action)) {
+              data = board.manageFlow(action, payload, { id: meta.account?.accountId ?? meta.device.id,
+                name: meta.account?.username ?? meta.device.id, owner: meta.account?.role === 'owner' });
+              changed = true;
             } else if (action === 'collab.taskPatch') {
               data = board.taskPatch(payload.projectId, payload.taskId);
             } else if (action === 'collab.replyWorkerEvent') {

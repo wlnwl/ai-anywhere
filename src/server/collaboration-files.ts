@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { replaceFileSync } from './replace-file.js';
 import {
   COLLAB_FILE_MAX_BYTES, COLLAB_PROJECT_MAX_FILE_BYTES, COLLAB_PROJECT_MAX_FILES,
   COLLAB_TASK_MAX_FILE_BYTES, type CollabFile,
@@ -60,7 +61,7 @@ export class CollabFiles {
       mkdirSync(dirname(this.filePath), { recursive: true });
       const temporary = this.filePath + '.tmp';
       writeFileSync(temporary, JSON.stringify({ version: 1, projects: next }), { mode: 0o600 });
-      renameSync(temporary, this.filePath);
+      replaceFileSync(temporary, this.filePath);
     }
     this.projects = next;
   }

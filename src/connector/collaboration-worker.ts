@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -187,6 +187,14 @@ export class CollaborationWorker {
   close() {
     this.controller.abort(new Error('collaboration_disconnected'));
     for (const settle of this.pending.values()) settle();
+  }
+
+  async hostWorkspace(projectId: string, workspaceId: unknown, clientId: string, clientDeviceId: string) {
+    const scope = await this.request('collab.hostWorkspace', { projectId, workspaceId, clientId, clientDeviceId });
+    if (typeof scope.workspace !== 'string' || !scope.workspace.trim()) throw new Error('workspace_host_unbound');
+    const allowed = resolveAllowedWorkspace(this.options.allowedRoots, resolveAllowedWorkspace(this.options.collaborationRoots, scope.workspace));
+    // Windows may register an 8.3 root, while file handles and Git return its long form.
+    return realpath(allowed);
   }
 
   async run() {

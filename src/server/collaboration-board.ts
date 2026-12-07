@@ -6,6 +6,7 @@ import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
 import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
 import { parsePublicationPatch } from '../shared/publication-review.js';
+import { issueReference } from '../shared/issue-reference.js';
 import { executePublication, frozenSources, planPublication, proposePublication, publicationRouteIssue, queuePublicationDelivery, queuePublicationReview, type PubMember, type PublicationSources } from './task-publications.js';
 import { publicationGitHubTarget, type PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attachments.js';
@@ -379,6 +380,14 @@ export class CollaborationBoard {
     return target;
   }
 
+  hostWorkspace(projectId: unknown, workspaceId: unknown, routeId: string, identity: string) {
+    const project = getProject(this.state, projectId);
+    const member = project.members.find(row => row.deviceId === routeId && row.enabled);
+    if (!member?.workspace || this.state.bindings[project.id]?.['route:' + routeId] !== identity ||
+        !this.orcaWorkspaceHostMatches(project, workspaceId, routeId, identity)) throw new Error('workspace_host_unbound');
+    return member.workspace;
+  }
+
   publicationWorkspaces(deviceId: string, identity: string) {
     return this.state.projects.flatMap((project) => {
       const member = project.members.find((m) => m.deviceId === deviceId && m.enabled);
@@ -501,6 +510,16 @@ export class CollaborationBoard {
       const proposedName = sources?.[target.assigneeId]?.name;
       if (!pub.confirmedAt && proposedName && proposedName !== (member.roomName ?? member.name)) return 'collab_publication_binding_changed';
     }
+  }
+
+  nextScheduledApiAt(now: number) {
+    let next = Infinity;
+    for (const project of this.state.projects) for (const task of project.tasks) {
+      if (task.status === 'queued' && task.targetDeviceId?.startsWith('api:') && task.schedule && task.schedule.at > now) {
+        next = Math.min(next, task.schedule.at);
+      }
+    }
+    return next;
   }
 
   list() {
@@ -888,6 +907,78 @@ export class CollaborationBoard {
     }
   }
 
+  manageFlow(action: string, payload: Payload, actor: { id: string; name: string; owner: boolean }) {
+    const state = structuredClone(this.state);
+    const project = getProject(state, payload.projectId);
+    const now = Date.now();
+    if (action === 'collab.addDecisionGate') {
+      if (!actor.owner) throw new Error('account_forbidden');
+      const id = textField(payload.gateId, 36);
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw new Error('collab_invalid_gate');
+      const title = textField(payload.title, 160);
+      const ids = payload.prerequisiteIds ?? [];
+      if (!Array.isArray(ids) || ids.length > 16 || new Set(ids).size !== ids.length ||
+          ids.some(dep => dep === id || !project.tasks.some(task => task.id === dep && !task.roomMessageId))) throw new Error('collab_invalid_dependency');
+      const existing = project.tasks.find(task => task.id === id);
+      if (existing) {
+        if (existing.decisionGate?.createdBy !== actor.id || existing.title !== title ||
+            JSON.stringify(ids) !== JSON.stringify(existing.prerequisiteIds)) throw new Error('collab_gate_create_conflict');
+        return { project };
+      }
+      project.tasks.push({ id, title, instructions: '', targetDeviceId: null, prerequisiteIds: ids,
+        decisionGate: { createdBy: actor.id }, status: 'queued', deviceId: null, result: '', fileIds: [],
+        workspaceEdits: false, worktreeMode: 'off', createdAt: now, updatedAt: now });
+    } else if (action === 'collab.releaseDecisionGate') {
+      if (!actor.owner) throw new Error('account_forbidden');
+      const task = getTask(project, payload.taskId);
+      if (!task.decisionGate) throw new Error('collab_invalid_gate');
+      if (task.decisionGate.releasedAt) return { project };
+      if (taskPrerequisites(task).some(id => getTask(project, id).status !== 'completed')) throw new Error('collab_gate_prerequisite_pending');
+      task.decisionGate.releasedBy = actor.id;
+      task.decisionGate.releasedName = actor.name;
+      task.decisionGate.releasedAt = task.updatedAt = now;
+      task.status = 'completed';
+      task.result = 'Decision approved: ' + task.title;
+    } else if (action === 'collab.setRunGate') {
+      if (!actor.owner) throw new Error('account_forbidden');
+      const run = project.publications?.find(item => item.id === payload.runId);
+      if (!run || run.archivedAt || run.confirmedAt) throw new Error('collab_gate_run_locked');
+      if (payload.gateId === null) delete run.startGateId;
+      else {
+        const gate = getTask(project, payload.gateId);
+        if (!gate.decisionGate) throw new Error('collab_invalid_gate');
+        run.startGateId = gate.id;
+      }
+    } else if (action === 'collab.cancelScheduled') {
+      const task = getTask(project, payload.taskId);
+      if (!task.schedule) throw new Error('collab_invalid_schedule');
+      if (!actor.owner && task.schedule.createdBy !== actor.id) throw new Error('account_forbidden');
+      if (task.status === 'cancelled') return { project };
+      if (task.status !== 'queued' || task.schedule.startedAt) throw new Error('collab_schedule_already_started');
+      task.status = 'cancelled';
+      task.schedule.cancelledBy = actor.id;
+      task.schedule.cancelledAt = task.updatedAt = now;
+    } else if (action === 'collab.linkIssue') {
+      const task = payload.taskId === undefined ? undefined : getTask(project, payload.taskId);
+      const runId = task?.publicationId ?? payload.runId;
+      if ((payload.runId !== undefined && payload.taskId !== undefined) || task?.roomMessageId) throw new Error('collab_invalid_issue_target');
+      const run = runId === undefined ? undefined : project.publications?.find(item => item.id === runId);
+      if (!(task || run)) throw new Error('collab_invalid_issue_target');
+      if (!actor.owner && actor.id !== run?.authorId && actor.id !== task?.schedule?.createdBy) throw new Error('account_forbidden');
+      const target = (task ?? run)!;
+      const ref = issueReference(payload.url);
+      const current = target.issueLinks ?? [];
+      if (payload.operation === 'remove') target.issueLinks = current.filter(link => link.url !== ref.url);
+      else if (payload.operation === 'add') {
+        if (current.some(link => link.url === ref.url)) return { project };
+        if (current.length >= 8) throw new Error('collab_issue_limit');
+        target.issueLinks = [...current, ref];
+      } else throw new Error('collab_invalid_issue_operation');
+    } else throw new Error('unsupported_action');
+    this.commit(state);
+    return { project };
+  }
+
   edit(action: string, payload: Payload, identityForRoute: (route: string) => string | undefined, agents: readonly (AgentMentionTarget & {runtime?: string})[] = [], authenticatedActorId?: string) {
     const state = structuredClone(this.state);
     if (action === 'collab.createProject') {
@@ -1035,6 +1126,7 @@ export class CollaborationBoard {
         }
       }
     } else if (action === 'collab.addTask' || action === 'collab.addWorkflow' || action === 'collab.addPlan') {
+      if (payload.notBefore !== undefined && action !== 'collab.addTask') throw new Error('collab_invalid_schedule');
       const webSearch = wantsWebSearch(payload.webSearch);
       const firstTask = project.tasks.length;
       let workflowId: string | undefined;
@@ -1111,6 +1203,26 @@ export class CollaborationBoard {
           if (payload.workspaceEdits !== 'node' && typeof payload.workspaceEdits !== 'boolean') throw new Error('collab_invalid_permissions');
           task.workspaceEdits = targetDeviceId?.startsWith('api:') ? false : payload.workspaceEdits === 'node' ? undefined : payload.workspaceEdits;
         }
+        if (payload.notBefore !== undefined) {
+          if (!authenticatedActorId || typeof payload.notBefore !== 'number' || !Number.isSafeInteger(payload.notBefore) ||
+              !Number.isFinite(new Date(payload.notBefore).getTime())) throw new Error('collab_invalid_schedule');
+          if (payload.scheduleId !== undefined) {
+            const id = textField(payload.scheduleId, 36);
+            if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw new Error('collab_invalid_schedule');
+            const existing = project.tasks.find(row => row.id === id);
+            if (existing) {
+              if (existing.schedule?.at !== payload.notBefore || existing.schedule?.createdBy !== authenticatedActorId ||
+                  task.title !== existing.title || task.instructions !== existing.instructions || task.targetDeviceId !== existing.targetDeviceId ||
+                  task.dependsOnTaskId !== existing.dependsOnTaskId || task.webSearch !== existing.webSearch ||
+                  task.worktreeMode !== existing.worktreeMode || task.workspaceEdits !== existing.workspaceEdits ||
+                  JSON.stringify(task.fileIds) !== JSON.stringify(existing.fileIds)) throw new Error('collab_schedule_create_conflict');
+              return { project };
+            }
+            task.id = id;
+          }
+          if (payload.notBefore <= now) throw new Error('collab_invalid_schedule');
+          task.schedule = { at: payload.notBefore, createdBy: authenticatedActorId };
+        }
         project.tasks.push(task);
       }
       if (project.tasks.slice(firstTask).some(added => added.targetDeviceId?.startsWith('api:') && !identityForRoute(added.targetDeviceId))) {
@@ -1173,7 +1285,8 @@ export class CollaborationBoard {
       if (!member) continue;
       let pubMembers: PubMember[] | undefined;
       for (const task of project.tasks) {
-        if (task.status !== 'queued' || (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
+        if (task.status !== 'queued' || task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
+            (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
         if (task.publicationRole === 'delivery' && task.workspaceEdits && task.deliveryTarget && this.state.projects.some(entry =>
           entry.tasks.some(other => other.status === 'running' && other.publicationRole === 'delivery' && other.workspaceEdits &&
@@ -1182,7 +1295,8 @@ export class CollaborationBoard {
         if (task.webSearch && !capabilities.webSearch) continue;
         if (task.publicationId) {
           const publication = project.publications?.find(item => item.id === task.publicationId);
-          if (!publication || publication.archivedAt || (task.publicationRole === 'work' && publication.selectedCandidateId) ||
+          if (!publication || publication.archivedAt || (task.publicationRole === 'work' && (publication.selectedCandidateId ||
+              (publication.startGateId && !project.tasks.find(row => row.id === publication.startGateId)?.decisionGate?.releasedAt))) ||
               !capabilities.publicationRead || (task.workspaceEdits && !capabilities.publicationWrite) ||
               this.publicationIssue(project, task, pubMembers ??= this.publicationMembers(project))) continue;
         }
@@ -1240,6 +1354,7 @@ export class CollaborationBoard {
     state.claims[task.id] = { claimId, deviceIdentity, ...(allowConflictResolution && { allowConflictResolution: true }),
       ...(workerReplies && { workerReplies: true }), ...(workerArtifacts && { workerArtifacts: true }) };
     task.status = 'running';
+    if (task.schedule) task.schedule.startedAt ??= Date.now();
     task.deviceId = deviceId;
     task.updatedAt = Date.now();
     if (worktreeTask) task.workerAttempt = (task.workerAttempt ?? 0) + 1;

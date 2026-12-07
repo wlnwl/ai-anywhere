@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import test, { type TestContext } from 'node:test';
-import { applyPrerequisitePatches, prepareTaskWorktree, worktreeHandoff } from '../src/connector/git-worktree.js';
+import { applyPrerequisitePatches, prepareTaskWorktree, withWorktreeWriteLock, worktreeHandoff } from '../src/connector/git-worktree.js';
 import { CollaborationWorker } from '../src/connector/collaboration-worker.js';
 import { PublicationBaselines } from '../src/connector/publication-execution.js';
 import type { CollabAssignment } from '../src/shared/collaboration.js';
@@ -67,6 +68,26 @@ test('publication scope checks new, deleted, committed and renamed paths using t
   await assert.rejects(worktreeHandoff(tree, '', signal, ['src']), /collab_publication_path_out_of_scope/);
   assert.ok((await worktreeHandoff(tree, '', signal, ['src', 'tracked.txt'])).worktreePatchHash);
   assert.equal(command(root, 'status', '--porcelain'), '');
+});
+
+test('separate connector processes using linked checkouts contend on the same worktree metadata lock', async t => {
+  const { root, store } = await fixture(t);
+  const tree = (await prepareTaskWorktree(root, assignment('first'), signal, store))!;
+  const api = new URL('../src/connector/git-worktree.ts', import.meta.url).href;
+  const child = [
+    "import assert from 'node:assert/strict';",
+    "import { withWorktreeWriteLock } from " + JSON.stringify(api) + ";",
+    "const [cwd] = process.argv.slice(1);",
+    "await assert.rejects(withWorktreeWriteLock(cwd, AbortSignal.timeout(1000), async () => 1),",
+    "  error => error.name === 'AbortError' || error.name === 'TimeoutError');",
+  ].join('\n');
+  await withWorktreeWriteLock(root, signal, () => promisify(execFile)(process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', child, tree.path], { windowsHide: true }));
+  const before = await readdir(store);
+  await assert.rejects(prepareTaskWorktree(root, assignment('first'), signal, store), /already exists/);
+  assert.deepEqual(await readdir(store), before);
+  assert.equal(command(root, 'status', '--porcelain'), '');
+  assert.ok(await prepareTaskWorktree(tree.path, assignment('next'), signal, store));
 });
 
 test('concurrent tasks pin one workflow base and retries preserve all previous worktrees', async t => {

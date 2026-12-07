@@ -72,6 +72,7 @@ type DesktopGateway = {
   restoreThread?(options: Payload): Promise<any>;
 };
 type Dependencies = {
+  workspaceTools?(action: string, payload: Payload, clientId: string, clientDeviceId: string): Promise<unknown>;
   accounts?: Pick<AccountControls, 'dispatch'>;
   phoneShell?: Pick<PhoneShell, 'dispatch'>;
   dot?: Pick<DotBridge, 'send' | 'read'>;
@@ -129,7 +130,7 @@ async function headerModelCatalog(codex: CodexGateway) {
 
 export function createRequestHandler({
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, browser, accounts,
-  phoneShell, dot, agent, allowedRoots, agentStatus,
+  phoneShell, dot, agent, allowedRoots, agentStatus, workspaceTools,
   deviceLabel = deviceId, mode = desktop ? 'desktop' : 'headless',
   networkAccess = false, allowFullAccess = false, defaultPermissionMode, collaborationPermissionMode, onSessionStatuses, watchDesktopNotifications,
 }: Dependencies) {
@@ -166,7 +167,7 @@ export function createRequestHandler({
       const run = () => dispatchAction({
         action, payload, requestId, clientId, clientDeviceId, clientChannelId,
         codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-        agent, allowedRoots, agentStatus,
+        agent, allowedRoots, agentStatus, workspaceTools,
         networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
       });
       const data = await (MEASURED_ACTIONS.has(action) ? measureOperation(action, run) : run());
@@ -180,11 +181,16 @@ export function createRequestHandler({
 async function dispatchAction({
   action, payload, requestId, clientId, clientDeviceId, clientChannelId,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-  agent, allowedRoots, agentStatus,
+  agent, allowedRoots, agentStatus, workspaceTools,
   networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
 }: DispatchContext) {
   const managedSession = mode === 'desktop'
     && codex.ownsManagedSession?.(String(payload.threadId || '').trim()) === true;
+  if (action.startsWith('workspace.')) {
+    if (!workspaceTools) throw new Error('workspace_tools_unavailable');
+    if (!clientId || !clientDeviceId || !clientChannelId) throw new Error('workspace_access_denied');
+    return workspaceTools(action, payload, clientId, clientDeviceId);
+  }
   if (action.startsWith('phone.shell.')) {
     if (!phoneShell) throw new Error('phone_shell_unavailable');
     if (!clientId || !clientDeviceId || !clientChannelId) throw new Error('phone_shell_denied');
@@ -241,7 +247,7 @@ async function dispatchAction({
       codexOnline: Boolean(codex.child),
       ...(mode === 'desktop' ? { desktopOnline: desktopState?.available === true, desktopTools: desktopState?.tools || [], desktopInputOnline: desktopState?.inputAvailable === true } : {}),
       activeTurn: codex.activeTurns.size > 0,
-      capabilities: { sessionDelete: mode === 'headless', networkAccess, fullAccess: allowFullAccess,
+      capabilities: { ...(workspaceTools && { workspaceTools: true }), sessionDelete: mode === 'headless', networkAccess, fullAccess: allowFullAccess,
         ...(defaultPermissionMode ? { defaultPermissionMode } : {}),
         ...(collaborationPermissionMode ? { collaborationPermissionMode } : {}),
         ...(agent === 'antigravity' ? { antigravity: true, accountControl: false, turnSteer: false, ...(attachments.nativeInput ? { nativeImages: true } : {}) } : {}),

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { t } from './i18n';
 import './fusion-activity-rail.css';
 
-export type WorkspaceAction = 'search' | 'room' | 'tasks' | 'files' | 'settings';
+export type WorkspaceAction = 'native' | 'search' | 'room' | 'tasks' | 'files' | 'settings';
 const paths = {
+  native: 'M3 4h18v16H3zM6 8l3 3-3 3m5 0h5',
   search: 'M15.5 15.5 21 21 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z',
   room: 'M3 4.5h18v12H9l-6 4Z',
   tasks: 'm3 6 1.5 1.5L7 4.5 M10 6h11 M3 12h4m3 0h11 M3 18h4m3 0h11',
@@ -18,7 +19,7 @@ export const searchLabel = () => t('搜索 Bot、作业和工作树', 'Search bo
 export function FusionActivityRail({ active, onSelect }: { active?: WorkspaceAction; onSelect(action: WorkspaceAction): void }) {
   const entries = [
     ['search', searchLabel()], ['room', t('协作聊天室', 'Team chat')], ['tasks', t('任务队列', 'Task queue')],
-    ['files', t('共享文件', 'Shared files')], ['settings', t('项目设置', 'Project settings')],
+    ['native', t('开发工具','Developer tools')], ['files', t('共享文件', 'Shared files')], ['settings', t('项目设置', 'Project settings')],
   ] as const;
   return <nav className="fusion-activity" aria-label={t('工作区工具栏', 'Workspace toolbar')}>
     {entries.map(([action, label]) => <button key={action} type="button" aria-label={label} title={label}

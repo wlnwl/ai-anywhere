@@ -36,8 +36,39 @@ function download(file: CollabFile) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function CollaborationFiles({ projectId, request, selected, onSelect, revision }: Props) {
+export function CollaborationFiles(props: Props) {
+  return <ProjectFiles key={props.projectId} {...props} />;
+}
+
+function ProjectFiles({ projectId, request, selected, onSelect, revision }: Props) {
   const [files, setFiles] = useState<CollabFile[]>([]);
+  const [previewId, setPreviewId] = useState(() => {
+    const query = new URLSearchParams(window.location?.search);
+    return query.get('project') === projectId && query.get('section') === 'files' ? query.get('artifact') ?? '' : '';
+  });
+  const [loaded, setLoaded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
+  const [manualLink, setManualLink] = useState('');
+  const preview = files.find(file => file.id === previewId);
+  function sharedLink(fileId: string) {
+    const url = new URL('/workspace', window.location.href);
+    url.searchParams.set('project', projectId); url.searchParams.set('section', 'files'); url.searchParams.set('artifact', fileId);
+    return url.href;
+  }
+  async function copyLink(fileId: string) {
+    const url = sharedLink(fileId);
+    setCopyStatus(''); setManualLink('');
+    try { await navigator.clipboard.writeText(url); setCopyStatus(t('项目文件链接已复制。', 'Project file link copied.')); }
+    catch { setManualLink(url); }
+  }
+  function openPreview(fileId: string) {
+    setPreviewId(fileId);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('section') !== 'files') return;
+    if (fileId) url.searchParams.set('artifact', fileId);
+    else url.searchParams.delete('artifact');
+    window.history.replaceState(window.history.state, '', url);
+  }
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmId, setConfirmId] = useState('');
@@ -48,6 +79,7 @@ export function CollaborationFiles({ projectId, request, selected, onSelect, rev
 
   function applyList(next: CollabFile[]) {
     setFiles(next);
+    setLoaded(true);
     const picked = latest.current.selected.filter(id => next.some(file => file.id === id));
     if (picked.length !== latest.current.selected.length) latest.current.onSelect(picked);
   }
@@ -56,9 +88,9 @@ export function CollaborationFiles({ projectId, request, selected, onSelect, rev
     const seq = ++readSequence.current;
     let active = true;
     latest.current.request('collab.files.list', { projectId }).then(({ files: next }) => {
-      if (active && seq === readSequence.current) applyList(next);
+      if (active && seq === readSequence.current) { applyList(next); setError(''); }
     }).catch(reason => {
-      if (active && seq === readSequence.current) setError(describeError(reason));
+      if (active && seq === readSequence.current) { setFiles([]); setLoaded(false); setError(describeError(reason)); }
     });
     return () => { active = false; };
   }, [projectId, revision]);
@@ -110,6 +142,8 @@ export function CollaborationFiles({ projectId, request, selected, onSelect, rev
     <small>{t('项目成员可以下载共享文件。勾选文件即可随任务交给 Agent。', 'Paired clients can download these files. Select files to include with this task.')}</small>
     {files.map(file => <div key={file.id} className="collab-file-row">
       <label><input type="checkbox" checked={selected.includes(file.id)} onChange={() => toggle(file.id)} />{file.name}</label>
+      <button type="button" onClick={() => openPreview(file.id)} aria-label={t('预览 ', 'Preview ') + file.name}>{t('预览', 'Preview')}</button>
+      <button type="button" onClick={() => void copyLink(file.id)} aria-label={t('复制链接 ', 'Copy link to ') + file.name}>{t('复制链接', 'Copy link')}</button>
       <button type="button" onClick={() => download(file)} aria-label={t('下载 ', 'Download ') + file.name}>{t('下载', 'Download')}</button>
       <button type="button" disabled={busy} onClick={() => confirmId === file.id ? void change('remove', file.id) : setConfirmId(file.id)}
         aria-label={(confirmId === file.id ? t('确认移除 ', 'Confirm removal of ') : t('移除 ', 'Remove ')) + file.name}>
@@ -117,6 +151,13 @@ export function CollaborationFiles({ projectId, request, selected, onSelect, rev
       </button>
       {confirmId === file.id && <button type="button" onClick={() => setConfirmId('')}>{t('取消', 'Cancel')}</button>}
     </div>)}
+    {copyStatus && <small role="status">{copyStatus}</small>}
+    {manualLink && <input type="url" readOnly value={manualLink} aria-label={t('项目文件链接', 'Project file link')} onFocus={e => e.currentTarget.select()} />}
+    {previewId && loaded && <section className="collab-artifact-preview">
+      <header><strong>{preview?.name ?? t('找不到此共享文件', 'Shared file not found')}</strong>
+        <button type="button" onClick={() => openPreview('')}>{t('关闭预览', 'Close preview')}</button></header>
+      {preview && <pre>{preview.text}</pre>}
+    </section>}
     {error && <small role="alert">{error}</small>}
   </div>;
 }

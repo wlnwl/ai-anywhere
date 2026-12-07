@@ -1,0 +1,9 @@
+.collab-flow { display: grid; gap: 12px; }
+.collab-flow summary, .collab-flow-issues summary { cursor: pointer; font-weight: 600; }
+.collab-flow details[open] > summary, .collab-flow-issues[open] > summary { margin-bottom: 8px; }
+.collab-flow-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 0; }
+.collab-flow-row :is(strong, a, span) { min-width: 0; overflow-wrap: anywhere; }
+.collab-flow-row > span, .collab-flow-row > time { color: var(--appearance-muted); font-size: 12px; }
+.collab-flow-issues { min-width: 0; margin-block: 8px; }
+.collab-flow-issues a { color: var(--appearance-accent); }
+.collab-flow-issues input { max-width: 100%; }

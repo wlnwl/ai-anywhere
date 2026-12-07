@@ -8,6 +8,7 @@ import type { CollaborationBoard } from './collaboration-board.js';
 export class ApiTaskRunner {
   private active = new Map<string, Promise<void>>();
   private shutdown = new AbortController();
+  private scheduleTimer?: NodeJS.Timeout;
 
   constructor(private board: CollaborationBoard, private channels: AgentChannels, private changed: () => void,
     private channelOccupied?: (id: string) => boolean) {}
@@ -16,6 +17,13 @@ export class ApiTaskRunner {
 
   wake() {
     if (this.shutdown.signal.aborted) return;
+    clearTimeout(this.scheduleTimer);
+    const now = Date.now();
+    const next = this.board.nextScheduledApiAt(now);
+    if (Number.isFinite(next)) {
+      this.scheduleTimer = setTimeout(() => this.wake(), Math.min(next - now, 2_147_483_647));
+      this.scheduleTimer.unref();
+    }
     for (const channel of this.channels.list()) {
       if (this.active.size >= 4) break;
       if (!channel.enabled || this.active.has(channel.id) || this.channelOccupied?.(channel.id)) continue;
@@ -54,6 +62,7 @@ export class ApiTaskRunner {
   }
 
   async close() {
+    clearTimeout(this.scheduleTimer);
     this.shutdown.abort();
     await Promise.all(this.active.values());
   }

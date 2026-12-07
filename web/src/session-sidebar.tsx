@@ -14,9 +14,12 @@ import { environmentDisplayName, type EnvironmentLabels } from './execution-envi
 import type { DirectChannel } from '../../src/shared/direct-chat';
 import { ThemePaletteControls } from './workbench-suite';
 import { AppearanceToggle } from './appearance-toggle';
+import type { BridgeRequest } from './bridge-request-manager';
+import { SessionTextSearch } from './session-text-search';
 import { BrandMark } from './brand-mark';
 
 type SessionSidebarProps = {
+  historyRequest?: BridgeRequest;
   open: boolean;
   environmentId: string;
   environmentIds: string[];
@@ -63,7 +66,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   open, environmentId, environmentIds, environmentLabels, onEnvironmentRename, onlineEnvironmentIds,
   sessions, selectedThreadId, executionState, attention, searchOpen, search, onSearchOpenChange, onSearchChange,
   onEnvironmentChange, directChannels, directChannelId, onDirectChange, onNewSession, supportsCollaboration,
-  onOpenTeam, onClose, onSelect,
+  onOpenTeam, onClose, onSelect, historyRequest,
 }: SessionSidebarProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const appearanceId = useId();
@@ -138,6 +141,8 @@ export const SessionSidebar = memo(function SessionSidebar({
             onKeyDown={event => { if (event.key === 'Escape') { onSearchChange(''); onSearchOpenChange(false); } }}
             placeholder={t('搜索标题、目录或内容', 'Search titles, folders or content')} />
         </label>}
+        {searchOpen && query && !directChannelId && historyRequest && <SessionTextSearch key={JSON.stringify([environmentId,query])}
+          request={historyRequest} sessions={sessions} query={query} select={onSelect} />}
         <details className="chat-nav-runtimes" open={!!directChannelId || (!sessions.length && !query)}>
           <summary className="chat-nav-row"><NavIcon name="agents" /><span>{t('智能体', 'Agents')}</span>
             <small title={runtimeLabel}>{runtimeLabel}</small><i className="chat-nav-chevron" aria-hidden="true" /></summary>

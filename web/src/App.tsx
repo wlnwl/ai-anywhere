@@ -110,6 +110,7 @@ import {
   BridgeRequestManager,
   type BridgeRequestOptions as RequestOptions,
 } from './bridge-request-manager';
+import { WorkspaceHostConnection, type HostRequest } from './workspace-host-connection';
 import { BrowserSecureChannel } from './secure-channel-client';
 import { sendWebSocketFrame } from './websocket-send';
 import { ImageUploadProgress, type ImageUploadState } from './image-upload-progress';
@@ -402,6 +403,16 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   const ownedTurnThreadIdRef = useRef(ownedTurnThreadId);
   const sessionAttentionRef = useRef(sessionAttention);
   const requestManagerRef = useRef<BridgeRequestManager | null>(null);
+  const workspaceHosts = useRef<WorkspaceHostConnection | null>(null);
+  const requestWorkspaceHost = useCallback<HostRequest>(async (route, action, payload) => {
+    const socket = socketRef.current;
+    if (!socket || !socketAuthenticatedRef.current || !onlineEnvironmentIdsRef.current.includes(route)) throw new Error('workspace_host_disconnected');
+    if (workspaceHosts.current?.socket !== socket) {
+      workspaceHosts.current?.clear();
+      workspaceHosts.current = new WorkspaceHostConnection(socket);
+    }
+    return workspaceHosts.current.request(route, action, payload);
+  }, []);
   const relayRequestsRef = useRef<BridgeRequestManager | null>(null);
   const requestCollaboration = useCallback(<T,>(action: string, payload: Record<string, unknown>) =>
     relayRequestsRef.current!.request<T>(action, payload, { timeoutMs: 30_000 }), []);
@@ -825,6 +836,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     if (requestManagerRef.current!.handle(message)) return;
     if (message.type === 'presence') {
       const devices = normalizeEnvironmentIds(message.devices);
+      workspaceHosts.current?.updatePresence(devices);
       onlineEnvironmentIdsRef.current = devices;
       setOnlineEnvironmentIds(devices);
       const inventory = readEnvironmentInventory(message.environments);
@@ -1171,6 +1183,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
           }
           return;
         }
+        if (workspacePage && workspaceHosts.current?.socket === socket && workspaceHosts.current.handle(message)) return;
         if (secureChannelRef.current?.handle(message as Record<string, any>)) return;
         messageHandlerRef.current(message);
       } catch {
@@ -2486,7 +2499,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
       <a href="/">{t('返回直聊', 'Back to chats')}</a>
     </section></main>;
     return <Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
-      <CollaborationBoard request={requestCollaboration} revision={collaborationRevision} relayOnline={relayOnline}
+      <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestCollaboration} revision={collaborationRevision} relayOnline={relayOnline}
         view={collaborationView} setView={view => {
           const url = new URL(window.location.href);
           if (view === 'board') url.searchParams.delete('view');
@@ -2527,7 +2540,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
   return (
     <main className="app-shell codex-chat-shell" data-sidebar-collapsed={sidebarCollapsed}>
       {drawerOpen && <button className="drawer-backdrop" aria-label={t('关闭会话列表', 'Close session list')} onClick={closeDrawer} />}
-      <SessionSidebar
+      <SessionSidebar historyRequest={online ? request : undefined}
         open={drawerOpen}
         environmentId={environmentId}
         environmentIds={environmentIds}

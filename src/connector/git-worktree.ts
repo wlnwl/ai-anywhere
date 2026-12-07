@@ -5,6 +5,8 @@ import { copyFile, lstat, mkdir, mkdtemp, realpath, rm, rmdir } from 'node:fs/pr
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import lockfile from 'proper-lockfile';
 import { COLLAB_PATCH_MAX_BYTES, type CollabAssignment } from '../shared/collaboration.js';
 import { WORKER_EVIDENCE_DIR } from '../shared/room-attachments.js';
 
@@ -31,6 +33,59 @@ export function git(cwd: string, args: string[], signal: AbortSignal, options: G
   return command;
 }
 
+async function commonGitDirectory(root: string, signal: AbortSignal) {
+  const result = await git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], signal);
+  return realpath(result.stdout.toString().trimEnd());
+}
+
+// All checkouts and connector processes sharing Git metadata use the same advisory lock.
+export async function withWorktreeWriteLock<T>(root: string, signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>) {
+  const directory = await commonGitDirectory(root, signal);
+  const lockfilePath = join(directory, 'aianywhere-worktrees.lock');
+  const compromised = new AbortController();
+  const active = AbortSignal.any([signal, compromised.signal]);
+  let release;
+  for (;;) {
+    active.throwIfAborted();
+    try {
+      release = await lockfile.lock(directory, { lockfilePath, realpath: false, stale: 30_000,
+        onCompromised: error => compromised.abort(error) });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ELOCKED') throw error;
+      await delay(100, undefined, { signal: active });
+    }
+  }
+  try {
+    active.throwIfAborted();
+    return await operation(active);
+  } finally {
+    if (!compromised.signal.aborted) await release();
+  }
+}
+
+export async function listGitWorktrees(root: string, signal: AbortSignal) {
+  let retried = false;
+  for (;;) {
+    try { return await git(root, ['worktree', 'list', '--porcelain', '-z'], signal); }
+    catch (error) {
+      signal.throwIfAborted();
+      // Windows Git can observe a partially populated admin directory while a checkout is being added.
+      if (!/failed to read .*commondir:/i.test((error as GitError).stderr?.toString() ?? '')) throw error;
+      const directory = await commonGitDirectory(root, signal);
+      const lockfilePath = join(directory, 'aianywhere-worktrees.lock');
+      let waited = false;
+      while (await lockfile.check(directory, { lockfilePath, realpath: false, stale: 30_000 })) {
+        waited = true;
+        await delay(100, undefined, { signal });
+      }
+      // The writer may already have finished by the time we observe its lock.
+      if (retried && !waited) throw error;
+      retried = true;
+    }
+  }
+}
+
 export function key(...ids: string[]) {
   return createHash('sha256').update(JSON.stringify(ids)).digest('hex').slice(0, 24);
 }
@@ -50,7 +105,7 @@ export async function registeredGitBase(cwd: string, signal: AbortSignal, option
   if (relative(root, await realpath(cwd))) throw new Error('collab_git_project_must_be_repository_root');
 
   // A copied .git pointer must not turn an unrelated repository into an allowed project.
-  const registered = (await git(root, ['worktree', 'list', '--porcelain', '-z'], signal)).stdout.toString().split('\0');
+  const registered = (await listGitWorktrees(root, signal)).stdout.toString().split('\0');
   if (!registered.some(field => field.startsWith('worktree ') && !relative(root, field.slice(9)))) {
     throw new Error('collab_git_workspace_not_registered');
   }
@@ -86,7 +141,13 @@ export async function prepareTaskWorktree(cwd: string, assignment: CollabAssignm
   const branch = 'aianywhere/task-' + id;
   const path = await mkdtemp(join(directory, id + '-'));
   // No --force or branch reset: earlier attempts and user-created branches remain recoverable.
-  await git(root, ['worktree', 'add', '-b', branch, path, base], signal);
+  try {
+    await withWorktreeWriteLock(root, signal, active => git(root, ['worktree', 'add', '-b', branch, path, base], active));
+  } catch (error) {
+    // Only an empty directory reserved by this attempt may be discarded.
+    await rmdir(path).catch(() => {});
+    throw error;
+  }
   const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'], signal)).stdout.toString().trimEnd();
   return { path, base, branch, gitDir };
 }

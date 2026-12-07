@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent,
 import { COLLAB_TASK_MAX_FILE_BYTES, type CollabFile, type CollabProject, type CollabPublication, type CollabTask, type PublicationAgent, type PublicationPlan, type PublicationStep } from '../../src/shared/collaboration';
 import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
+import { IssueLinks, RunStartGate } from './task-flow-controls';
 import { PublishedPatch, statusLabels } from './collaboration-tasks';
 import { dateLocale, t } from './i18n';
 import { PublicationCard, PublicationForm, publicationIssue, publicationStages } from './room-publication';
@@ -26,6 +27,7 @@ export type RunAgent = PublicationAgent & { id: string; name: string };
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
 type RunProps = {
   project: RunProject;
+  flowOwner?: boolean;
   agents: RunAgent[];
   viewerId?: string;
   selectedId: string;
@@ -817,7 +819,7 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
   </section>;
 }
 
-export function PublicationWorkbench({ project, agents, viewerId, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
+export function PublicationWorkbench({ project, agents, viewerId, flowOwner, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
   select, name, commit, loadPatch, openSection, navWidth = 232, resizeNav, externalNavigation }: RunProps) {
   const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
   const [localCreating, setLocalCreating] = useState(false);
@@ -906,6 +908,10 @@ export function PublicationWorkbench({ project, agents, viewerId, selectedId, bu
               <h3>{run.goal}</h3>
               <span className={'run-status ' + run.status}>{run.archivedAt ? t('已归档', 'Archived') : publicationStages[run.status] ?? run.status}</span>
             </div>
+            <RunStartGate projectId={project.id} runId={run.id} tasks={project.tasks} gateId={run.startGateId}
+              locked={!!run.confirmedAt || !!run.archivedAt} owner={!!flowOwner} busy={busy} commit={commit} />
+            <IssueLinks key={run.id} projectId={project.id} runId={run.id} links={run.issueLinks} busy={busy}
+              editable={!!flowOwner || viewerId === run.authorId} commit={commit} />
             {run.blocker && <p className="publication-blocker" role="status">{publicationIssue(run.blocker)}</p>}
           </header>
           <nav className="run-view-tabs" aria-label={t('Run 详情', 'Run details')}>

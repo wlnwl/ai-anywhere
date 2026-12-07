@@ -23,6 +23,8 @@ type DockProps = {
   room: ReactNode;
   inspect?: ReactNode;
   native?: ReactNode;
+  mobileNative?: boolean;
+  nativeTitle?: string;
 };
 const paneKind = 'application/x-ai-anywhere-workspace-pane';
 const narrowQuery = '(width < 760px)';
@@ -150,7 +152,7 @@ export function OrcaWorkspaceDock(props: DockProps) {
   return <ProjectDock key={props.projectId} {...props} />;
 }
 
-function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false, closeNativeRequest = 0, run, room, inspect, native }: DockProps) {
+function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false, closeNativeRequest = 0, run, room, inspect, native, mobileNative, nativeTitle }: DockProps) {
   const narrow = useSyncExternalStore(subscribeViewport, narrowViewport, () => false);
   const hasInspect = inspect !== undefined;
   const hasNative = native !== undefined;
@@ -159,7 +161,7 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
     { id: 'runs', title: t('作业', 'Runs'), content: run },
   ];
   if (hasInspect) items.push({ id: 'inspect', title: t('工作树', 'Worktrees'), content: inspect });
-  if (hasNative && !narrow) items.push({ id: 'native', title: t('本地终端与预览', 'Local terminal & preview'), content: native });
+  if (hasNative && (!narrow || mobileNative)) items.push({ id: 'native', title: nativeTitle ?? t('本地终端与预览', 'Local terminal & preview'), content: native });
   const key = `bridge.orcaWorkspaceLayout.v1.${projectId}`;
   const [initial] = useState(() => readLayout(key, primary));
   const [tree, setTree] = useState(initial.tree);
@@ -203,18 +205,19 @@ function ProjectDock({ projectId, primary, focusRequest = 0, openNative = false,
   useEffect(() => {
     if (lastFocusRequest.current.primary === primary && lastFocusRequest.current.focusRequest === focusRequest) return;
     lastFocusRequest.current = { primary, focusRequest };
-    if ((primary === 'inspect' && !hasInspect) || (primary === 'native' && (!hasNative || narrow))) return;
+    if ((primary === 'inspect' && !hasInspect) || (primary === 'native' && (!hasNative || (narrow && !mobileNative)))) return;
     if (narrow) { setMobileActive(primary); return; }
     setActive(primary);
     setTree(previous => openPane(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), primary));
-  }, [primary, focusRequest, narrow, hasInspect, hasNative]);
+  }, [primary, focusRequest, narrow, hasInspect, hasNative, mobileNative]);
 
   useEffect(() => {
-    if (!openNative || legacyOpened.current || narrow || !hasNative) return;
+    if (!openNative || legacyOpened.current || (narrow && !mobileNative) || !hasNative) return;
     legacyOpened.current = true;
+    if (narrow) { setMobileActive('native'); return; }
     setActive('native');
     setTree(previous => openPane(retainPanes(previous, hasInspect, hasNative) ?? leaf('room'), 'native'));
-  }, [openNative, narrow, hasInspect, hasNative]);
+  }, [openNative, narrow, hasInspect, hasNative, mobileNative]);
 
   useEffect(() => {
     if (lastCloseRequest.current === closeNativeRequest) return;

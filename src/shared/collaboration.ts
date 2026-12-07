@@ -1,4 +1,5 @@
 import type { PublicationDeliveryReceipt, PublicationGitHubTarget } from './publication-delivery.js';
+import type { IssueReference } from './issue-reference.js';
 import type { PublicationAnnotation } from './publication-review.js';
 import type { RoomAttachment } from './room-attachments.js';
 
@@ -40,7 +41,7 @@ export type CollabRoomMessage = {
   createdAt: number;
 };
 
-export type CollabStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type CollabStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 export type PublicationStep = {
   key: string; title: string; assigneeId: string; permission: 'read' | 'write'; paths: string[]; dependsOn: string[]; deliverable: string;
   attachmentIds?: string[];
@@ -52,6 +53,8 @@ export type PublicationAgent = { runtime?: string; online?: boolean; publication
   publicationBaseline?: string; publicationBlocker?: string };
 export type CollabPublication = {
   workspaceId?: string;
+  startGateId?: string;
+  issueLinks?: IssueReference[];
   id: string; authorId: string; authorName: string; goal: string; constraints: string; acceptance: string; revision: number;
   status: 'planning' | 'blocked' | 'proposed' | 'executing' | 'completed'; createdAt: number; confirmedAt?: number;
   coordinatorId?: string; manual?: boolean; mode?: 'compare'; selectedCandidateId?: string;
@@ -70,6 +73,9 @@ export type PublicationWorkerEvent = {
 
 export type CollabTask = {
   id: string;
+  decisionGate?: { createdBy: string; releasedBy?: string; releasedName?: string; releasedAt?: number };
+  schedule?: { at: number; createdBy: string; startedAt?: number; cancelledBy?: string; cancelledAt?: number };
+  issueLinks?: IssueReference[];
   title: string;
   instructions: string;
   targetDeviceId: string | null;

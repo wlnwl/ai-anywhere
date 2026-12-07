@@ -17,11 +17,19 @@ import { readVisualization, visualizationsDirectory } from './visualizations.js'
 import { acquireConnectorInstanceLock } from './instance-lock.js';
 import { loadOrCreateConnectorDeviceIdentity } from './device-identity.js';
 import { createRequestHandler } from './request-handler.js';
+import { handleDeveloperWorktree, resolveDeveloperCheckout } from './developer-worktrees.js';
+import { handleProjectFiles } from './project-files.js';
+import { readWorkspaceHostStatus } from './workspace-host-status.js';
+import { createAndroidDevices } from './android-devices.js';
+import { createNativeTerminals } from './native-terminals.js';
+import { isPathWithinRoot } from './path-policy.js';
+import { realpath as canonicalPath } from 'node:fs/promises';
 import { monitorConnectorSocket, scheduleReferencedRetry } from './reconnect.js';
 import { AccountControls } from './account-controls.js';
 import { DotBridge, loadDotBridge } from './dot-bridge.js';
 import { DesktopRestarter } from './desktop-restart.js';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { ConnectorSecureChannels } from './secure-channels.js';
 import { connectorSessionModelSettingsPath } from './session-model-settings.js';
@@ -175,7 +183,40 @@ const desktopNotifications = desktop ? new DesktopNotifications({
     secureChannels.sendEvent({ type: 'event', event: 'task.notification', clientId, payload }, channelId);
   },
 }) : null;
+const runtimeBuild = fileURLToPath(new URL('../', import.meta.url));
+const runtimePackage = dirname(resolve(runtimeBuild));
+const protectedInstallPaths = await Promise.all([
+  runtimeBuild, join(runtimePackage, 'node_modules'), join(runtimePackage, 'scripts'),
+  join(runtimePackage, 'package.json'), join(runtimePackage, 'package-lock.json'),
+  process.env.BRIDGE_DEVICE_IDENTITY_FILE, process.env.BRIDGE_BROWSER_ENDPOINT_FILE,
+].filter((path): path is string => Boolean(path)).map(async path => {
+  try { return await canonicalPath(path); } catch { return resolve(path); }
+}));
+const terminals = createNativeTerminals({ stateDir });
+const android = createAndroidDevices({ stateDir });
 const handleRequest = createRequestHandler({
+  workspaceTools: collaborationRoots.length ? async (action, payload, clientId, clientDeviceId) => {
+    if (!collaboration) throw new Error('workspace_tools_unavailable');
+    if (payload.deviceId !== deviceId || typeof payload.projectId !== 'string') throw new Error('workspace_host_unbound');
+    const root = await collaboration.hostWorkspace(payload.projectId, payload.workspaceId, clientId, clientDeviceId);
+    const protectedRoot = await canonicalPath(stateDir);
+    if (isPathWithinRoot(root, protectedRoot)) throw new Error('workspace_access_denied');
+    const scope = { root, stateDir, projectId: payload.projectId, isBusy: (cwd: string) => terminals.hasWorkingDirectory(cwd) };
+    if (action === 'workspace.host.status') return readWorkspaceHostStatus();
+    if (action.startsWith('workspace.worktrees.')) return handleDeveloperWorktree(action, payload, scope);
+    const checkout = await resolveDeveloperCheckout(scope, payload.worktreeId);
+    if (action.startsWith('workspace.files.')) {
+      return handleProjectFiles(action, payload, checkout, checkout === root ? [protectedRoot, ...protectedInstallPaths] : protectedInstallPaths);
+    }
+    if (action.startsWith('workspace.android.')) {
+      return android.dispatch(action, payload, { root: checkout, projectId: scope.projectId, clientDeviceId, worktreeId: payload.worktreeId ?? 'main' });
+    }
+    if (action.startsWith('workspace.terminal.')) {
+      return terminals.dispatch(action, payload, { root: checkout, projectId: scope.projectId, clientDeviceId,
+        worktreeId: payload.worktreeId ?? 'main' });
+    }
+    throw new Error('unsupported_action');
+  } : undefined,
   accounts,
   dot,
   onSessionStatuses: snapshot => secureChannels.broadcastEvent({ type: 'event', event: 'sessions.status', payload: snapshot }),
@@ -363,6 +404,7 @@ async function shutdown() {
   desktop?.close();
   accounts?.close();
   if (accountCodex && accountCodex !== codex) await accountCodex.close();
+  await terminals.shutdown();
   await downloads.closeAll();
   await codex.close();
   await connectorLock.close();

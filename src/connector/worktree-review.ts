@@ -7,7 +7,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { COLLAB_PATCH_MAX_BYTES, type CollabAssignment, type CollabTask } from '../shared/collaboration.js';
 import { resolveAntigravityExecutable } from './antigravity-executable.js';
-import { captureWorktreePatch, git, key, type TaskWorktree } from './git-worktree.js';
+import { captureWorktreePatch, git, key, listGitWorktrees, type TaskWorktree } from './git-worktree.js';
 import { boundedUtf8 } from './turn-diffs.js';
 
 const run = promisify(execFile);
@@ -16,7 +16,7 @@ async function retainedWorktree(cwd: string, record: NonNullable<CollabTask['wor
   try {
     if (!isAbsolute(record.path) || !/^aianywhere\/task-[0-9a-f]{24}$/.test(record.branch)) throw new Error();
     const root = await realpath(cwd);
-    const list = (await git(root, ['worktree', 'list', '--porcelain', '-z'], signal)).stdout.toString().split('\0\0').map(row => row.split('\0'));
+    const list = (await listGitWorktrees(root, signal)).stdout.toString().split('\0\0').map(row => row.split('\0'));
     const entry = list.find(row => row[0].startsWith('worktree ') && !relative(row[0].slice(9), record.path));
     if (!list.some(row => row[0].startsWith('worktree ') && !relative(root, row[0].slice(9)))
       || !entry?.includes('branch refs/heads/' + record.branch) || !relative(root, record.path)

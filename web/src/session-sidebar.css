@@ -163,3 +163,6 @@ details[open] > .chat-nav-row > .chat-nav-chevron { transform: translateY(-2px) 
   .chat-nav-row, .chat-sidebar .session-card, .chat-nav-connect { min-height: 40px; }
   .chat-sidebar .chat-nav-rail :is(a, button) { width: 42px; height: 42px; }
 }
+.session-text-search { display:grid; gap:4px; padding:5px; }
+.session-text-search button { text-align:start; background:var(--appearance-control); color:var(--appearance-text); border:0; padding:5px 8px; border-radius:7px; font-size:12px; }
+.session-text-search small, .session-text-search button span { display:block; color:var(--appearance-muted); overflow-wrap:anywhere; }

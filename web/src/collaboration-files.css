@@ -5,3 +5,6 @@
 .collab-files .collab-file-row input[type=checkbox] { width: auto; min-height: 0; }
 .collab-files input[hidden] { display: none; }
 .collab-files small { opacity: .85; }
+.collab-artifact-preview { min-width: 0; border: 1px solid var(--workspace-border); border-radius: 8px; overflow: hidden; }
+.collab-artifact-preview header { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px; }
+.collab-artifact-preview pre { margin: 0; padding: 10px; max-height: 45vh; overflow: auto; background: var(--appearance-field); }
