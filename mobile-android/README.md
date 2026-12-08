@@ -45,6 +45,18 @@
 
 ## 手机 Shell
 
+### 在 AI Anywhere 聊天里让 Codex 排查手机
+
+在已选好电脑的 AI Anywhere 安卓端打开「手机 Shell」，点「允许 Codex 请求」并保持面板开启。安装诊断工具后，可以从这台电脑的 Codex 会话或另一台 AI Anywhere 客户端发送「看看这部手机为什么卡，先查内存和存储」。如果聊天和授权都用同一部手机，先发「等我开手机 Shell，帮我查内存」，然后在 30 秒内打开面板并允许请求。每项检查会在手机上显示具体命令和执行身份，确认后结果会回到会话里。
+
+在运行连接器的 Windows 电脑上，从项目根目录注册一次，随后打开新的 Codex 会话。
+
+```powershell
+codex mcp add anywhere_phone -- (Get-Command node).Source (Resolve-Path scripts/phone-diagnostics-mcp.mjs).Path
+```
+
+`list_phones` 列出开放请求的设备。若有多部手机，用设备 ID 指定目标。`diagnose_phone` 的 `memory` 和 `storage` 检查用普通应用权限。选择 `battery`、`thermal` 或 `mika` 时，手机会请求 Root。电池温度以 0.1 °C 为单位；系统热状态和各传感器的温度见 `thermal`。选择 `mika` 时先打开含 `phone_status` 的 Mika 版本，然后可查看助手的启动方式、运行状态和是否已连接。Root 管理器分别管理 AI Anywhere 的诊断授权与 Mika 的助手启动授权。可随时在手机上点「停止接收 Codex 请求」。
+
 - 输入区中的终端图标打开「手机 Shell」，可在本机执行命令并查看退出码和输出。每条命令使用独立进程，等待最多 30 秒，输出最多保留 32 KiB。
 - 手机已安装并配置 `su` 时，可以在面板内请求 Root 授权。应用通过手机的 Root 管理器授权，关闭面板后本次 Root 选择失效。
 - 连接电脑后，在面板里开启「允许 Codex 请求」。来自所选电脑的每条命令都在手机上显示命令内容和启动权限，确认后才执行。切换电脑、断线或关闭面板会结束接收。取消或超时会尝试结束所启动的进程，命令已经拉起的其他后台进程可能继续运行。

@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MAX_EXECUTION_SECONDS = 30;
 const APPROVAL_AND_TRANSPORT_MS = 52_000;
@@ -56,7 +57,7 @@ function parseArguments(args) {
   return options;
 }
 
-async function readEndpoint() {
+export async function readEndpoint() {
   const candidates = [
     join(homedir(), '.aianywhere', 'phone-shell.json'),
     join(homedir(), '.aianywhere', 'antigravity', 'phone-shell.json'),
@@ -86,9 +87,10 @@ async function readEndpoint() {
   return endpoint;
 }
 
-async function callConnector(endpoint, path, payload, timeoutMs) {
+export async function callConnector(endpoint, path, payload, timeoutMs, callerSignal) {
   const body = payload === undefined ? undefined : JSON.stringify(payload);
-  const signal = AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
   let response;
   let result;
   try {
@@ -170,10 +172,12 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error.message);
-  if (error instanceof UsageError) console.error(USAGE);
-  process.exitCode = error.exitCode ?? (error instanceof UsageError ? 2 : 1);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error.message);
+    if (error instanceof UsageError) console.error(USAGE);
+    process.exitCode = error.exitCode ?? (error instanceof UsageError ? 2 : 1);
+  }
 }

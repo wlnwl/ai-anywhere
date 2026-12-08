@@ -34,7 +34,7 @@
     "typecheck:web": "tsc -p tsconfig.json --noEmit",
     "typecheck:node": "tsc -p tsconfig.node.json --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test test/*.test.ts test/*.test.mjs",
     "test:extension": "npm run build:extension && tsx --test extension/test/*.test.ts",
     "check:docs": "node scripts/check-docs.mjs",
     "check": "npm run typecheck && npm test && npm run check:docs",
