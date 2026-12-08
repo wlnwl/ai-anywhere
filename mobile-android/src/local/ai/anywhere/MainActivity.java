@@ -12,6 +12,7 @@ public class MainActivity extends Activity {
  boolean foreground=true,historyLoaded=false,historyDirty=false,selectingDevice=false,forceHistoryBottom=false;
  boolean relayAuthenticated=false;
  String teamUsername="";
+ private String phoneShellAccount = "";
  private String authenticatedDraftOrigin="", activeDraftKey="";
  private final Map<String,String> sendDraftKeys=new HashMap<>();
  DialogUi.Sheet teamDialog;
@@ -806,7 +807,10 @@ public class MainActivity extends Activity {
        assistantChats.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        researchRoom.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
+       phoneShellAccount = e.optString("teamAccountId", "");
+       if (phoneShellAccount.isEmpty()) phoneShellAccount = teamUsername;
        relayAuthenticated=true;
+       if (ready) restorePhoneShellConnection();
        android.util.Log.i("AIAnywhere","relay authenticated");
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
        if(!ready&&!selectingDevice)notice("认证成功，请选择电脑");return;
@@ -838,6 +842,7 @@ public class MainActivity extends Activity {
      if(type.equals("ready")) {
        if(!relayAuthenticated||!selectedDeviceId.equals(e.optString("deviceId")))return;
        ready=true;selectingDevice=false;historyRequestId="";
+       restorePhoneShellConnection();
        taskInbox.beginSync();taskInbox.refresh();
        notice("已连接，正在同步会话…");
        call("connector.status",new JSONObject());
@@ -1160,9 +1165,15 @@ public class MainActivity extends Activity {
  }
 
  void invalidateRelay() {
+   phoneShellAccount = "";
    assistantChats.disconnected();
    researchRoom.disconnected();
    relayAuthenticated=false;inventory=new JSONArray();dismissDeviceSheet();invalidateDeviceConnection();
+ }
+
+ private void restorePhoneShellConnection() {
+   if (!ready || !relayAuthenticated || authenticatedDraftOrigin.isEmpty() || selectedDeviceId.isEmpty()) return;
+   phoneShell.connected(new JSONArray().put(authenticatedDraftOrigin).put(phoneShellAccount).put(selectedDeviceId).toString());
  }
 
  void dismissDeviceSheet() {

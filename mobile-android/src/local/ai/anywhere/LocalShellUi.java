@@ -1,6 +1,7 @@
 package local.ai.anywhere;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
@@ -26,10 +27,12 @@ final class LocalShellUi {
     private static final String RESULT = "phone.shell.result";
     private static final int MAX_APPROVAL_MS = 45_000;
     private static final int MAX_REMEMBERED_REQUESTS = 64;
+    private static final String ROOT_SETTING = "phoneShellRoot";
 
     private final Activity activity;
     private final DialogUi ui;
     private final Sender sender;
+    private final SharedPreferences preferences;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinkedHashSet<String> seenRequests = new LinkedHashSet<>();
     private final Runnable expireApproval = () -> rejectPending("Approval expired on the phone.");
@@ -43,7 +46,12 @@ final class LocalShellUi {
     private LocalShell.Execution active;
     private boolean rootEnabled;
     private boolean remoteEnabled;
-    private boolean foreground = true;
+    private boolean remoteRequested;
+    private boolean authenticated;
+    private boolean foreground;
+    private boolean destroyed;
+    private String scope = "";
+    private long registrationVersion;
     private String enableRequestId;
     private RemoteRequest pendingApproval;
     private RemoteRequest remoteExecution;
@@ -52,11 +60,12 @@ final class LocalShellUi {
         this.activity = activity;
         this.ui = ui;
         this.sender = sender;
+        this.preferences = activity.getPreferences(Activity.MODE_PRIVATE);
+        rootEnabled = preferences.getBoolean(ROOT_SETTING, false);
     }
 
     void open() {
-        if (sheet != null || activity.isFinishing() || activity.isDestroyed()) return;
-        rootEnabled = false;
+        if (sheet != null || destroyed || activity.isFinishing() || activity.isDestroyed()) return;
         DialogUi.Sheet current = ui.create("本机", "手机 Shell", "命令在这台 Android 手机上执行。");
         sheet = current;
         current.dialog.setOnDismissListener(dialog -> {
@@ -93,30 +102,61 @@ final class LocalShellUi {
     }
 
     void close() {
+        disconnect(true);
+        destroyed = true;
         DialogUi.Sheet current = sheet;
         clearSheet();
+        if (active != null) { active.cancel(); active = null; }
         if (current != null) current.dismiss();
     }
 
     void setForeground(boolean value) {
         foreground = value;
-        if (!value) rejectPending("Phone Shell moved to the background.");
+        if (!value) revokeRemote(authenticated);
+        else registerRemote();
+    }
+
+    /** Called only after MainActivity authenticates the exact server/account/computer selection. */
+    void connected(String authenticatedScope) {
+        if (destroyed) return;
+        String next = authenticatedScope == null ? "" : authenticatedScope;
+        if (next.isEmpty()) {
+            disconnect(false);
+            scope = "";
+            remoteRequested = false;
+            seenRequests.clear();
+            renderRemoteControl();
+            return;
+        }
+        if (!scope.equals(next)) {
+            // Sender may already point at the new connection: never send an old result/disable to it.
+            revokeRemote(false);
+            scope = next;
+            remoteRequested = preferences.getBoolean(remotePreferenceKey(scope), false);
+            seenRequests.clear();
+        }
+        authenticated = true;
+        registerRemote();
+        renderRemoteControl();
     }
 
     void disconnect(boolean canSendDisable) {
-        revokeRemote(canSendDisable);
+        revokeRemote(canSendDisable && authenticated);
+        authenticated = false;
+        renderRemoteControl();
     }
 
     void handleResponse(String requestId, boolean ok) {
         if (enableRequestId == null || !enableRequestId.equals(requestId)) return;
         enableRequestId = null;
-        remoteEnabled = ok && sheet != null && sheet.dialog.isShowing();
+        remoteEnabled = ok && remoteRequested && authenticated && !scope.isEmpty() && foreground && !destroyed;
+        if (remoteEnabled) preferences.edit().putBoolean(remotePreferenceKey(scope), true).apply();
         renderRemoteControl();
         if (sheet != null && !ok) sheet.setError("无法允许 Codex 请求，请确认已连接电脑且连接器已更新。");
     }
 
     void handleRemoteEvent(String event, JSONObject payload) {
-        if (payload == null) return;
+        if (payload == null || !authenticated || scope.isEmpty() || destroyed) return;
         String id = payload.optString("requestId", "");
         if (!id.matches("[A-Za-z0-9_-]{1,128}")) return;
         if (CANCEL.equals(event)) {
@@ -151,7 +191,7 @@ final class LocalShellUi {
             reportResult(id, "rejected", -1, "Invalid phone shell request.", false);
             return;
         }
-        RemoteRequest remote = new RemoteRequest(id, execution, SystemClock.elapsedRealtime() + approvalMs);
+        RemoteRequest remote = new RemoteRequest(id, execution, SystemClock.elapsedRealtime() + approvalMs, scope, registrationVersion, root);
         pendingApproval = remote;
         DialogUi.Sheet prompt = ui.create("Codex 请求", root ? "以 Root 执行命令？" : "执行手机命令？",
                 root ? "命令将以手机 Root 权限运行。" : "命令以本 App 的权限启动，也可调用手机已授予 App 的 su。");
@@ -170,32 +210,41 @@ final class LocalShellUi {
     }
 
     private void clearSheet() {
-        revokeRemote(true);
         sheet = null;
         command = null;
         rootControl = null;
         remoteControl = null;
         status = null;
         output = null;
-        rootEnabled = false;
-        if (active != null) active.cancel();
+        if (active != null && remoteExecution == null) active.cancel();
     }
 
     private void renderRemoteControl() {
         if (remoteControl == null) return;
         remoteControl.removeAllViews();
-        if (enableRequestId != null) {
-            remoteControl.addView(ui.label("正在连接 Codex 请求…"));
-            return;
-        }
-        remoteControl.addView(remoteEnabled
-                ? ui.actionLink("停止接收 Codex 请求", "每条命令仍需在手机上确认。", () -> revokeRemote(true))
-                : ui.actionLink("允许 Codex 请求", "在面板打开时接收所选电脑的请求。", this::enableRemote));
+        if (remoteRequested || remoteEnabled || enableRequestId != null) {
+            String detail = remoteEnabled ? "已记住所选服务器、账号和电脑；每条命令仍需在手机前台确认。"
+                    : enableRequestId != null ? "正在连接；可随时关闭。"
+                    : "允许选择已保留；前台连接恢复后接收，每条命令仍需确认。";
+            remoteControl.addView(ui.actionLink("停止接收 Agent/Codex 请求", detail, this::disableRemote));
+            if (!remoteEnabled && enableRequestId == null && authenticated && foreground) {
+                remoteControl.addView(ui.actionLink("重试连接 Agent/Codex", "保留当前选择，重新注册这台手机。", this::registerRemote));
+            }
+        } else remoteControl.addView(ui.actionLink("允许 Agent/Codex 请求",
+                "为当前已认证的服务器、账号和电脑保存；每条命令仍需在手机前台确认。", this::enableRemote));
     }
 
     private void enableRemote() {
-        if (sheet == null || !foreground || enableRequestId != null || remoteEnabled) return;
-        sheet.setError("");
+        if (sheet == null || !foreground || destroyed) return;
+        if (!authenticated || scope.isEmpty()) { sheet.setError("请先连接并认证所选电脑。"); return; }
+        remoteRequested = true;
+        registerRemote();
+    }
+
+    private void registerRemote() {
+        if (!remoteRequested || !authenticated || scope.isEmpty() || !foreground || destroyed
+                || activity.isFinishing() || activity.isDestroyed() || enableRequestId != null || remoteEnabled) return;
+        if (sheet != null) sheet.setError("");
         String label = Build.MODEL == null ? "" : Build.MODEL.trim();
         try {
             enableRequestId = sender.send(ENABLE, new JSONObject().put("label",
@@ -203,23 +252,30 @@ final class LocalShellUi {
         } catch (JSONException | RuntimeException ignored) {
             enableRequestId = null;
         }
-        if (enableRequestId == null) sheet.setError("请先连接运行 Codex 的电脑。");
+        if (enableRequestId == null && sheet != null) sheet.setError("连接尚未恢复，可重试或停止接收请求。");
         renderRemoteControl();
+    }
+
+    private void disableRemote() {
+        remoteRequested = false;
+        if (!scope.isEmpty()) preferences.edit().remove(remotePreferenceKey(scope)).apply();
+        revokeRemote(authenticated);
     }
 
     private void revokeRemote(boolean notify) {
         boolean registered = remoteEnabled || enableRequestId != null;
-        remoteEnabled = false;
-        enableRequestId = null;
         if (notify) rejectPending("Phone Shell stopped accepting requests.");
         else detachApproval();
         cancelRemoteExecution();
+        remoteEnabled = false;
+        enableRequestId = null;
+        registrationVersion++;
         if (notify && registered) sendQuietly(DISABLE, new JSONObject());
         renderRemoteControl();
     }
 
     private boolean canAcceptRemote() {
-        return remoteEnabled && foreground && sheet != null && sheet.dialog.isShowing()
+        return remoteEnabled && remoteRequested && authenticated && !scope.isEmpty() && foreground && !destroyed
                 && !activity.isFinishing() && !activity.isDestroyed();
     }
 
@@ -246,13 +302,14 @@ final class LocalShellUi {
 
     private void approve(RemoteRequest request) {
         if (pendingApproval != request) return;
-        if (!canAcceptRemote() || active != null || SystemClock.elapsedRealtime() >= request.expiresAt) {
+        if (!canAcceptRemote() || !scope.equals(request.scope) || registrationVersion != request.version
+                || active != null || SystemClock.elapsedRealtime() >= request.expiresAt) {
             rejectPending("Phone Shell is unavailable or approval expired.");
             return;
         }
         detachApproval();
         remoteExecution = request;
-        start(request.execution, false);
+        start(request.execution, false, request.root);
     }
 
     private void cancelRemoteExecution() {
@@ -286,9 +343,10 @@ final class LocalShellUi {
     }
 
     private void renderRootControl() {
+        if (rootControl == null) return;
         rootControl.removeAllViews();
         rootControl.addView(rootEnabled
-                ? ui.actionLink("关闭 Root", "当前面板已启用 Root。", this::toggleRoot)
+                ? ui.actionLink("关闭 Root", "已记住手动 Shell 的 Root 选择；每次执行仍验证实际权限。", this::toggleRoot)
                 : ui.actionLink("请求 Root 权限", "由手机上已有的 su 管理器授权。", this::toggleRoot));
     }
 
@@ -296,40 +354,44 @@ final class LocalShellUi {
         if (sheet == null || active != null || pendingApproval != null) return;
         if (rootEnabled) {
             rootEnabled = false;
+            preferences.edit().remove(ROOT_SETTING).apply();
             sheet.setError("");
             status.setText("已恢复普通权限。");
             renderRootControl();
             return;
         }
-        start(LocalShell.probeRoot(), true);
+        start(LocalShell.probeRoot(), true, true);
     }
 
     private void runCommand() {
         if (sheet == null || active != null) return;
         try {
             if (pendingApproval != null) return;
-            start(LocalShell.command(command.getText().toString(), rootEnabled, LocalShell.COMMAND_TIMEOUT_MS), false);
+            start(LocalShell.command(command.getText().toString(), rootEnabled, LocalShell.COMMAND_TIMEOUT_MS), false, rootEnabled);
         } catch (IllegalArgumentException error) {
             sheet.setError("请输入有效的 Shell 命令。");
         }
     }
 
-    private void start(LocalShell.Execution execution, boolean probing) {
+    private void start(LocalShell.Execution execution, boolean probing, boolean usingRoot) {
         DialogUi.Sheet current = sheet;
         active = execution;
-        current.setError("");
-        status.setText(probing ? "等待手机上的 Root 授权…" : "正在执行…");
-        if (!probing) output.setText("");
+        if (current != null) {
+            current.setError("");
+            status.setText(probing ? "等待手机上的 Root 授权…" : "正在执行…");
+            if (!probing) output.setText("");
+        }
         renderButtons();
         Thread worker = new Thread(() -> {
             LocalShell.Result result = execution.run();
-            activity.runOnUiThread(() -> complete(current, execution, probing, result));
+            activity.runOnUiThread(() -> complete(current, execution, probing, usingRoot, result));
         }, "aianywhere-phone-shell");
         worker.setDaemon(true);
         worker.start();
     }
 
     private void renderButtons() {
+        if (sheet == null) return;
         if (active == null) {
             sheet.setSecondary("关闭", sheet::dismiss);
             sheet.setBusy(false, "");
@@ -342,7 +404,7 @@ final class LocalShellUi {
         }
     }
 
-    private void complete(DialogUi.Sheet origin, LocalShell.Execution execution, boolean probing, LocalShell.Result result) {
+    private void complete(DialogUi.Sheet origin, LocalShell.Execution execution, boolean probing, boolean usingRoot, LocalShell.Result result) {
         if (active != execution) return;
         active = null;
         if (remoteExecution != null && remoteExecution.execution == execution) {
@@ -350,9 +412,20 @@ final class LocalShellUi {
             remoteExecution = null;
             String output = result.output.isEmpty() && result.status != LocalShell.Status.EXITED
                     ? commandStatus(result) : result.output;
-            reportResult(request.id, result.status == LocalShell.Status.EXITED ? "completed" : "failed",
-                    result.exitCode, output, result.truncated);
+            if (authenticated && remoteEnabled && foreground && !destroyed && scope.equals(request.scope) && registrationVersion == request.version) {
+                reportResult(request.id, result.status == LocalShell.Status.EXITED ? "completed" : "failed",
+                        result.exitCode, output, result.truncated);
+            }
         }
+        boolean denied = !probing && usingRoot && rootDenied(result);
+        if (probing) {
+            rootEnabled = result.hasRoot();
+            preferences.edit().putBoolean(ROOT_SETTING, rootEnabled).apply();
+        } else if (denied) {
+            rootEnabled = false;
+            preferences.edit().remove(ROOT_SETTING).apply();
+        }
+        renderRootControl();
         if (sheet == null) return;
         renderButtons();
         if (sheet != origin) {
@@ -360,15 +433,24 @@ final class LocalShellUi {
             return;
         }
         if (probing) {
-            rootEnabled = result.hasRoot();
-            renderRootControl();
             status.setText(rootEnabled ? "Root 授权已确认。" : "仍使用普通权限。");
             if (!rootEnabled) sheet.setError(probeFailure(result.status));
             return;
         }
-        status.setText(commandStatus(result));
+        status.setText(denied ? "Root 授权被拒绝，已恢复普通权限。" : commandStatus(result));
         String text = result.output.isEmpty() ? "没有命令输出。" : result.output;
         output.setText(result.truncated ? text + "\n[输出已截断]" : text);
+    }
+
+    static String remotePreferenceKey(String scope) { return "phoneShellRemote:" + scope; }
+
+    /** Do not confuse command failures (for example grep exit 1) with loss of su authorization. */
+    static boolean rootDenied(LocalShell.Result result) {
+        if (result.status != LocalShell.Status.EXITED || result.exitCode == 0 || result.truncated) return false;
+        String error = result.output.trim().toLowerCase(Locale.ROOT);
+        return result.exitCode == 126 && error.equals("root access denied")
+                || (result.exitCode == 1 || result.exitCode == 126)
+                && (error.equals("permission denied") || error.equals("su: permission denied") || error.equals("su: access denied"));
     }
 
     private static String probeFailure(LocalShell.Status status) {
@@ -393,11 +475,17 @@ final class LocalShellUi {
         final String id;
         final LocalShell.Execution execution;
         final long expiresAt;
+        final String scope;
+        final long version;
+        final boolean root;
 
-        RemoteRequest(String id, LocalShell.Execution execution, long expiresAt) {
+        RemoteRequest(String id, LocalShell.Execution execution, long expiresAt, String scope, long version, boolean root) {
             this.id = id;
             this.execution = execution;
             this.expiresAt = expiresAt;
+            this.scope = scope;
+            this.version = version;
+            this.root = root;
         }
     }
 }
