@@ -16,12 +16,16 @@ final class ConversationHistory {
         final String id;
         final String kind;
         final String text, imagePath, imageName;
+        final String turnId;
+        final boolean finalReply;
 
-        Message(String id, String kind, String text, String imagePath, String imageName) {
+        Message(String id, String kind, String text, String imagePath, String imageName, String turnId, boolean finalReply) {
             this.imagePath = imagePath; this.imageName = imageName;
             this.id = id;
             this.kind = kind;
             this.text = text;
+            this.turnId = turnId;
+            this.finalReply = finalReply;
         }
     }
 
@@ -69,10 +73,32 @@ final class ConversationHistory {
                         : "message:" + turnId + ":" + kind + ":" + timestamp + ":" + digest(text);
                 int occurrence = occurrences.containsKey(key) ? occurrences.get(key) + 1 : 1;
                 occurrences.put(key, occurrence);
-                rows.add(new Message(key + ":" + occurrence, kind, text, path, name));
+                String phase = string(item, "phase");
+                boolean completed = "completed".equalsIgnoreCase(string(turn, "status"));
+                boolean finalReply = completed && "assistant".equals(kind)
+                        && (phase.isEmpty() || "final_answer".equals(phase));
+                rows.add(new Message(key + ":" + occurrence, kind, text, path, name, turnId, finalReply));
             }
         }
         return rows;
+    }
+
+    /** Only the reply to the most recent user message may continue a diagnostic. */
+    static Message diagnosticReply(List<Message> rows, String sentText) {
+        if (sentText.isEmpty()) return null;
+        Message lastReply = null;
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            Message row = rows.get(i);
+            if ("user".equals(row.kind)) {
+                // The desktop connector shortens long user messages in rollout pages to this exact representation.
+                boolean matches = row.text.equals(sentText) || (sentText.length() > 4000
+                        && row.text.equals(sentText.substring(0, 4000) + "\n…（已截断）"));
+                return matches && lastReply != null && !row.turnId.isEmpty() && row.turnId.equals(lastReply.turnId)
+                        ? lastReply : null;
+            }
+            if (lastReply == null && row.finalReply) lastReply = row;
+        }
+        return null;
     }
 
     private static String messageKind(JSONObject item) {

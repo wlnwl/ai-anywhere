@@ -8,11 +8,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.text.TextUtils;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
@@ -27,7 +25,7 @@ final class ImageComposer {
     final TextView label;
     final Button remove;
     String pickerScope;
-    private String scope = "", progress = "", caption = "";
+    private String scope = "", progress = "", caption = "", sourceDraft = "";
     private int revision;
     private boolean loading;
     private volatile String upload = "";
@@ -155,15 +153,10 @@ final class ImageComposer {
         if (!activity.supportsChatImage()) {
             progress = "此会话暂不支持图片，请更新或选择支持图片的连接器"; render(); return;
         }
+        sourceDraft = activity.draft.getText().toString().trim();
         caption = text.isEmpty() ? "请查看这张图片。" : text;
         JSONObject meta = new JSONObject().put("name", image.name).put("size", image.file.length()).put("mimeType", image.mime);
-        if (thumbnail != null) {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            thumbnail.compress(Bitmap.CompressFormat.JPEG, 70, bytes);
-            byte[] preview = bytes.toByteArray();
-            meta.put("preview", new JSONObject().put("size", preview.length).put("mimeType", "image/jpeg")
-                    .put("data", Base64.encodeToString(preview, Base64.NO_WRAP)));
-        }
+        if (thumbnail != null) meta.put("preview", ChatImage.previewMetadata(thumbnail));
         progress = "正在上传图片…";
         upload = java.util.UUID.randomUUID().toString();
         if (activity.call("attachment.upload", meta, upload) == null) upload = "";
@@ -201,7 +194,7 @@ final class ImageComposer {
             render(); return;
         }
         String currentText = activity.draft.getText().toString().trim();
-        if (!(currentText.isEmpty() ? "请查看这张图片。" : currentText).equals(caption)) {
+        if (!currentText.equals(sourceDraft)) {
             progress = "文字已更新，请重新确认发送"; render(); return;
         }
         image.path = data.getString("path");

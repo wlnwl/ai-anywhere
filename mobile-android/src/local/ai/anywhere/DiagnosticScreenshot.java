@@ -1,0 +1,146 @@
+package local.ai.anywhere;
+
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
+import android.widget.ImageView;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** One user-approved capture. Keep the JPEG in memory until sent, discarded or timed out. */
+final class DiagnosticScreenshot {
+    private final MainActivity activity;
+    final String scope;
+    private final BooleanSupplier current;
+    private final Consumer<String> status;
+    private final DiagnosticCapture capture = new DiagnosticCapture();
+    private DialogUi.Sheet sheet;
+    private boolean closed;
+    private volatile String upload = "";
+    private volatile byte[] jpeg;
+    private final Runnable deadline = () -> finish("截图等待超时，本次没有发送图像。");
+
+    DiagnosticScreenshot(MainActivity activity, String scope, BooleanSupplier current, Consumer<String> status) {
+        this.activity = activity;
+        this.scope = scope;
+        this.current = current;
+        this.status = status;
+    }
+
+    void request() {
+        sheet = activity.popupUi.create("手机诊断", "允许本次 Root 截图？",
+                "Root 授权通过后有 5 秒切到要检查的页面。只截一张；返回此聊天可以先看图，再决定是否交给当前 Agent。");
+        sheet.content.addView(activity.popupUi.label("/system/bin/screencap -p"));
+        sheet.setPrimary("允许本次截图", () -> {
+            dismiss();
+            if (!current.getAsBoolean()) { cancel(); return; }
+            activity.notice("Root 授权后 5 秒截图，请切到目标页面，随后返回预览");
+            take();
+        });
+        sheet.setSecondary("拒绝", () -> finish("用户拒绝了本次截图，请根据已有信息回答。"));
+        onDismiss("用户取消了截图，没有发送图像。");
+        activity.syncHandler.postDelayed(deadline, 120000);
+        sheet.show();
+    }
+
+    private void take() {
+        if (closed || !current.getAsBoolean()) { cancel(); return; }
+        new Thread(() -> {
+            final byte[] result;
+            try { result = capture.take(activity.getApplicationContext()); }
+            catch (java.io.IOException | RuntimeException failure) {
+                String reason = failure instanceof java.io.IOException && failure.getMessage() != null
+                        ? failure.getMessage() : "未取得截图，请检查手机是否解锁以及 Root 是否允许。";
+                activity.runOnUiThread(() -> finish(reason + " 本次没有发送图像。"));
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                if (closed || !current.getAsBoolean()) { cancel(); return; }
+                jpeg = result;
+                showPreview();
+            });
+        }, "phone-single-screenshot").start();
+    }
+
+    void showPreview() {
+        if (closed || jpeg == null || !activity.foreground || sheet != null || !upload.isEmpty()) return;
+        if (!current.getAsBoolean()) { cancel(); return; }
+        Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        if (bitmap == null) { finish("截图无法预览，未发送。"); return; }
+        sheet = activity.popupUi.create("手机诊断", "将这张截图发给当前 Agent？", "只会发送下面这一张截图。");
+        ImageView preview = new ImageView(activity);
+        preview.setImageBitmap(bitmap);
+        preview.setContentDescription("待发送的手机截图");
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        sheet.content.addView(preview, -1, activity.dp(320));
+        sheet.setPrimary("发送这张图", () -> {
+            if (!current.getAsBoolean()) { cancel(); return; }
+            dismiss();
+            String id = UUID.randomUUID().toString();
+            upload = id;
+            try {
+                double scale = Math.min(1.0, 480.0 / Math.max(bitmap.getWidth(), bitmap.getHeight()));
+                Bitmap thumbnail = Bitmap.createScaledBitmap(bitmap, Math.max(1, (int) (bitmap.getWidth() * scale)),
+                        Math.max(1, (int) (bitmap.getHeight() * scale)), true);
+                JSONObject meta = new JSONObject().put("name", "phone-diagnostic.jpg")
+                        .put("size", jpeg.length).put("mimeType", "image/jpeg")
+                        .put("preview", ChatImage.previewMetadata(thumbnail));
+                if (thumbnail != bitmap) thumbnail.recycle();
+                if (activity.call("attachment.upload", meta, id) != null) return;
+            } catch (JSONException ignored) {}
+            finish("未能发起图片上传，截图未发送给 Agent。");
+        });
+        sheet.setSecondary("丢弃截图", () -> finish("用户丢弃了截图，请根据已有信息回答。"));
+        onDismiss("预览已关闭，截图未发送。");
+        sheet.show();
+    }
+
+    boolean owns(String id) { return id != null && !id.isEmpty() && id.equals(upload); }
+
+    String chunk(String id, int offset) {
+        byte[] data = jpeg;
+        if (!owns(id) || data == null || offset < 0 || offset >= data.length || offset % ChatImage.CHUNK != 0) return "";
+        return Base64.encodeToString(data, offset, Math.min(ChatImage.CHUNK, data.length - offset), Base64.NO_WRAP);
+    }
+
+    void uploaded(boolean ok, JSONObject data) {
+        if (!current.getAsBoolean()) { cancel(); return; }
+        String path = data == null ? "" : data.optString("path");
+        if (!ok || path.isEmpty() || jpeg == null || data.optLong("size") != jpeg.length) {
+            finish("图片上传未确认；没有自动重传，请根据已有信息回答。"); return;
+        }
+        boolean sent = activity.sendDiagnosticScreenshot(scope, path);
+        finish(sent ? null : "未能将截图发到当前对话。");
+    }
+
+    private void onDismiss(String result) {
+        DialogUi.Sheet shown = sheet;
+        shown.dialog.setOnDismissListener(d -> { if (sheet == shown) finish(result); });
+    }
+
+    private void dismiss() {
+        DialogUi.Sheet old = sheet;
+        sheet = null;
+        if (old != null) old.dismiss();
+    }
+
+    private void finish(String result) {
+        if (closed) return;
+        cancel();
+        if (current.getAsBoolean()) status.accept(result);
+    }
+
+    void cancel() {
+        if (closed) return;
+        closed = true;
+        upload = "";
+        jpeg = null;
+        capture.cancel();
+        dismiss();
+        activity.syncHandler.removeCallbacks(deadline);
+        if (activity.diagnosticScreenshot == this) activity.diagnosticScreenshot = null;
+    }
+}

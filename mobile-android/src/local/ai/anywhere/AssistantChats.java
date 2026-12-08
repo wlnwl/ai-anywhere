@@ -59,6 +59,8 @@ final class AssistantChats {
     private String listId = "", historyId = "", sendId = "", before = "";
     private boolean online, authorized, more, historyLoaded, historyDirty;
     private long connectionVersion;
+    private String diagnosticTurnId = "";
+    private boolean diagnosticReplyHandled;
 
     AssistantChats(MainActivity activity) {
         this.activity = activity;
@@ -67,6 +69,7 @@ final class AssistantChats {
     }
 
     void authenticated(String accountId, String relayOrigin) {
+        endDiagnostic();
         connectionVersion++;
         if (!account.equals(accountId) || !origin.equals(relayOrigin)) forgetAccount();
         account = accountId;
@@ -76,6 +79,7 @@ final class AssistantChats {
     }
 
     void disconnected() {
+        endDiagnostic();
         connectionVersion++;
         online = authorized = false;
         listId = historyId = sendId = "";
@@ -367,6 +371,7 @@ final class AssistantChats {
     private void backToDirectory() { closeChat(); open(); }
 
     private void closeChat() {
+        endDiagnostic();
         handler.removeCallbacks(reload);
         if (chat != null) chat.dismiss();
         chat = null;
@@ -408,6 +413,7 @@ final class AssistantChats {
         if (send == null || !send.isEnabled()) return;
         String text = input.getText().toString();
         String id = drafts.getString("out:" + draftKey, "");
+        boolean startDiagnostic = id.isEmpty() && ChatDiagnosticSession.matches(text);
         Dialog currentChat = chat;
         String currentDraftKey = draftKey;
         long currentConnection = connectionVersion;
@@ -418,19 +424,56 @@ final class AssistantChats {
         Consumer<String> submit = message -> {
             if (!stillCurrent.getAsBoolean()) return;
             String clientId = id.isEmpty() ? UUID.randomUUID().toString() : id;
-            drafts.edit().putString("out:" + draftKey, clientId)
-                    .putString("outText:" + draftKey, message).putString("draft:" + draftKey, text).apply();
-            try {
-                sendId = request("direct.send", new JSONObject().put("channelId", route)
-                        .put("clientMessageId", clientId).put("text", message));
-            } catch (JSONException e) { throw new IllegalStateException(e); }
-            setSubtitle("正在发送…");
-            showBanner("正在发送消息…", false);
-            updateSend();
+            boolean diagnostic = startDiagnostic || (!id.isEmpty() && id.equals(diagnosticTurnId));
+            sendPrepared(clientId, message, !id.isEmpty() && drafts.getBoolean("outKeepDraft:" + draftKey, false), diagnostic);
         };
         // A delivery-unknown retry must keep both its id and the original diagnostic sample.
         if (!id.isEmpty()) submit.accept(drafts.getString("outText:" + draftKey, text));
-        else PhoneChatQuery.prepare(activity, text, stillCurrent, submit);
+        else {
+            endDiagnostic();
+            if (startDiagnostic) submit.accept(activity.diagnosticSession.begin("direct:" + draftKey, text));
+            else PhoneChatQuery.prepare(activity, text, stillCurrent, submit);
+        }
+    }
+
+    private void sendPrepared(String clientId, String message, boolean keepDraft, boolean diagnostic) {
+        drafts.edit().putString("out:" + draftKey, clientId).putString("outText:" + draftKey, message)
+                .putBoolean("outKeepDraft:" + draftKey, keepDraft)
+                .putString("draft:" + draftKey, input.getText().toString()).apply();
+        if (diagnostic) {
+            diagnosticTurnId = clientId;
+            diagnosticReplyHandled = false;
+        }
+        try {
+            sendId = request("direct.send", new JSONObject().put("channelId", route)
+                    .put("clientMessageId", clientId).put("text", message));
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+        setSubtitle("正在发送…");
+        showBanner("正在发送消息…", false);
+        updateSend();
+    }
+
+    private void endDiagnostic() {
+        diagnosticTurnId = "";
+        diagnosticReplyHandled = false;
+        if (!draftKey.isEmpty()) activity.diagnosticSession.end("direct:" + draftKey);
+    }
+
+    private void diagnosticReply() {
+        if (diagnosticTurnId.isEmpty() || diagnosticReplyHandled) return;
+        JSONObject row = turns.get(diagnosticTurnId);
+        if (row == null || "pending".equals(row.optString("status"))) return;
+        if (!"completed".equals(row.optString("status"))) { endDiagnostic(); return; }
+        diagnosticReplyHandled = true;
+        String turnId = diagnosticTurnId, key = draftKey;
+        Dialog currentChat = chat;
+        long currentConnection = connectionVersion;
+        BooleanSupplier current = () -> chat == currentChat && online && authorized
+                && currentConnection == connectionVersion && key.equals(draftKey)
+                && turnId.equals(diagnosticTurnId) && sendId.isEmpty() && !drafts.contains("out:" + key);
+        activity.diagnosticSession.reply("direct:" + key, turnId, row.optString("reply"), current, result -> {
+            if (current.getAsBoolean()) sendPrepared(UUID.randomUUID().toString(), result, true, true);
+        });
     }
 
     private void updateSend() {
@@ -440,7 +483,7 @@ final class AssistantChats {
         input.setEnabled(!uncertain && authorized);
         boolean pendingTurn = turns.values().stream().anyMatch(row -> "pending".equals(row.optString("status")));
         boolean enabled = online && authorized && historyLoaded && sendId.isEmpty()
-                && !input.getText().toString().trim().isEmpty()
+                && (uncertain || !input.getText().toString().trim().isEmpty())
                 && !pendingTurn;
         send.setEnabled(enabled);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) send.getLayoutParams();
@@ -500,8 +543,11 @@ final class AssistantChats {
                 render(false);
                 history(false);
             } else {
-                if (!"direct_delivery_unknown".equals(error)) drafts.edit()
-                        .remove("out:" + draftKey).remove("outText:" + draftKey).apply();
+                if (!"direct_delivery_unknown".equals(error)) {
+                    drafts.edit().remove("out:" + draftKey).remove("outText:" + draftKey)
+                            .remove("outKeepDraft:" + draftKey).apply();
+                    endDiagnostic();
+                }
                 showBanner(ChatSurfaceUi.friendlyError(error), !"direct_delivery_unknown".equals(error));
                 if ("direct_channel_unavailable".equals(error)) refreshDirectory();
                 else if ("direct_delivery_unknown".equals(error)) history(false);
@@ -530,18 +576,21 @@ final class AssistantChats {
                 render(older);
             } else {
                 showBanner("读取聊天记录失败 · " + ChatSurfaceUi.friendlyError(error), true);
-                if ("direct_channel_unavailable".equals(error)) { authorized = false; refreshDirectory(); }
+                if ("direct_channel_unavailable".equals(error)) { authorized = false; endDiagnostic(); refreshDirectory(); }
             }
             updateSend();
             if (historyDirty) { historyDirty = false; history(false); }
         }
+        diagnosticReply();
     }
 
     private void reconcile() {
         String submitted = drafts.getString("out:" + draftKey, "");
         if (!submitted.isEmpty() && turns.containsKey(submitted)) {
-            drafts.edit().remove("out:" + draftKey).remove("outText:" + draftKey).apply();
-            if (input != null) input.setText("");
+            boolean keepDraft = drafts.getBoolean("outKeepDraft:" + draftKey, false);
+            drafts.edit().remove("out:" + draftKey).remove("outText:" + draftKey)
+                    .remove("outKeepDraft:" + draftKey).apply();
+            if (input != null && !keepDraft) input.setText("");
         }
     }
 
@@ -570,7 +619,7 @@ final class AssistantChats {
         } else {
             for (JSONObject row : ordered) {
                 long createdAt = row.optLong("createdAt", 0L);
-                addUserBubble(row.optString("text"), createdAt);
+                addUserBubble(ChatDiagnosticSession.visibleText(row.optString("text")), createdAt);
                 String state = row.optString("status");
                 pending |= "pending".equals(state);
                 addAssistantBubble(state, row.optString("reply"), row.optString("error"),

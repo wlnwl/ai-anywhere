@@ -97,6 +97,13 @@ final class ChatImage {
         return BitmapFactory.decodeFile(file.getPath(), options);
     }
 
+    static JSONObject previewMetadata(Bitmap thumbnail) throws JSONException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        thumbnail.compress(Bitmap.CompressFormat.JPEG, 70, bytes);
+        return new JSONObject().put("size", bytes.size()).put("mimeType", "image/jpeg")
+                .put("data", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+    }
+
     String chunk(int offset) throws IOException {
         long remaining = file.length() - offset;
         if (offset < 0 || offset % CHUNK != 0 || remaining <= 0) throw new IOException("invalid image offset");

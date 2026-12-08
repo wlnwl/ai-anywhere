@@ -17,6 +17,10 @@ public class MainActivity extends Activity {
  DialogUi.Sheet teamDialog;
  AssistantChats assistantChats;
  DialogUi.Sheet phoneQuerySheet;
+ ChatDiagnosticSession diagnosticSession;
+ volatile DiagnosticScreenshot diagnosticScreenshot;
+ private String computerDiagnosticScope = "", computerDiagnosticMessage = "", computerDiagnosticRequest = "";
+ private String computerDiagnosticThread = "";
  ResearchRoomUi researchRoom;
  Dialog deviceSheet;
  AccountUi accounts;
@@ -75,6 +79,7 @@ public class MainActivity extends Activity {
    notificationTarget=notifications.readTarget(getIntent());
    palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
+   diagnosticSession = new ChatDiagnosticSession(this);
    appUpdates = new AppUpdates(this);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
      if (!ready) throw new IllegalStateException("computer_not_connected");
@@ -144,7 +149,7 @@ public class MainActivity extends Activity {
    bar.addView(deviceControl, new LinearLayout.LayoutParams(0, -2, 1f));
    updateConversationHeader();
 
-   assistantsButton = button("助手", assistantChats::open);
+   assistantsButton = button("助手", () -> { endComputerDiagnostic(); assistantChats.open(); });
    assistantsButton.setSingleLine();
    assistantsButton.setMinimumHeight(dp(48));
    assistantsButton.setPaddingRelative(dp(8), 0, dp(8), 0);
@@ -536,7 +541,7 @@ public class MainActivity extends Activity {
    if (welcomeAction != null) styleWelcomeAction();
  }
 
- void openResearchRoom() { researchRoom.open(); }
+ void openResearchRoom() { endComputerDiagnostic(); researchRoom.open(); }
 
  private void openActions() {
    DialogUi.Sheet sheet = popupUi.create("", "更多操作", "");
@@ -748,7 +753,10 @@ public class MainActivity extends Activity {
    @JavascriptInterface public String identity(){return prefs.getString("identity","");}
    @JavascriptInterface public void saveIdentity(String s){prefs.edit().putString("identity",s).apply();}
    @JavascriptInterface public void emit(String s){runOnUiThread(()->event(s));}
-   @JavascriptInterface public String imageChunk(String id, int offset){return images.chunk(id,offset);}
+   @JavascriptInterface public String imageChunk(String id, int offset){
+     DiagnosticScreenshot shot = diagnosticScreenshot;
+     return shot != null && shot.owns(id) ? shot.chunk(id, offset) : images.chunk(id,offset);
+   }
  }
 
  void event(String raw) {
@@ -870,6 +878,9 @@ public class MainActivity extends Activity {
      if(action==null)return;
      android.util.Log.i("AIAnywhere","response "+action+" ok="+frame.optBoolean("ok"));
      if(action.equals("attachment.upload")) {
+       if (diagnosticScreenshot != null && diagnosticScreenshot.owns(id)) {
+         diagnosticScreenshot.uploaded(frame.optBoolean("ok"),frame.optJSONObject("data")); return;
+       }
        images.uploaded(id,frame.optBoolean("ok"),frame.optJSONObject("data"),frame.optString("error"));return;
      }
      if(action.equals("attachment.read")) {
@@ -940,6 +951,7 @@ public class MainActivity extends Activity {
            renderConversation(true);notice("已创建会话，正在等待回复…");
            refreshSessionCatalog();scheduleHistory(250);
          } else {
+           if (id.equals(computerDiagnosticRequest)) endComputerDiagnostic();
            if(selectedDeviceId.equals(device)) {
              showNoConversation();notice(sendError(error));
            }
@@ -950,6 +962,7 @@ public class MainActivity extends Activity {
        else if(uncertain)sends.uncertain(id,error);
        else sends.fail(id,error);
        if(!ok) {
+         if (id.equals(computerDiagnosticRequest) && !uncertain) endComputerDiagnostic();
          restoreRejectedDraft(device,target,id);
        }
        sendDraftKeys.remove(id);
@@ -1021,6 +1034,7 @@ public class MainActivity extends Activity {
        if(ready&&!thread.isEmpty())models.ensureSelected(thread);
        updateConversationHeader();
        reconcileOutgoing();
+       continueComputerDiagnostic(rows);
        if(!streamText.isEmpty())for(ConversationHistory.Message row:rows)
          if("assistant".equals(row.kind)&&row.text.contains(streamText)){streamText="";streamTurnId="";break;}
        if(changed||forceHistoryBottom){renderConversation(forceHistoryBottom);forceHistoryBottom=false;}
@@ -1069,7 +1083,11 @@ public class MainActivity extends Activity {
      if (selectedDeviceId.equals(device) && id.equals(projectListRequest)) showDesktopProjects(null, message);
      return;
    }
-   if(action.equals("attachment.upload")) { images.uploadFailed(id,message); return; }
+   if(action.equals("attachment.upload")) {
+     if (diagnosticScreenshot != null && diagnosticScreenshot.owns(id)) diagnosticScreenshot.uploaded(false, null);
+     else images.uploadFailed(id,message);
+     return;
+   }
    if(action.equals("turn.start")) images.turnResult(id,false,uncertain);
    if(action.startsWith("phone.shell.")) {
      if(selectedDeviceId.equals(device))phoneShell.handleResponse(id,false);
@@ -1088,6 +1106,7 @@ public class MainActivity extends Activity {
      return;
    }
    if(action.equals("turn.start")) {
+     if(id.equals(computerDiagnosticRequest) && !uncertain)endComputerDiagnostic();
      if(id.equals(newSessionRequestId)) {
        newSessionRequestId="";newSessionPendingText="";
        if(selectedDeviceId.equals(device)){showNoConversation();notice(message);}
@@ -1119,6 +1138,7 @@ public class MainActivity extends Activity {
  }
 
  void invalidateDeviceConnection() {
+   endComputerDiagnostic();
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
@@ -1210,6 +1230,7 @@ public class MainActivity extends Activity {
  }
 
  void selectComputer(String id,String label) {
+     endComputerDiagnostic();
      showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
      resetAgentStatus();
      phoneShell.disconnect(ready);
@@ -1350,6 +1371,7 @@ public class MainActivity extends Activity {
  }
 
  void openSessions() {
+   endComputerDiagnostic();
    if (sessionDrawer != null && sessionDrawer.isShowing()) return;
    Dialog drawer = new Dialog(this);
    sessionDrawer = drawer;
@@ -1670,6 +1692,7 @@ public class MainActivity extends Activity {
 
 
  void openConversation(JSONObject item) {
+   endComputerDiagnostic();
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    saveComposerDraft();
    generation++;thread=item.optString("id");conversationTitle=item.optString("title",item.optString("name","会话"));
@@ -1715,8 +1738,9 @@ public class MainActivity extends Activity {
    if(!existing.isEmpty())return;
    for(SendLedger.Entry entry:sends.entries(device,target)) {
      if(entry.id.equals(id)&&SendLedger.FAILED.equals(entry.state)) {
-       prefs.edit().putString(key,entry.text).apply();
-       if(current)draft.setText(entry.text);
+       String original = ChatDiagnosticSession.visibleText(entry.text);
+       prefs.edit().putString(key,original).apply();
+       if(current)draft.setText(original);
        return;
      }
    }
@@ -1902,6 +1926,7 @@ public class MainActivity extends Activity {
  void addMessage(String kind,String value,String state) {addMessage(kind,value,state,"","");}
  void addMessage(String kind,String value,String state,String imagePath,String imageName) {
    if(value==null)value="";
+   if ("user".equals(kind)) value = ChatDiagnosticSession.visibleText(value);
    if(value.isEmpty()&&imagePath.isEmpty())return;
    LinearLayout card=new LinearLayout(this);card.setOrientation(1);
    boolean user=kind.equals("user");
@@ -2003,6 +2028,15 @@ public class MainActivity extends Activity {
    if(!historyLoaded){notice("正在读取会话，请加载完成后发送");return;}
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
    if(models.isUpdating()){notice("模型设置正在保存，请稍候");return;}
+   endComputerDiagnostic();
+   if (ChatDiagnosticSession.matches(value)) {
+     String wire = beginComputerDiagnostic("computer:" + activeDraftKey, value);
+     try {
+       if (images.selected()) images.send(wire);
+       else if (sendTurn(wire, "") == null) endComputerDiagnostic();
+     } catch (JSONException error) { endComputerDiagnostic(); notice("请求未发出，草稿已保留"); }
+     return;
+   }
    String scope = activeDraftKey;
    int connectionGeneration = generation;
    PhoneChatQuery.prepare(this, value, () -> connectionGeneration == generation && scope.equals(activeDraftKey)
@@ -2015,18 +2049,86 @@ public class MainActivity extends Activity {
  }
 
  String sendTurn(String value,String imagePath) throws JSONException {
+   return sendTurn(value,imagePath,true);
+ }
+
+ private String sendTurn(String value,String imagePath,boolean fromComposer) throws JSONException {
      Set<String> baseline=new HashSet<>();for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))baseline.add(row.id);
      JSONObject payload=new JSONObject().put("threadId",thread).put("text",value);
      if(imagePath.isEmpty())payload.put("allowDesktopTextFallback",true);
      else payload.put("image",new JSONObject().put("path",imagePath));
      String id=call("turn.start",payload);
      if(id==null)return null;
+     if (!computerDiagnosticScope.isEmpty() && value.equals(computerDiagnosticMessage)) computerDiagnosticRequest=id;
      sends.discardRejectedText(selectedDeviceId,thread,value);
      sends.begin(id,selectedDeviceId,thread,value,baseline);
-     sendDraftKeys.put(id,activeDraftKey);
-     draft.setText("");saveComposerDraft();
+     if (fromComposer) {
+       sendDraftKeys.put(id,activeDraftKey);
+       draft.setText("");saveComposerDraft();
+     }
      renderConversation(true);notice("正在发送到电脑…");scheduleHistory(400);
      return id;
+ }
+
+ private String beginComputerDiagnostic(String scope, String text) {
+   computerDiagnosticScope = scope;
+   computerDiagnosticThread = thread;
+   computerDiagnosticMessage = diagnosticSession.begin(scope, text);
+   return computerDiagnosticMessage;
+ }
+
+ private void endComputerDiagnostic() {
+   if (!computerDiagnosticScope.isEmpty()) diagnosticSession.end(computerDiagnosticScope);
+   computerDiagnosticScope = computerDiagnosticMessage = computerDiagnosticRequest = computerDiagnosticThread = "";
+ }
+
+ boolean canSendDiagnosticScreenshot(String scope) {
+   return (scope.startsWith("computer:") || scope.startsWith("new:")) && supportsChatImage();
+ }
+
+ void requestDiagnosticScreenshot(String scope, java.util.function.BooleanSupplier current,
+         java.util.function.Consumer<String> status) {
+   if (!foreground || !canSendDiagnosticScreenshot(scope) || !current.getAsBoolean()) {
+     status.accept("当前对话无法接收图片，未截图。"); return;
+   }
+   DiagnosticScreenshot shot = new DiagnosticScreenshot(this, scope, current, status);
+   diagnosticScreenshot = shot;
+   shot.request();
+ }
+
+ void cancelDiagnosticScreenshot(String scope) {
+   DiagnosticScreenshot shot = diagnosticScreenshot;
+   if (shot != null && shot.scope.equals(scope)) shot.cancel();
+ }
+
+ boolean sendDiagnosticScreenshot(String scope, String path) {
+   if (!scope.equals(computerDiagnosticScope) || !thread.equals(computerDiagnosticThread)) return false;
+   String caption = "这是我预览并确认发送的单张手机截图。请结合此前的诊断结果查看。";
+   try {
+     computerDiagnosticMessage = caption;
+     return sendTurn(caption, path, false) != null;
+   } catch (JSONException failure) { return false; }
+ }
+
+ private void continueComputerDiagnostic(List<ConversationHistory.Message> rows) {
+   if (computerDiagnosticScope.isEmpty() || computerDiagnosticRequest.isEmpty() || !foreground
+           || !thread.equals(computerDiagnosticThread)) return;
+   ConversationHistory.Message reply = ConversationHistory.diagnosticReply(rows, computerDiagnosticMessage);
+   if (reply == null) return;
+   String scope = computerDiagnosticScope;
+   String target = activeDraftKey;
+   int connection = generation;
+   java.util.function.BooleanSupplier current = () -> ready && connection == generation && thread.equals(computerDiagnosticThread)
+           && scope.equals(computerDiagnosticScope) && target.equals(activeDraftKey);
+   diagnosticSession.reply(scope, reply.id, reply.text, current, result -> {
+     if (!current.getAsBoolean()) return;
+     computerDiagnosticMessage = result;
+     try {
+       if (sendTurn(result, "", false) != null) return;
+     } catch (JSONException ignored) {}
+     endComputerDiagnostic();
+     notice("诊断结果未能发回当前对话");
+   });
  }
 
  @Override protected void onSaveInstanceState(Bundle state) {
@@ -2237,9 +2339,10 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
+protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
 protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
 protected void onDestroy(){
+ if(diagnosticSession!=null)diagnosticSession.clear();
  if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();
  appUpdates.close();if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
@@ -2357,6 +2460,7 @@ protected void onDestroy(){
    if (createdThreadId == null || createdThreadId.isEmpty()) return;
    if (thread.equals(createdThreadId)) return;
    thread = createdThreadId;
+   if (!computerDiagnosticScope.isEmpty() && computerDiagnosticScope.startsWith("new:")) computerDiagnosticThread = thread;
    String firstLine = promptText == null ? "" : promptText.split("\\r?\\n", 2)[0].trim();
    if (firstLine.length() > 80) firstLine = firstLine.substring(0, 80);
    conversationTitle = firstLine.isEmpty() ? "新会话" : firstLine;
@@ -2500,12 +2604,16 @@ protected void onDestroy(){
      if (cwd.isEmpty()) { sheet.setError("请填写工作目录。"); cwdField.requestFocus(); return; }
      if (textVal.isEmpty()) { sheet.setError("请输入第一条消息。"); promptField.requestFocus(); return; }
      try {
-       JSONObject payload = new JSONObject().put("threadId", "").put("cwd", cwd).put("text", textVal);
+       endComputerDiagnostic();
+       String wire = ChatDiagnosticSession.matches(textVal)
+               ? beginComputerDiagnostic("new:" + UUID.randomUUID(), textVal) : textVal;
+       JSONObject payload = new JSONObject().put("threadId", "").put("cwd", cwd).put("text", wire);
        if (selectedMode[0] != null) payload.put("permissionMode", selectedMode[0]);
        String id = call("turn.start", payload);
-       if (id == null) return;
+       if (id == null) { endComputerDiagnostic(); return; }
+       if (!computerDiagnosticScope.isEmpty()) computerDiagnosticRequest = id;
        newSessionRequestId = id;
-       newSessionPendingText = textVal;
+       newSessionPendingText = wire;
        newSessionPendingCwd = cwd;
        prefs.edit().putString("newSessionCwd:" + selectedDeviceId, cwd).apply();
        thread = "";

@@ -36,6 +36,32 @@ public final class ConversationHistoryTest {
         List<ConversationHistory.Message> images = ConversationHistory.parse(photo);
         check(images.size() == 1 && images.get(0).text.equals("Look here") && images.get(0).imagePath.equals("/original.png")
                 && images.get(0).imageName.equals("shot.png"), "a reloaded screenshot stays on its original question");
+        JSONObject history = new JSONObject().put("turns", new org.json.JSONArray());
+        JSONObject turn = new JSONObject().put("id","one").put("status","inProgress");
+        org.json.JSONArray items = new org.json.JSONArray()
+                .put(new JSONObject().put("type","userMessage").put("text","issue and session marker"))
+                .put(new JSONObject().put("type","agentMessage").put("text","first check").put("phase","commentary"));
+        turn.put("items",items);
+        history.getJSONArray("turns").put(turn);
+        String sent = "issue and session marker";
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent) == null, "streaming reply ignored");
+        turn.put("status","completed");
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent) == null, "commentary ignored");
+        items.put(new JSONObject().put("type","agentMessage").put("text","final check").put("phase","final_answer"));
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent).text.equals("final check"), "current completed turn");
+        StringBuilder longText = new StringBuilder(sent);
+        while (longText.length() <= 4000) longText.append(" observation");
+        items.getJSONObject(0).put("text", longText.substring(0, 4000) + "\n…（已截断）");
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),longText.toString()) != null, "desktop truncation of diagnostic results");
+        items.getJSONObject(0).put("text", sent);
+        turn.put("id", "rollout:t:0:100");
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent) == null, "missing turn identity ignored");
+        turn.put("id", "one");
+        items.getJSONObject(2).put("turnId","unrelated");
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent) == null, "cross-turn reply ignored");
+        items.getJSONObject(2).remove("turnId");
+        items.put(new JSONObject().put("type","userMessage").put("text","different question"));
+        check(ConversationHistory.diagnosticReply(ConversationHistory.parse(history),sent) == null, "newer user message supersedes diagnosis");
         System.out.println("ConversationHistoryTest: all checks passed");
     }
 
