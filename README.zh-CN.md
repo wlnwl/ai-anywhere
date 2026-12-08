@@ -4,7 +4,7 @@
 
 **在手机或浏览器上继续你的 AI 编程会话。** AI Anywhere 让团队远程使用电脑和服务器上的 Codex、Antigravity、Claude Code、BotArk 助手和模型 API。中继由你自己部署，开发电脑通过出站连接接入。中继与协议基线为 [v0.4.5](docs/release-0.4.5.zh-CN.md)。
 
-[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md)
+[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
 
 ## 连接已有服务
 
@@ -22,6 +22,24 @@
 - **发文件、看结果。** 网页直聊支持每个文件最多 100 MiB 的上传，可粘贴截图，也可查看代码 Diff、源码、Markdown 和图片预览。
 - **把网页选文收进资料聊天室。** 在 Chrome 安装扩展后，选中文字并右键选择「引用到资料聊天室」，选文和来源网址会进入草稿。扩展也支持网页快照和经授权的浏览器操作。[扩展说明](extension/README.zh-CN.md)
 - **切换主题。** 网页和 Android 都提供浅色、深色及 GitHub 主题预设，也可以导入兼容主题。Android 从 0.8.11 起支持 GitHub 主题。
+
+## 界面截图
+
+网页截图展示当前工作台中的演示项目。
+
+### 网页工作台
+
+![AI Anywhere 工程工作台的任务画布与步骤设置](docs/assets/workbench-web.png)
+
+### 共同聊天室
+
+![共同聊天室中多个 Agent 以不同底色回复同一条消息](docs/assets/project-room-web.png)
+
+### Android App
+
+<img src="docs/assets/app-android.png" alt="小米 6 上的 AI Anywhere 0.8.11，展开更多操作菜单，可检查应用更新" width="360">
+
+*AI Anywhere 0.8.11，在小米 6（Android 13）上截取。*
 
 ## 支持的 Agent
 

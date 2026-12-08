@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -22,6 +22,24 @@ English | [简体中文](README.zh-CN.md)
 - **Send and review files.** Web direct chat supports uploads up to 100 MiB per file, pasted screenshots, code diffs, and source, Markdown, and image previews.
 - **Save a quote while researching.** With the optional Chrome extension installed, select text on a web page and right-click to append the quote and source URL to the research room draft. The extension also supports page snapshots and authorized browser control. [Extension guide](extension/README.md)
 - **Set your appearance.** Use built-in light and dark themes or choose from GitHub theme presets on web and Android (0.8.11+). Both clients support importing compatible themes.
+
+## Screenshots
+
+The web screenshots show a demo project in the current workbench.
+
+### Web workbench
+
+![AI Anywhere engineering workbench with a task canvas and step settings](docs/assets/workbench-web.png)
+
+### Shared project room
+
+![Shared project room with color-coded agent replies under the original message](docs/assets/project-room-web.png)
+
+### Android app
+
+<img src="docs/assets/app-android.png" alt="AI Anywhere 0.8.11 on a Xiaomi Mi 6 with the More menu open and the app update action visible" width="360">
+
+*AI Anywhere 0.8.11, captured on a Xiaomi Mi 6 running Android 13.*
 
 ## Supported agents
 
