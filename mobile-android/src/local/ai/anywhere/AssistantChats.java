@@ -413,7 +413,9 @@ final class AssistantChats {
         if (send == null || !send.isEnabled()) return;
         String text = input.getText().toString();
         String id = drafts.getString("out:" + draftKey, "");
-        boolean startDiagnostic = id.isEmpty() && ChatDiagnosticSession.matches(text);
+        List<JSONObject> history = sorted();
+        String previousUser = history.isEmpty() ? "" : ChatDiagnosticSession.visibleText(history.get(history.size() - 1).optString("text"));
+        boolean startDiagnostic = id.isEmpty() && ChatDiagnosticSession.matches(text, previousUser);
         Dialog currentChat = chat;
         String currentDraftKey = draftKey;
         long currentConnection = connectionVersion;
@@ -431,7 +433,7 @@ final class AssistantChats {
         if (!id.isEmpty()) submit.accept(drafts.getString("outText:" + draftKey, text));
         else {
             endDiagnostic();
-            if (startDiagnostic) submit.accept(activity.diagnosticSession.begin("direct:" + draftKey, text));
+            if (startDiagnostic) submit.accept(activity.diagnosticSession.begin("direct:" + draftKey, text, previousUser));
             else PhoneChatQuery.prepare(activity, text, stillCurrent, submit);
         }
     }

@@ -21,6 +21,7 @@ public class MainActivity extends Activity {
  volatile DiagnosticScreenshot diagnosticScreenshot;
  private String computerDiagnosticScope = "", computerDiagnosticMessage = "", computerDiagnosticRequest = "";
  private String computerDiagnosticThread = "";
+ private int computerDiagnosticImages;
  ResearchRoomUi researchRoom;
  Dialog deviceSheet;
  AccountUi accounts;
@@ -668,6 +669,7 @@ public class MainActivity extends Activity {
  private void openQuickPrompts() {
    DialogUi.Sheet sheet = popupUi.create("快捷指令", "快速插入常用提示词", "点击后自动填入输入框，方便手机端单手发起任务。");
    String[][] items = {
+     { "排查这部手机", "/排查 " },
      { "总结当前进展", "请用 3 条要点总结目前进展、关键结论和下一步建议。" },
      { "分析并修复问题", "请定位当前问题的根本原因，给出最小改动方案并直接修复。" },
      { "检查最近改动", "请检查最近的代码改动，重点确认边界条件、异常处理与兼容性。" },
@@ -677,6 +679,7 @@ public class MainActivity extends Activity {
      sheet.content.addView(popupUi.actionCard(item[0], item[1], false, () -> {
        String current = draft.getText().toString();
        String next = current.trim().isEmpty() ? item[1] : current + (current.endsWith("\n") ? "" : "\n") + item[1];
+       if ("/排查 ".equals(item[1])) next = current.trim().startsWith("/排查 ") ? current : item[1] + current.trim();
        draft.setText(next);
        draft.setSelection(next.length());
        draft.requestFocus();
@@ -2033,8 +2036,16 @@ public class MainActivity extends Activity {
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
    if(models.isUpdating()){notice("模型设置正在保存，请稍候");return;}
    endComputerDiagnostic();
-   if (ChatDiagnosticSession.matches(value)) {
-     String wire = beginComputerDiagnostic("computer:" + activeDraftKey, value);
+   String previousUser = "";
+   for (int i = historyMessages.size() - 1; i >= 0; i--) {
+     ConversationHistory.Message row = historyMessages.get(i);
+     if ("user".equals(row.kind)) {
+       previousUser = ChatDiagnosticSession.visibleText(row.text);
+       break;
+     }
+   }
+   if (ChatDiagnosticSession.matches(value, previousUser)) {
+     String wire = beginComputerDiagnostic("computer:" + activeDraftKey, value, previousUser);
      try {
        if (images.selected()) images.send(wire);
        else if (sendTurn(wire, "") == null) endComputerDiagnostic();
@@ -2075,9 +2086,14 @@ public class MainActivity extends Activity {
  }
 
  private String beginComputerDiagnostic(String scope, String text) {
+   return beginComputerDiagnostic(scope, text, "");
+ }
+
+ private String beginComputerDiagnostic(String scope, String text, String previousUser) {
    computerDiagnosticScope = scope;
    computerDiagnosticThread = thread;
-   computerDiagnosticMessage = diagnosticSession.begin(scope, text);
+   computerDiagnosticImages = 0;
+   computerDiagnosticMessage = diagnosticSession.begin(scope, text, previousUser);
    return computerDiagnosticMessage;
  }
 
@@ -2094,8 +2110,14 @@ public class MainActivity extends Activity {
    return prefs.getBoolean("rememberDiagnosticRoot", false);
  }
 
+ boolean autoSendsDiagnosticScreenshot() {
+   return remembersDiagnosticRoot() && prefs.getBoolean("autoSendDiagnosticScreenshot", false);
+ }
+
  void setRememberDiagnosticRoot(boolean remember) {
-   prefs.edit().putBoolean("rememberDiagnosticRoot", remember).apply();
+   android.content.SharedPreferences.Editor settings = prefs.edit().putBoolean("rememberDiagnosticRoot", remember);
+   if (!remember) settings.remove("autoSendDiagnosticScreenshot");
+   settings.apply();
    if (!remember) {
      diagnosticSession.clear();
      endComputerDiagnostic();
@@ -2112,7 +2134,29 @@ public class MainActivity extends Activity {
  private void openDiagnosticAuthorization() {
    boolean remembered = remembersDiagnosticRoot();
    DialogUi.Sheet sheet = popupUi.create("", "手机诊断授权", remembered ? "当前已始终允许" : "当前为逐次询问");
-   sheet.content.addView(popupUi.label("在这部手机上主动发起排查后，Agent 可以运行支持的只读 Root 命令和单张截图。截图由你预览后发送。此设置适用于本机所有诊断对话。"));
+   sheet.content.addView(popupUi.label("在这部手机上主动发起排查后，Agent 可以运行支持的只读 Root 命令，并按需请求当前屏幕的截图。"));
+   if (remembered) {
+     RadioGroup modes = new RadioGroup(this);
+     RadioButton preview = new RadioButton(this);
+     preview.setText("发送前预览");
+     preview.setTextColor(palette.text);
+     preview.setId(View.generateViewId());
+     RadioButton automatic = new RadioButton(this);
+     automatic.setText("自动发送到诊断对话");
+     automatic.setTextColor(palette.text);
+     automatic.setId(View.generateViewId());
+     modes.addView(preview);
+     modes.addView(automatic);
+     modes.check(autoSendsDiagnosticScreenshot() ? automatic.getId() : preview.getId());
+     modes.setOnCheckedChangeListener((group, id) -> {
+       boolean enable = id == automatic.getId();
+       prefs.edit().putBoolean("autoSendDiagnosticScreenshot", enable).apply();
+       diagnosticSession.clear();
+       endComputerDiagnostic();
+       notice(enable ? "以后发起排查时，截图会直接发送到该对话" : "已恢复发送前预览");
+     });
+     sheet.content.addView(modes);
+   }
    sheet.setPrimary(remembered ? "恢复逐次询问" : "始终允许", () -> {
      setRememberDiagnosticRoot(!remembered);
      sheet.dismiss();
@@ -2138,8 +2182,8 @@ public class MainActivity extends Activity {
  }
 
  boolean sendDiagnosticScreenshot(String scope, String path) {
-   if (!scope.equals(computerDiagnosticScope) || !thread.equals(computerDiagnosticThread)) return false;
-   String caption = "这是我预览并确认发送的单张手机截图。请结合此前的诊断结果查看。";
+   if (!scope.equals(computerDiagnosticScope) || !thread.equals(computerDiagnosticThread) || !supportsChatImage()) return false;
+   String caption = "这是本次排查的第 " + (++computerDiagnosticImages) + " 张手机截图。请查看画面，结合已有结果继续排查。";
    try {
      computerDiagnosticMessage = caption;
      return sendTurn(caption, path, false) != null;
