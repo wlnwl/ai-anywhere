@@ -30,6 +30,7 @@ type CodexGateway = {
   activeTurns: ReadonlyMap<unknown, { threadId: string; turnId?: string; state?: string }>;
   getActiveTurn(threadId: string): { threadId: string; turnId?: string; state?: string } | null;
   listSessions(options: Payload): Promise<any[]>;
+  listSessionPage?(options: { cwd?: string; cursor?: string }): Promise<{ sessions: any[]; nextCursor: string | null }>;
   readSession(threadId: string): Promise<any>;
   renameSession(threadId: string, name: unknown): Promise<any>;
   deleteSession(threadId: unknown): Promise<any>;
@@ -64,6 +65,7 @@ type DesktopGateway = {
   nativeInputMissing?(): Promise<boolean>;
   assertLegacySessionIdle?(threadId: string): Promise<void>;
   listThreads(options: Payload): Promise<DesktopThreadStatus[]>;
+  listProjects?(callerThreadId: string, allowedRoots: string[]): Promise<{ name: string; path: string }[]>;
   listThreadHistory?(options: { callerThreadId: string; cursor?: string; timeoutMs: number }): Promise<{
     threads: DesktopThreadStatus[]; nextCursor: string | null;
   }>;
@@ -223,6 +225,13 @@ async function dispatchAction({
     if (!clientDeviceId) throw new Error('account_authenticated_device_required');
     return accounts.dispatch(action, payload, clientDeviceId);
   }
+  if (action === 'desktop.projects.list') {
+    if (mode !== 'desktop' || agent === 'antigravity' || !desktop?.listProjects) throw new Error('desktop_projects_unavailable');
+    if (!clientId || !clientDeviceId || !clientChannelId) throw new Error('workspace_access_denied');
+    const caller = codex.activeTurns.values().next().value?.threadId || (await codex.listSessions({}))[0]?.id;
+    if (!caller) throw new Error('desktop_projects_caller_required');
+    return { projects: await desktop.listProjects(caller, allowedRoots || []) };
+  }
   if (action === 'connector.diagnostics') return { operations: operationMetrics() };
   if (action === 'dot.send' || action === 'dot.read') {
     if (!dot) throw new Error('dot_disabled');
@@ -277,11 +286,17 @@ async function dispatchAction({
           && desktopState?.inputMissing === true && supports('read_thread') ? { legacySessionAppServer: true } : {}),
         ...(mode === 'desktop' && desktop?.archiveThread && supports('read_thread', 'set_thread_archived') ? { sessionArchive: true, sessionArchivePendingApproval: true } : {}),
         ...(mode === 'desktop' && desktop?.restoreThread && supports('set_thread_archived') ? { sessionRestore: true } : {}),
+        ...(mode === 'desktop' && agent !== 'antigravity' && desktop?.listProjects && clientDeviceId && clientChannelId
+          && supports('list_projects') ? { desktopProjects: true } : {}),
         ...(fileUploads ? { fileUpload: true } : {}), ...(browser ? { browserControl: true, browserGrantReplacement: true } : {}) },
     };
   }
   if (action === 'sessions.list') {
-    const sessions = await codex.listSessions({ cwd: payload.cwd });
+    const paginated = payload.paginated === true;
+    const cursor = paginated && typeof payload.cursor === 'string' ? payload.cursor : '';
+    const { sessions, nextCursor } = paginated && codex.listSessionPage
+      ? await codex.listSessionPage({ cwd: payload.cwd, cursor })
+      : { sessions: cursor ? [] : await codex.listSessions({ cwd: payload.cwd }), nextCursor: null };
     const desktopStatuses = getDesktopStatuses();
     refreshDesktopThreads(sessions[0]?.id);
     const listed = mergeDesktopSessionStatuses(
@@ -292,6 +307,7 @@ async function dispatchAction({
     );
     return {
       sessions: listed,
+      ...(paginated && { nextCursor }),
       desktopStatuses,
       ...(payload.includeTaskInbox === true && { taskInbox: await readTaskInbox(
         listed, codex, mode === 'desktop' ? desktop : null, desktopStatuses) }),

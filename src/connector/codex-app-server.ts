@@ -163,7 +163,7 @@ export class CodexAppServer extends EventEmitter {
   sessionPermissionModes: Map<string, PermissionMode>;
   modelCatalogCache: { expiresAt: number; models: ModelOption[] } | null;
   private modelCatalogRead: Promise<ModelOption[]> | null = null;
-  private sessionListReads = new Map<string, Promise<any[]>>();
+  private sessionListReads = new Map<string, Promise<{ sessions: JsonObject[]; nextCursor: string | null }>>();
   turnDiffs: Map<string, TurnDiffDocument>;
 
   constructor(options: CodexAppServerOptions = {}) {
@@ -252,17 +252,23 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async listSessions(options: { cwd?: string } = {}) {
+    return (await this.listSessionPage(options)).sessions;
+  }
+
+  async listSessionPage(options: { cwd?: string; cursor?: string } = {}) {
     const cwd = options.cwd ? resolveAllowedWorkspace(this.allowedRoots, options.cwd) : '';
-    const pending = this.sessionListReads.get(cwd);
+    const cursor = options.cursor || '';
+    const key = JSON.stringify([cwd, cursor]);
+    const pending = this.sessionListReads.get(key);
     if (pending) return pending;
-    const reading = this.readSessionList(cwd).finally(() => {
-      if (this.sessionListReads.get(cwd) === reading) this.sessionListReads.delete(cwd);
+    const reading = this.readSessionList(cwd, cursor).finally(() => {
+      this.sessionListReads.delete(key);
     });
-    this.sessionListReads.set(cwd, reading);
+    this.sessionListReads.set(key, reading);
     return reading;
   }
 
-  private async readSessionList(cwd: string) {
+  private async readSessionList(cwd: string, cursor: string) {
     await this.ensureStarted();
     const result = await this.rpcRaw('thread/list', {
       limit: 100,
@@ -270,11 +276,14 @@ export class CodexAppServer extends EventEmitter {
       sortDirection: 'desc',
       archived: false,
       useStateDbOnly: true,
+      // An omitted filter would restrict history to the currently configured provider.
+      modelProviders: [],
       sourceKinds: ['cli', 'vscode', 'appServer', 'exec'],
+      ...(cursor && { cursor }),
       ...(cwd ? { cwd: process.platform === 'win32' ? [cwd, cwd.toLowerCase()] : cwd } : {}),
     });
     const rows: JsonObject[] = Array.isArray(result?.data) ? result.data : [];
-    return rows.map((thread: JsonObject) => {
+    const sessions = rows.map((thread: JsonObject) => {
       const threadCwd = thread.cwd || cwd;
       if (thread.id) this.sessionMetadata.set(thread.id, {
         cwd: threadCwd,
@@ -293,6 +302,7 @@ export class CodexAppServer extends EventEmitter {
         canStartNewSession: Boolean(threadCwd) && isAllowedWorkspace(this.allowedRoots, threadCwd),
       };
     }).filter((thread: JsonObject) => thread.id);
+    return { sessions, nextCursor: result?.nextCursor || null };
   }
 
   async prepareMessageEdit(threadId: unknown, turnId: unknown) {

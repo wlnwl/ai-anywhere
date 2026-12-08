@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import test from 'node:test';
 import { CodexAppServer } from '../src/connector/codex-app-server.js';
 import { NativeFrameReader } from '../src/connector/native-frame-reader.js';
@@ -34,6 +35,33 @@ test('concurrent initial lists share work but subsequent lists are fresh', async
   const next = app.listSessions(); await Promise.resolve(); assert.equal(calls, 2);
   release({ data: [{ id: 'one', name: 'new' }] });
   assert.equal((await next)[0].title, 'new');
+});
+
+test('Codex reads all providers a page at a time and coalesces only matching pages and directories', async () => {
+  const app = new CodexAppServer();
+  app.ensureStarted = async () => {};
+  const queries: Record<string, any>[] = [];
+  app.rpcRaw = async (method, params = {}) => {
+    assert.equal(method, 'thread/list');
+    queries.push(params);
+    return { data: [{ id: params.cursor ? 'older' : 'newer' }], nextCursor: params.cursor ? null : 'more' } as any;
+  };
+  const cwd = realpathSync.native(process.cwd());
+  const [legacy, first, older, same, scoped] = await Promise.all([
+    app.listSessions(), app.listSessionPage(), app.listSessionPage({ cursor: 'more' }),
+    app.listSessionPage({ cursor: 'more' }), app.listSessionPage({ cwd, cursor: 'more' }),
+  ]);
+  assert.equal(queries.length, 3);
+  assert.ok(queries.every(query => query.limit === 100 && query.archived === false));
+  for (const query of queries) assert.deepEqual(query.modelProviders, []);
+  assert.deepEqual(queries.map(query => query.cursor), [undefined, 'more', 'more']);
+  assert.deepEqual(queries[2].cwd, process.platform === 'win32' ? [cwd, cwd.toLowerCase()] : cwd);
+  assert.deepEqual(legacy, first.sessions);
+  assert.equal(first.nextCursor, 'more');
+  assert.equal(older.sessions[0].id, 'older');
+  assert.equal(older.nextCursor, null);
+  assert.deepEqual(same, older);
+  assert.equal(scoped.sessions[0].cwd, cwd);
 });
 
 test('catalog refresh is coalesced, stale display is immediate, strict reads still see errors', async () => {

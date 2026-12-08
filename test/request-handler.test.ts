@@ -68,6 +68,64 @@ function request(action, payload = {}) {
   return { action, payload, requestId: 'request-1', clientId: 'client-1' };
 }
 
+test('desktop projects use the paired channel, configured roots and a real server-chosen caller', async () => {
+  const identity = { clientDeviceId: 'android', clientChannelId: 'channel' };
+  const dirs = [{ name: 'No conversation yet', path: process.cwd() }];
+  const roots = [process.cwd()];
+  const listProjects = async (caller: string, allowed: string[]) => {
+    assert.equal(caller, 'latest-on-pc');
+    assert.deepEqual(allowed, roots);
+    return dirs;
+  };
+  const deps = {
+    ...createDependencies({ desktop: { listProjects, getCapabilities: async () => ({ available: true, tools: ['list_projects'] }) },
+      codex: { listSessions: async () => [{ id: 'latest-on-pc' }] } }), allowedRoots: roots,
+  };
+  const handle = createRequestHandler(deps);
+  const projects = { ...request('desktop.projects.list', { callerThreadId: 'provided-by-phone' }), ...identity };
+  assert.deepEqual((await handle(projects)).data.projects, dirs);
+  assert.equal((await handle({ ...request('connector.status'), ...identity })).data.capabilities.desktopProjects, true);
+  assert.equal((await handle(request('desktop.projects.list'))).error, 'workspace_access_denied');
+  const headless = createRequestHandler({ ...deps, mode: 'headless' });
+  assert.equal((await headless({ ...request('connector.status'), ...identity })).data.capabilities.desktopProjects, undefined);
+  assert.equal((await headless(projects)).error, 'desktop_projects_unavailable');
+  const noCaller = createRequestHandler({ ...deps, codex: { ...deps.codex, listSessions: async () => [] } });
+  assert.equal((await noCaller(projects)).error, 'desktop_projects_caller_required');
+});
+
+test('session cursors are opt-in and unsupported gateways never repeat the first page', async () => {
+  const pageRequests: unknown[] = [];
+  let legacyReads = 0;
+  const deps = createDependencies({ mode: 'headless', codex: {
+    listSessions: async () => { legacyReads++; return [{ id: 'recent' }]; },
+    listSessionPage: async (options) => {
+      pageRequests.push(options);
+      return options.cursor ? { sessions: [{ id: 'older' }], nextCursor: null }
+        : { sessions: [{ id: 'recent' }], nextCursor: 'more' };
+    },
+  } });
+  const handle = createRequestHandler(deps);
+  const inbox = await handle(request('sessions.list', { includeTaskInbox: true, cursor: 'ignored' }));
+  assert.equal(legacyReads, 1);
+  assert.ok(inbox.data.taskInbox);
+  assert.equal(Object.hasOwn(inbox.data, 'nextCursor'), false);
+  const first = await handle(request('sessions.list', { paginated: true, cwd: '/repo' }));
+  assert.equal(first.data.nextCursor, 'more');
+  const last = await handle(request('sessions.list', { paginated: true, cwd: '/repo', cursor: first.data.nextCursor }));
+  assert.deepEqual(pageRequests, [{ cwd: '/repo', cursor: '' }, { cwd: '/repo', cursor: 'more' }]);
+  assert.deepEqual(last.data.sessions, [{ id: 'older' }]);
+  assert.equal(last.data.nextCursor, null);
+  assert.equal(last.data.taskInbox, undefined);
+
+  const unpaged = createRequestHandler(createDependencies({ codex: { listSessions: deps.codex.listSessions } }));
+  const only = await unpaged(request('sessions.list', { paginated: true }));
+  assert.deepEqual(only.data.sessions, [{ id: 'recent' }]);
+  assert.equal(only.data.nextCursor, null);
+  const stale = await unpaged(request('sessions.list', { paginated: true, cursor: 'from-other-gateway' }));
+  assert.deepEqual(stale.data.sessions, []);
+  assert.equal(legacyReads, 2);
+});
+
 test('Android inbox reads visible tasks and outstanding approvals without claiming any conversation', async () => {
   const lookups: unknown[][] = [];
   const probes: string[] = [];

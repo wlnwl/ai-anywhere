@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { CodexDesktopClient } from '../src/connector/codex-desktop.js';
 import { friendlyError } from '../web/src/app-utils.js';
@@ -16,6 +17,27 @@ function captureDesktop() {
   });
   return { desktop, calls };
 }
+
+test('desktop project discovery keeps allowed local directories, including projects with no chat', async () => {
+  const desktop = new CodexDesktopClient();
+  const folder = resolve('test');
+  desktop.callTool = async ({ tool, arguments: args, callerThreadId }) => {
+    assert.equal(tool, 'list_projects');
+    assert.equal(callerThreadId, 'server-owned-caller');
+    assert.deepEqual(args, {});
+    return { success: true, structuredContent: { projects: [
+      { projectKind: 'local', hostId: 'local', label: 'Empty project', path: folder },
+      { projectKind: 'local', hostId: 'local', label: 'Alias', path: join(folder, '.') },
+      { projectKind: 'local', label: 'Outside allowed roots', path: resolve('src') },
+      { projectKind: 'local', label: 'Relative', path: '.' },
+      { projectKind: 'remote', hostId: 'ssh-host', path: folder },
+      { projectKind: 'local', hostId: 'ssh-host', path: join(folder, 'remote') },
+      { projectKind: 'chatgpt', label: 'Online' },
+    ] } };
+  };
+  assert.deepEqual(await desktop.listProjects('server-owned-caller', [folder]), [{ name: 'Empty project', path: folder }]);
+  assert.deepEqual(await desktop.listProjects('server-owned-caller', []), []);
+});
 
 test('archive reads the selected task status and uses the same native identity without deleting', async () => {
   const { desktop, calls } = captureDesktop();

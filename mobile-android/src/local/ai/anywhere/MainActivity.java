@@ -34,11 +34,12 @@ public class MainActivity extends Activity {
  private static final String DESKTOP_INPUT_PIPE_MISSING="desktop_input_pipe_missing";
  long historyReadStartedAt=0,historyPollAt=0;
  final Runnable historyPoll=()->{historyPollAt=0;readHistory(false);};
- JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();JSONArray sessionCatalog=new JSONArray();Dialog sessionDrawer;LinearLayout sessionRows;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=false;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
+ JSONObject permissionConfig;Map<String,String> requestThreads=new HashMap<>();Dialog sessionDrawer;LinearLayout sessionRows;String scannedPair="";DialogUi popupUi;DialogUi.Sheet connectionDialog;String selectedDeviceId="", connectionServerDraft="", connectionPairDraft="";String pendingPairCredential=null;boolean connectionBusy=false, engineLoaded=false, connectAfterLoad=false;Runnable completeConnection;int connectionAttempt=0;WebView engine; LinearLayout root,body;TextView status;EditText draft;String server,thread="";boolean ready=false;int generation=0;long lastRefresh=0;Map<String,String> pending=new HashMap<>();android.content.SharedPreferences prefs;
  private AppPalette palette;
  private EditText sessionSearch;
  private ScrollView sessionList;
  private Button sessionRefresh;
+ private SessionPages sessionPages = new SessionPages();
  private TextView appTitle, deviceLabel;
  private LinearLayout deviceControl;
  private Button sessionsButton, moreButton;
@@ -55,6 +56,10 @@ public class MainActivity extends Activity {
  String agentId = "codex", agentLabel = "Codex", agentTierName = "";
  boolean accountControlAvailable = true, connectorAllowFullAccess = false;
  String connectorDefaultPermission = "ask";
+ private boolean desktopProjectsAvailable;
+ private String sessionProjectPath = "", sessionProjectName = "", projectListRequest = "";
+ private Button projectFilter;
+ private DialogUi.Sheet projectPicker;
  final List<String> allowedRoots = new ArrayList<>();
  JSONObject activeApproval;
  DialogUi.Sheet approvalDialog;
@@ -747,7 +752,7 @@ public class MainActivity extends Activity {
        if(actionsSheet!=null)actionsSheet.dismiss();
        notifications.clear();notificationTarget=null;
        historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;
-       sessionCatalog=new JSONArray();thread="";conversationTitle="";streamText="";streamTurnId="";
+       sessionPages=new SessionPages();thread="";conversationTitle="";streamText="";streamTurnId="";
        contextTokens=-1;contextWindow=0;
        draft.setText("");showNoConversation();
        showTeamLogin(e.optBoolean("setup"),e.optBoolean("setupPending"),e.getInt("connection"));return;
@@ -803,7 +808,7 @@ public class MainActivity extends Activity {
        taskInbox.beginSync();taskInbox.refresh();
        notice("已连接，正在同步会话…");
        call("connector.status",new JSONObject());
-       call("sessions.list",new JSONObject());
+       refreshSessionCatalog();
        if(tryNotificationTarget())return;
        models.ensureSelected(thread);
        updateNotificationWatch();
@@ -866,7 +871,7 @@ public class MainActivity extends Activity {
        if(selectedDeviceId.equals(device)) {
          accounts.handleResponse(action,frame.optBoolean("ok"),frame.optJSONObject("data"),frame.optString("error"));
          if(action.equals("account.sessions.switch")&&frame.optBoolean("ok")) {
-           call("sessions.list",new JSONObject());
+           sessionPages=new SessionPages();refreshSessionCatalog();
            models.select(thread,ready);
            if(!thread.isEmpty())scheduleHistory(0);
          }
@@ -877,6 +882,14 @@ public class MainActivity extends Activity {
        if(selectedDeviceId.equals(device)&&frame.optBoolean("ok")) {
          JSONObject statusData=frame.optJSONObject("data");
          if(statusData!=null)applyConnectorStatus(statusData);
+       }
+       return;
+     }
+     if (action.equals("desktop.projects.list")) {
+       if (selectedDeviceId.equals(device) && id.equals(projectListRequest)) {
+         JSONObject result = frame.optJSONObject("data");
+         showDesktopProjects(result == null ? null : result.optJSONArray("projects"),
+             frame.optBoolean("ok") ? "" : friendlyError(frame.optString("error", "读取项目失败")));
        }
        return;
      }
@@ -907,7 +920,7 @@ public class MainActivity extends Activity {
            adoptNewSession(createdThreadId,pendingText);
            if(!pendingText.isEmpty()){Set<String> emptyBaseline=new HashSet<>();sends.begin(id,device,createdThreadId,pendingText,emptyBaseline);sends.succeed(id);}
            renderConversation(true);notice("已创建会话，正在等待回复…");
-           call("sessions.list",new JSONObject());scheduleHistory(250);
+           refreshSessionCatalog();scheduleHistory(250);
          } else {
            if(selectedDeviceId.equals(device)) {
              showNoConversation();notice(sendError(error));
@@ -927,6 +940,17 @@ public class MainActivity extends Activity {
          notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
          scheduleHistory(150);
        }
+       return;
+     }
+     if(action.equals("sessions.list")) {
+       if(!selectedDeviceId.equals(device)||!sessionPages.isCurrent(id)||!sessionPages.scope.equals(sessionProjectPath))return;
+       JSONObject page=frame.optJSONObject("data");
+       if(page==null)page=frame.optJSONObject("result");
+       boolean first=sessionPages.firstPage();
+       if(frame.optBoolean("ok")&&page!=null)sessionPages.receive(page);
+       else sessionPages.fail(friendlyError(frame.optString("error","无法加载会话列表，请重试。")));
+       renderSessionRows(true);
+       if(first&&sessionPages.error.isEmpty())updateNotificationWatch(true);
        return;
      }
      boolean historyRead=action.equals("session.read");
@@ -986,9 +1010,6 @@ public class MainActivity extends Activity {
        if(streamText.isEmpty())notice(rows.isEmpty()?"会话暂无文字记录":"已同步 "+rows.size()+" 条消息 · 自动更新中");
        boolean trailing=historyDirty;historyDirty=false;
        if(trailing)scheduleHistory(200);else scheduleNextHistory();
-     } else if(action.equals("sessions.list")&&data instanceof JSONObject) {
-       showSessions(((JSONObject)data).optJSONArray("sessions"));
-       updateNotificationWatch(true);
      } else if(action.equals("session.permissions.read")&&data instanceof JSONObject) {
        permissionConfig=(JSONObject)data;showPermissions();
      } else if(action.equals("session.permissions.update")&&data instanceof JSONObject) {
@@ -1020,6 +1041,16 @@ public class MainActivity extends Activity {
  void failRequest(String id,String message,boolean uncertain) {
    String action=pending.remove(id),target=requestThreads.remove(id),device=requestDevices.remove(id);
    requestGenerations.remove(id);if(action==null)return;
+   if(action.equals("sessions.list")) {
+     if(selectedDeviceId.equals(device)&&sessionPages.isCurrent(id)){
+       sessionPages.fail(message);renderSessionRows(true);
+     }
+     return;
+   }
+   if (action.equals("desktop.projects.list")) {
+     if (selectedDeviceId.equals(device) && id.equals(projectListRequest)) showDesktopProjects(null, message);
+     return;
+   }
    if(action.equals("attachment.upload")) { images.uploadFailed(id,message); return; }
    if(action.equals("turn.start")) images.turnResult(id,false,uncertain);
    if(action.startsWith("phone.shell.")) {
@@ -1073,6 +1104,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
+   sessionPages.cancel();
    taskInbox.clear();
    if(sessionRefresh!=null)renderSessionRows(true);
    phoneShell.disconnect(false);
@@ -1103,6 +1135,8 @@ public class MainActivity extends Activity {
  }
 
  String friendlyError(String error) {
+   if(error.contains("desktop_projects_caller_required"))return "请先在电脑的 Codex 开始一次会话，再读取桌面项目。";
+   if(error.contains("desktop_projects_unavailable"))return "暂时读不到桌面项目，请确认这台电脑已打开 Codex。";
    if(error.contains("workspace_outside_allowed_root"))return "当前项目目录尚未允许访问，请检查电脑连接器的工作目录配置。";
    if(error.contains("timeout"))return "读取超时，正在等待下一次同步。";
    if(error.contains("history_unavailable"))return "这段会话记录暂不可用，请确认电脑上的原始记录仍存在。";
@@ -1166,7 +1200,8 @@ public class MainActivity extends Activity {
      selectedDeviceId=id;selectingDevice=true;deviceLabel.setText(label);
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
-     sessionCatalog=new JSONArray();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
+     sessionPages=new SessionPages();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
+     renderSessionRows(false);
      contextTokens=-1;contextWindow=0;
      taskInbox.clear();
      bindComposerDraft();pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
@@ -1249,8 +1284,8 @@ public class MainActivity extends Activity {
    promptedApprovalId="";
    if(threadId.equals(thread)){models.ensureSelected(thread);updateNotificationWatch();readHistory(true);refreshApprovalStatus();return;}
    JSONObject selected=null;
-   for(int i=0;i<sessionCatalog.length();i++){
-     JSONObject item=sessionCatalog.optJSONObject(i);
+   for(int i=0;i<sessionPages.rows.length();i++){
+     JSONObject item=sessionPages.rows.optJSONObject(i);
      if(item!=null&&threadId.equals(item.optString("id"))){selected=item;break;}
    }
    if(selected==null){selected=new JSONObject();try{selected.put("id",threadId);selected.put("title",fallbackTitle);}catch(JSONException ignored){return;}}
@@ -1279,9 +1314,21 @@ public class MainActivity extends Activity {
    if(notifications.onPermissionResult(request,results))updateNotificationWatch();
  }
 
- void showSessions(JSONArray sessions) {
-   sessionCatalog = sessions == null ? new JSONArray() : sessions;
-   if (sessionDrawer != null && sessionDrawer.isShowing()) renderSessionRows(true);
+ private void refreshSessionCatalog() {
+   requestSessionPage(false);
+ }
+
+ private void requestSessionPage(boolean more) {
+   boolean changedProject = !sessionPages.scope.equals(sessionProjectPath);
+   String id = UUID.randomUUID().toString();
+   try {
+     JSONObject payload = sessionPages.begin(id, sessionProjectPath, more);
+     if (payload == null) return;
+     if (!ready || call("sessions.list", payload, id) == null) sessionPages.cancel();
+   } catch (JSONException e) {
+     sessionPages.fail("无法请求会话列表，请重试。");
+   }
+   renderSessionRows(!changedProject);
  }
 
  void openSessions() {
@@ -1320,7 +1367,7 @@ public class MainActivity extends Activity {
    if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
    heading.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
    sessionRefresh = button("刷新", () -> {
-     if (ready) call("sessions.list", new JSONObject());
+     if (ready) refreshSessionCatalog();
      else renderSessionRows(true);
    });
    sessionRefresh.setContentDescription("刷新会话列表");
@@ -1329,8 +1376,9 @@ public class MainActivity extends Activity {
    heading.addView(sessionRefresh, refreshLayout);
    Button newSessionBtn = button("新建", () -> {
      if (!ready) { notice("请先连接电脑"); return; }
+     String project = sessionProjectPath;
      drawer.dismiss();
-     openNewSessionDialog();
+     openNewSessionDialog(project);
    });
    newSessionBtn.setContentDescription("新建会话");
    LinearLayout.LayoutParams newLayout = new LinearLayout.LayoutParams(-2, -2);
@@ -1344,6 +1392,14 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams headingLayout = new LinearLayout.LayoutParams(-1, -2);
    headingLayout.bottomMargin = dp(10);
    panel.addView(heading, headingLayout);
+
+   projectFilter = button("", this::openDesktopProjects);
+   projectFilter.setSingleLine(true);
+   projectFilter.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   LinearLayout.LayoutParams filterLayout = new LinearLayout.LayoutParams(-1, -2);
+   filterLayout.bottomMargin = dp(8);
+   panel.addView(projectFilter, filterLayout);
+   updateProjectFilter();
 
    FrameLayout searchRow = new FrameLayout(this);
    EditText search = popupUi.field("搜索会话", "", false);
@@ -1389,6 +1445,10 @@ public class MainActivity extends Activity {
    drawer.setOnDismissListener(ignored -> {
      panel.animate().cancel();
      if (sessionDrawer != drawer) return;
+     if (projectPicker != null) projectPicker.dismiss();
+     projectPicker = null;
+     projectListRequest = "";
+     projectFilter = null;
      sessionDrawer = null;
      sessionSearch = null;
      sessionList = null;
@@ -1417,7 +1477,7 @@ public class MainActivity extends Activity {
      }
    }
    renderSessionRows(false);
-   if (ready) call("sessions.list", new JSONObject());
+   if (ready) refreshSessionCatalog();
  }
 
  private void renderSessionRows(boolean keepScroll) {
@@ -1429,8 +1489,8 @@ public class MainActivity extends Activity {
    sessionRefresh.setEnabled(ready);
    sessionRefresh.setAlpha(ready ? 1f : .45f);
    sessionRows.removeAllViews();
-   for (int i = 0; i < sessionCatalog.length(); i++) {
-     JSONObject item = sessionCatalog.optJSONObject(i);
+   for (int i = 0; i < sessionPages.rows.length(); i++) {
+     JSONObject item = sessionPages.rows.optJSONObject(i);
      if (item == null) continue;
      String id = item.optString("id");
      if (id.isEmpty()) continue;
@@ -1447,13 +1507,23 @@ public class MainActivity extends Activity {
      }));
    }
    if (sessionRows.getChildCount() == 0) {
-     String message = !ready ? "连接电脑后显示会话" : query.isEmpty() ? "暂无会话" : "未找到匹配会话";
+     String message = !ready ? "连接电脑后显示会话" : sessionPages.loading() ? "正在加载会话…"
+         : query.isEmpty() ? (sessionProjectPath.isEmpty() ? "暂无会话" : "该项目暂无会话，可点「新建」开始")
+         : sessionPages.nextCursor.isEmpty() ? "未找到匹配会话" : "已加载的会话中没有匹配项";
      TextView empty = text(message, 14);
      empty.setTextColor(palette.muted);
      empty.setTextIsSelectable(false);
      empty.setGravity(Gravity.CENTER_HORIZONTAL);
      empty.setPadding(dp(8), dp(24), dp(8), dp(12));
      sessionRows.addView(empty);
+   }
+   if (!sessionPages.error.isEmpty()) sessionRows.addView(popupUi.label(sessionPages.error));
+   if (!sessionPages.nextCursor.isEmpty() && ready) {
+     String label = sessionPages.loading() ? "正在加载会话…"
+         : query.isEmpty() ? "加载更多会话" : "加载更多会话，继续搜索";
+     Button more = button(label, () -> requestSessionPage(true));
+     more.setEnabled(!sessionPages.loading());
+     sessionRows.addView(more);
    }
    list.post(() -> {
      if (sessionList == list && sessionSearch.getText().toString().trim().toLowerCase(Locale.ROOT).equals(query)) {
@@ -1635,7 +1705,7 @@ public class MainActivity extends Activity {
  }
 
  void refresh() {
-   if(thread.isEmpty()){call("sessions.list",new JSONObject());return;}
+   if(thread.isEmpty()){refreshSessionCatalog();return;}
    readHistory(false);
  }
 
@@ -2151,6 +2221,11 @@ protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats
 protected void onDestroy(){if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
+   desktopProjectsAvailable = false;
+   sessionProjectPath = sessionProjectName = projectListRequest = "";
+   if (projectPicker != null) projectPicker.dismiss();
+   projectPicker = null;
+   updateProjectFilter();
    agentId = "codex";
    agentLabel = "Codex";
    agentTierName = "";
@@ -2173,6 +2248,8 @@ protected void onDestroy(){if(taskInbox!=null)taskInbox.close();if(assistantChat
    String nextLabel = data.optString("agentLabel", "").trim();
    agentLabel = !nextLabel.isEmpty() ? nextLabel : ("antigravity".equals(agentId) ? "Antigravity" : "Codex");
    JSONObject caps = data.optJSONObject("capabilities");
+   desktopProjectsAvailable = caps != null && caps.optBoolean("desktopProjects");
+   updateProjectFilter();
    nativeImages = caps != null && caps.optBoolean("nativeImages");
    desktopNativeImages = caps != null && caps.optBoolean("desktopNativeImages");
    managedNativeImages = caps != null && caps.optBoolean("managedNativeImages");
@@ -2272,17 +2349,78 @@ protected void onDestroy(){if(taskInbox!=null)taskInbox.close();if(assistantChat
    updateConversationHeader();
  }
 
+ private void updateProjectFilter() {
+   if (projectFilter == null) return;
+   projectFilter.setVisibility(desktopProjectsAvailable ? View.VISIBLE : View.GONE);
+   projectFilter.setText(sessionProjectPath.isEmpty() ? "桌面项目 ▾" : sessionProjectName + " ▾");
+   projectFilter.setContentDescription(sessionProjectPath.isEmpty()
+       ? "按桌面项目筛选会话" : "当前项目 " + sessionProjectName + "，点击更改");
+ }
+
+ private void openDesktopProjects() {
+   if (!ready || !desktopProjectsAvailable) return;
+   DialogUi.Sheet sheet = popupUi.create(agentLabel, "桌面项目", "选择项目查看会话，也可以在该目录新建会话。");
+   projectPicker = sheet;
+   sheet.setSecondary("关闭", sheet::dismiss);
+   sheet.show();
+   requestDesktopProjects();
+ }
+
+ private void requestDesktopProjects() {
+   projectPicker.content.removeAllViews();
+   projectPicker.content.addView(popupUi.label("正在读取桌面项目…"));
+   projectListRequest = call("desktop.projects.list", new JSONObject());
+ }
+
+ private void showDesktopProjects(JSONArray projects, String error) {
+   projectListRequest = "";
+   DialogUi.Sheet sheet = projectPicker;
+   if (sheet == null || !sheet.dialog.isShowing()) return;
+   sheet.content.removeAllViews();
+   sheet.content.addView(popupUi.actionCard("全部会话", null, sessionProjectPath.isEmpty(),
+       () -> selectSessionProject("", "")));
+   if (projects == null) {
+     sheet.content.addView(popupUi.actionCard("重新读取项目", error.isEmpty() ? "未收到项目列表" : error,
+         false, this::requestDesktopProjects));
+     return;
+   }
+   if (projects.length() == 0) sheet.content.addView(popupUi.label("没有可用的桌面项目"));
+   for (int i = 0; i < projects.length(); i++) {
+     JSONObject project = projects.optJSONObject(i);
+     if (project == null) continue;
+     String path = project.optString("path");
+     if (path.isEmpty()) continue;
+     String name = project.optString("name", sessionWorkspaceName(path));
+     sheet.content.addView(popupUi.actionCard(name, path, path.equals(sessionProjectPath),
+         () -> selectSessionProject(path, name)));
+   }
+ }
+
+ private void selectSessionProject(String path, String name) {
+   projectPicker.dismiss();
+   sessionProjectPath = path;
+   sessionProjectName = name;
+   updateProjectFilter();
+   if (sessionSearch != null) sessionSearch.setText("");
+   refreshSessionCatalog();
+ }
+
  private void openNewSessionDialog() {
+   openNewSessionDialog("");
+ }
+
+ private void openNewSessionDialog(String project) {
    if (!ready) { notice("请先连接电脑"); return; }
    List<String> candidates = new ArrayList<>();
    Set<String> seen = new HashSet<>();
    String savedCwd = prefs.getString("newSessionCwd:" + selectedDeviceId, "").trim();
+   if (!project.isEmpty() && seen.add(project.toLowerCase(Locale.ROOT))) candidates.add(project);
    if (!savedCwd.isEmpty() && seen.add(savedCwd.toLowerCase(Locale.ROOT))) candidates.add(savedCwd);
    for (String root : allowedRoots) {
      if (root != null && !root.trim().isEmpty() && seen.add(root.trim().toLowerCase(Locale.ROOT))) candidates.add(root.trim());
    }
-   for (int i = 0; i < sessionCatalog.length() && candidates.size() < 6; i++) {
-     JSONObject s = sessionCatalog.optJSONObject(i);
+   for (int i = 0; i < sessionPages.rows.length() && candidates.size() < 6; i++) {
+     JSONObject s = sessionPages.rows.optJSONObject(i);
      String cwd = s == null ? "" : s.optString("cwd", "").trim();
      if (!cwd.isEmpty() && seen.add(cwd.toLowerCase(Locale.ROOT))) candidates.add(cwd);
    }

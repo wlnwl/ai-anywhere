@@ -2,8 +2,10 @@ import { DesktopControls } from './desktop-controls.js';
 import { DesktopUserInput } from './desktop-user-input.js';
 import { readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { NativePipeClient, NativeRequestError, encodeNativeFrame } from './desktop-native-pipe.js';
 import { normalizeSessionName } from '../shared/session-name.js';
+import { isAllowedWorkspace } from './workspace-policy.js';
 
 // Desktop split app tools from browser control in newer builds. Prefer the
 // dedicated host, but retain capability-checked discovery for older versions.
@@ -153,6 +155,28 @@ export class CodexDesktopClient {
     });
     if (result?.success !== true) throw new Error('desktop_thread_restore_failed');
     return { threadId: targetThreadId, archived: false };
+  }
+
+  async listProjects(callerThreadId: string, allowedRoots: string[]) {
+    const result = await this.callTool({
+      tool: 'list_projects', arguments: {}, callerThreadId: requireThreadId(callerThreadId),
+      callId: `bridge-projects-${randomUUID()}`,
+    });
+    if (result.success !== true) throw new Error('desktop_projects_unavailable');
+    const { projects } = parseToolPayload(result);
+    if (!Array.isArray(projects)) throw new Error('desktop_projects_unavailable');
+    const directories = new Map<string, { name: string; path: string }>();
+    for (const project of projects) {
+      if (project?.projectKind !== 'local' || (project.hostId && project.hostId !== 'local')
+          || typeof project.path !== 'string' || !isAbsolute(project.path)
+          || !isAllowedWorkspace(allowedRoots, project.path)) continue;
+      const path = resolve(project.path);
+      const key = process.platform === 'win32' ? path.toLowerCase() : path;
+      if (!directories.has(key)) {
+        directories.set(key, { path, name: (typeof project.label === 'string' && project.label.trim()) || basename(path) || path });
+      }
+    }
+    return [...directories.values()];
   }
 
   async listThreads({ callerThreadId, limit = 50 }: { callerThreadId?: unknown; limit?: number } = {}) {

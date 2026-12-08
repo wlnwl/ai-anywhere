@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.9
+# AI Anywhere Android 0.8.10
 
 ## 安装与团队登录
 
@@ -24,6 +24,8 @@
 - 顶栏从左到右提供会话列表、当前会话与电脑、工作台和更多操作。点击标题或电脑名称可切换设备。会话列表支持按标题、工作区或会话 ID 搜索，刷新时保留筛选。消息中的 HTTP 和 HTTPS 链接可点开。
 - 已选电脑重新上线时重建连接并恢复会话读取；读取失败时保留当前消息。
 - App 在前台时会尝试恢复因临时断网或认证到期而断开的中继连接。中继断开期间清除旧设备状态，区分手机未连中继与电脑离线。
+
+在 Codex 的「会话」里点「桌面项目」即可按这台电脑已登记、已授权的项目目录筛选。选中一个还没有会话的项目后，点「新建」会自动填入该目录。会话列表包含本机不同模型供应商的未归档会话；点「加载更多会话」可继续浏览或搜索旧记录。桌面项目和跨供应商分页需要配套的电脑连接器。
 
 ## 任务通知
 
@@ -91,7 +93,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。
 
-产物为 `out/AIAnywhere-0.8.9.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.10.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 
