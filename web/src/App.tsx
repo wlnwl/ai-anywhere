@@ -1,4 +1,5 @@
-import { MessageEditDialog, type MessageEditPlan } from './message-edit-dialog';
+import { TeamLogin } from './team-account';
+import type { MessageEditPlan } from './message-edit-dialog';
 import {
   KeyboardEvent,
   type ReactNode,
@@ -91,11 +92,9 @@ import { useConversationExecution } from './conversation-execution';
 import { SessionSidebar } from './session-sidebar';
 import { AndroidDownloadLink } from './android-download-link';
 import { useDirectChannels } from './direct-channels';
-import { SessionRenameDialog } from './session-rename-dialog';
-import { SessionArchiveDialog } from './session-archive-dialog';
 import { ApprovalNotice, ArchivedSessionNotice } from './session-notices';
 import { createApprovalPoller, resolvedDesktopExecution } from './approval-poller';
-import { SessionDeleteDialog } from './session-delete-dialog';
+import { startWorkspaceList } from './workspace-first-read';
 import {
   epochMillis,
   liveEventActivity,
@@ -201,9 +200,15 @@ const PairingDialog = lazy(() => import('./pairing-dialog').then((module) => ({
 const AccountDialog = lazy(() => import('./account-dialog').then(({ AccountDialog }) => ({ default: AccountDialog })));
 const DotDialog = lazy(() => import('./dot-dialog').then(({ DotDialog }) => ({ default: DotDialog })));
 const DirectChat = lazy(() => import('./direct-chat'));
-const CollaborationBoard = lazy(() => import('./collaboration-board'));
-const TeamLogin = lazy(() => import('./team-account').then(({ TeamLogin }) => ({ default: TeamLogin })));
-const TeamSettings = lazy(() => import('./team-account').then(({ TeamSettings }) => ({ default: TeamSettings })));
+const SessionRenameDialog = lazy(() => import('./session-rename-dialog').then(m => ({ default: m.SessionRenameDialog })));
+const SessionArchiveDialog = lazy(() => import('./session-archive-dialog').then(m => ({ default: m.SessionArchiveDialog })));
+const SessionDeleteDialog = lazy(() => import('./session-delete-dialog').then(m => ({ default: m.SessionDeleteDialog })));
+const MessageEditDialog = lazy(() => import('./message-edit-dialog').then(m => ({ default: m.MessageEditDialog })));
+const CollaborationBoard = lazy(async () => {
+  const [, board] = await Promise.all([import('./styles/_collaboration.scss'), import('./collaboration-board')]);
+  return board;
+});
+const TeamSettings = lazy(() => import('./team-settings').then(({ TeamSettings }) => ({ default: TeamSettings })));
 
 function loadSessionAttention(environmentId = DEFAULT_ENVIRONMENT_ID): SessionAttentionState {
   try {
@@ -437,6 +442,16 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const relayRequestsRef = useRef<BridgeRequestManager | null>(null);
   const requestCollaboration = useCallback(<T,>(action: string, payload: Record<string, unknown>) =>
     relayRequestsRef.current!.request<T>(action, payload, { timeoutMs: 30_000 }), []);
+  const firstWorkspaceList = useRef<ReturnType<typeof startWorkspaceList> | null>(null);
+  const requestWorkspace = useCallback(<T,>(action: string, payload: Record<string, unknown>) => {
+    const first = firstWorkspaceList.current;
+    if (action === 'collab.list' && first) {
+      // Share the initial effect replay in Strict Mode, then use fresh reads.
+      queueMicrotask(() => { if (firstWorkspaceList.current === first) firstWorkspaceList.current = null; });
+      if (payload.projectId === first.projectId && (payload.workspaceId ?? '') === first.workspaceId) return first.result as Promise<T>;
+    }
+    return requestCollaboration<T>(action, payload);
+  }, [requestCollaboration]);
   const directAccount = !workspacePage && authenticated ? teamAuth?.account?.id || '' : '';
   const direct = useDirectChannels(directAccount, relayOnline, collaborationRevision, requestCollaboration);
   const directId = direct.error === 'unsupported_relay_action' ? '' : direct.id;
@@ -775,6 +790,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       return;
     }
     if (message.type === 'collab.changed') {
+      firstWorkspaceList.current = null;
       setCollaborationRevision(revision => revision + 1);
       return;
     }
@@ -783,6 +799,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       return;
     }
     if (message.type === 'auth.ok') {
+      firstWorkspaceList.current = null;
       setRelayOnline(true);
       setSupportsCollaboration(message.collaboration === true);
       setCollaborationRevision(revision => revision + 1);
@@ -830,7 +847,11 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         storeKnownEnvironmentIds(next);
         return next;
       });
-      if (workspacePage) { finishInitialBootstrap(); return; }
+      if (workspacePage) {
+        if (message.collaboration === true) firstWorkspaceList.current = startWorkspaceList(requestCollaboration, location.search, !!researchPanel);
+        finishInitialBootstrap();
+        return;
+      }
       const routeDeviceId = environmentIdRef.current;
       const connected = devices.includes(routeDeviceId);
       if (connected) {
@@ -1085,7 +1106,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     }
   }, [
     addTimelineNotice, adoptNewThreadDraft, appendStream, beginSecureChannel, finishAssistant, finishInitialBootstrap,
-    refreshSessions, resetExecution, updateExecution, updateSessionAttention, workspacePage,
+    refreshSessions, resetExecution, updateExecution, updateSessionAttention, workspacePage, requestCollaboration, researchPanel,
   ]);
 
   useEffect(() => { messageHandlerRef.current = handleBridgeMessage; }, [handleBridgeMessage]);
@@ -2606,10 +2627,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   }
 
   if (teamAuth?.required && !authenticated && !pairingDialogOpen) {
-    return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开登录页…', 'Opening sign-in…')} />}>
-      <TeamLogin configured={teamAuth.configured} canBootstrap={teamAuth.canBootstrap ?? !teamAuth.directLogin}
-        request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} showDownload={!researchPanel} />
-    </Suspense>);
+    return withPageMenu(<TeamLogin configured={teamAuth.configured} canBootstrap={teamAuth.canBootstrap ?? !teamAuth.directLogin}
+        request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} showDownload={!researchPanel} />);
   }
 
   if (!authenticated) {
@@ -2652,7 +2671,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       <a href="/">{t('返回直聊', 'Back to chats')}</a>
     </section></main>);
     return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
-      <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestCollaboration} revision={collaborationRevision} relayOnline={relayOnline}
+      <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestWorkspace} revision={collaborationRevision} relayOnline={relayOnline}
         researchPanel={researchPanel ? { ...researchPanel, accountId: teamAuth?.account?.id ?? '' } : undefined}
         view={collaborationView} setView={view => {
           const url = new URL(window.location.href);
@@ -2862,12 +2881,13 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         </div>
       )}
 
-      <SessionRenameDialog
-        open={renameDialogOpen}
+      <Suspense fallback={null}>
+      {renameDialogOpen && <SessionRenameDialog
+        open
         initialName={activeSession?.title || ''}
         onClose={() => setRenameDialogOpen(false)}
         onRename={renameSession}
-      />
+      />}
 
       {archiveTarget && <SessionArchiveDialog
         key={`${archiveTarget.environment}:${archiveTarget.id}`}
@@ -2881,6 +2901,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
           title={deleteTarget.session.title || deleteTarget.session.id}
           onClose={() => setDeleteTarget(null)} onDelete={deleteSession} />
       )}
+      </Suspense>
 
       <RunDetailsSheet
         open={runDetailsOpen && executionActive}
@@ -3000,8 +3021,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         </header>
 
         {editTarget && editTarget.environment === environmentId && editTarget.threadId === threadId
-          && editTarget.selection === selectedRequestRef.current && <MessageEditDialog
-          originalText={editTarget.item.text} onPrepare={prepareMessageEdit} onSubmit={submitMessageEdit} onClose={closeMessageEditor} />}
+          && editTarget.selection === selectedRequestRef.current && <Suspense fallback={null}><MessageEditDialog
+          originalText={editTarget.item.text} onPrepare={prepareMessageEdit} onSubmit={submitMessageEdit} onClose={closeMessageEditor} /></Suspense>}
         {waitingForChatList ? <div className="message-list">
           <div className="history-skeleton" role="status">
             {online ? t('正在读取会话列表…', 'Loading chats…') : statusText}

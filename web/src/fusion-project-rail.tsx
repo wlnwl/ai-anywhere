@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { t } from './i18n';
-import { PaneDivider, RunSidebar } from './publication-workbench';
+import { PaneDivider, RunSidebar } from './run-navigation';
 import './fusion-project-rail.css';
 import { FusionActivityRail, WorkspaceSearch, type SearchItem } from './fusion-activity-rail';
 

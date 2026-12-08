@@ -1,19 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type CollabTask, type PublicationAgent, type ProjectWorkspace as NamedWorkspace } from '../../src/shared/collaboration';
 import { defaultRoomResponders } from '../../src/shared/agent-mentions';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { CollaborationRoom, type RoomAgent } from './collaboration-room';
 import { findResearchProject, type ResearchPanel } from './research-room-draft';
 import { publicationIssue } from './room-publication';
-import { PublicationWorkbench } from './publication-workbench';
 import { OrcaWorkspaceDock } from './orca-workspace-dock';
-import { OrcaWorktreeInspector } from './orca-worktree-inspector';
 import { WorkspaceDeveloperTools } from './workspace-developer-tools';
 import type { HostRequest } from './workspace-host-connection';
 import { OrcaNativeTools } from './orca-native-tools';
 import { FusionProjectRail, type FusionRailAgent } from './fusion-project-rail';
-import { CreateWorkspaceDialog } from './create-workspace-dialog';
-import { ProjectBotDialog } from './project-bot-dialog';
+import { initialWorkspaceSelection } from './workspace-first-read';
 import { projectRoomBots } from '../../src/shared/project-bots';
 import { CollaborationFiles } from './collaboration-files';
 import { AgentChannelsPanel, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNodes, type Channel } from './agent-channels';
@@ -29,6 +26,13 @@ import { t } from './i18n';
 import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
+
+const CreateWorkspaceDialog = lazy(() => import('./create-workspace-dialog').then(m => ({ default: m.CreateWorkspaceDialog })));
+const ProjectBotDialog = lazy(() => import('./project-bot-dialog').then(m => ({ default: m.ProjectBotDialog })));
+const loadRunWorkbench = () => import('./publication-workbench');
+const loadWorktreeInspector = () => import('./orca-worktree-inspector');
+const PublicationWorkbench = lazy(() => loadRunWorkbench().then(m => ({ default: m.PublicationWorkbench })));
+const OrcaWorktreeInspector = lazy(() => loadWorktreeInspector().then(m => ({ default: m.OrcaWorktreeInspector })));
 
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 type Commit = (action: string, payload: Record<string, unknown>, onError?: (message: string, code: string) => void) => Promise<CollabProject | undefined>;
@@ -93,9 +97,10 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
-  const [researchAlias, setResearchAlias] = useState(() => !researchPanel && new URLSearchParams(window.location?.search).get('research') === '1');
-  const [selectedId, setSelectedId] = useState(() => researchAlias ? '' : new URLSearchParams(window.location?.search).get('project') || '');
-  const [spaceId, setSpaceId] = useState(() => researchAlias ? '' : new URLSearchParams(window.location?.search).get('workspace') || '');
+  const [initialSelection] = useState(() => initialWorkspaceSelection(window.location?.search || '', !!researchPanel));
+  const [researchAlias, setResearchAlias] = useState(initialSelection.research);
+  const [selectedId, setSelectedId] = useState(initialSelection.projectId);
+  const [spaceId, setSpaceId] = useState(initialSelection.workspaceId);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [nativeWorkspace, setNativeWorkspace] = useState<NativeWorkspace>();
   const [selectedWorker, setSelectedWorker] = useState('');
@@ -106,6 +111,12 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [writeError, setWriteError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const mutating = useRef(false);
+  useEffect(() => {
+    if (researchPanel || view !== 'board') return;
+    const params = new URLSearchParams(window.location?.search);
+    if (params.get('section') === 'inspect') void loadWorktreeInspector().catch(() => {});
+    else if (params.get('run') && !params.has('section')) void loadRunWorkbench().catch(() => {});
+  }, [researchPanel, view]);
   const project = researchPanel || researchAlias ? findResearchProject(projects ?? []) : selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
   const space = !researchPanel ? project?.workspaces?.find(item => item.id === spaceId) : undefined;
   const missingProject = Boolean(selectedId && projects !== null && !project);
@@ -289,8 +300,8 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
               channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
-        {creatingWorkspace && project && <CreateWorkspaceDialog projects={projects} initialProjectId={project.id} catalog={catalog}
-          busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} />}
+        {creatingWorkspace && project && <Suspense fallback={null}><CreateWorkspaceDialog projects={projects} initialProjectId={project.id} catalog={catalog}
+          busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} /></Suspense>}
       </>}
     </div>
   </main>;
@@ -557,7 +568,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     selectWorktree={inspectTask} selectAgent={mentionAgent} selectTool={selectTab} openChat={() => selectTab('room')} name={name}
     currentWorkspaceId={space?.id} selectWorkspace={openSpace} createWorkspace={createWorkspace}
     createBot={canManageChannels ? () => setBotEditor('new') : undefined} editBot={canManageChannels ? setBotEditor : undefined}>
-    {botEditor && <ProjectBotDialog key={botEditor} bot={project.bots?.find(bot => bot.id === botEditor)} project={project}
+    {botEditor && <Suspense fallback={null}><ProjectBotDialog key={botEditor} bot={project.bots?.find(bot => bot.id === botEditor)} project={project}
       busy={busy} commit={commit} refresh={refresh} routes={projectAgents} close={() => setBotEditor(undefined)} connect={(source, onError) => {
         if (source === 'api') return <AgentChannelsPanel channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} project={project}
           request={request} online={!busy} refresh={refresh} initialOpen />;
@@ -568,16 +579,16 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
             <WorkerForm project={project} deviceIds={selectedWorker && !workerIds.includes(selectedWorker) ? [] : workerIds} onlineIds={onlineIds}
               labels={{ ...labels, ...Object.fromEntries(catalog.map(agent => [agent.id, agent.name])) }} selected={selectedWorker} onSelect={setSelectedWorker}
               busy={busy} commit={(action, payload) => commit(action, payload, onError)} /></section></>;
-      }} />}
+      }} /></Suspense>}
     <div className="workspace-dock-region">
       <OrcaWorkspaceDock simple={!engineering} projectId={space ? project.id + '/' + space.id : project.id} primary={dock.primary} focusRequest={dock.focusRequest}
         openNative={legacyNative || tab === 'native'}
-        run={runCreating || (project.publications?.length ?? 0) > 0 ? <PublicationWorkbench key={`${runId}:${runExecution}`}
+        run={runCreating || (project.publications?.length ?? 0) > 0 ? <Suspense fallback={<p role="status">{t('正在打开作业…', 'Opening runs…')}</p>}><PublicationWorkbench key={`${runId}:${runExecution}`}
           project={project} agents={projectAgents} busy={busy} viewerId={viewerId} flowOwner={flowOwner}
           initialExecution={runExecution} selectedId={runId} select={openRun} name={name} commit={commitRoom} loadPatch={loadPatch}
           openSection={selectTab} request={request}
           externalNavigation={{ creating: runCreating, onCreatingChange: setRunCreating }}
-          attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} />
+          attachmentForRun={attachmentForRun} clearAttachment={() => setAttachmentForRun(undefined)} /></Suspense>
           : <section className="workspace-run-empty"><h3>{t('项目作业', 'Project runs')}</h3>
             <p className="collab-meta">{t(`执行节点在线 ${railAgents.filter(agent => agent.online && agent.group === 'device').length} / ${railAgents.filter(agent => agent.group === 'device').length}`,
               `Workers online ${railAgents.filter(agent => agent.online && agent.group === 'device').length} / ${railAgents.filter(agent => agent.group === 'device').length}`)}</p>
@@ -591,8 +602,8 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
             openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />
         </div>}
-        inspect={<OrcaWorktreeInspector key={inspection?.request} project={project} request={request}
-          selectedRunId={runId || undefined} selectedTaskId={inspection?.id} name={name} />}
+        inspect={<Suspense fallback={<p role="status">{t('正在打开工作树…', 'Opening worktrees…')}</p>}><OrcaWorktreeInspector key={inspection?.request} project={project} request={request}
+          selectedRunId={runId || undefined} selectedTaskId={inspection?.id} name={name} /></Suspense>}
         native={developerTools} mobileNative nativeTitle={t('开发工具', 'Developer tools')} />
     </div>
     {drawerVisited && <dialog ref={drawer} className="workspace-tool-drawer" aria-labelledby="workspace-drawer-title"

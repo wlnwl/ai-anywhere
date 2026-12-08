@@ -41,6 +41,12 @@ function PaneGlyph({ pane }: { pane: Pane }) {
   return <svg viewBox="0 0 16 16" aria-hidden="true" className="orca-pane-glyph"><path d={paneGlyph[pane]} /></svg>;
 }
 
+function VisitedToolPane({ visible, children }: { visible: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => { if (visible) setVisited(true); }, [visible]);
+  return visible || visited ? children : null;
+}
+
 function subscribeViewport(change: () => void) {
   const media = window.matchMedia?.(narrowQuery);
   media?.addEventListener('change', change);
@@ -331,7 +337,10 @@ function ProjectDock({ projectId, primary, simple = false, focusRequest = 0, ope
               </>}
             </div>)}
         </header>}
-        <div className="orca-dock-pane-content">{(id !== 'native' || geometry.panels.native || (simple && groups.includes('native'))) && content}</div>
+        <div className="orca-dock-pane-content">
+          {id === 'runs' || id === 'inspect' ? <VisitedToolPane visible={!!geometry.panels[id]}>{content}</VisitedToolPane>
+            : (id !== 'native' || geometry.panels.native || (simple && groups.includes('native'))) && content}
+        </div>
       </section>)}
       {geometry.dividers.map(divider => {
         const path = divider.path.join('/') || '/';
