@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="43" android:versionName="0.8.16">
+    package="local.ai.anywhere" android:versionCode="44" android:versionName="0.8.17">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <package android:name="com.wangzan101.mika"/>

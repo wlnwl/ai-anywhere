@@ -152,7 +152,7 @@ final class LocalShellUi {
         remoteEnabled = ok && remoteRequested && authenticated && !scope.isEmpty() && foreground && !destroyed;
         if (remoteEnabled) preferences.edit().putBoolean(remotePreferenceKey(scope), true).apply();
         renderRemoteControl();
-        if (sheet != null && !ok) sheet.setError("无法允许 Codex 请求，请确认已连接电脑且连接器已更新。");
+        if (sheet != null && !ok) sheet.setError("无法接收 Agent 请求，请确认已连接电脑且连接器已更新。");
     }
 
     void handleRemoteEvent(String event, JSONObject payload) {
@@ -193,7 +193,7 @@ final class LocalShellUi {
         }
         RemoteRequest remote = new RemoteRequest(id, execution, SystemClock.elapsedRealtime() + approvalMs, scope, registrationVersion, root);
         pendingApproval = remote;
-        DialogUi.Sheet prompt = ui.create("Codex 请求", root ? "以 Root 执行命令？" : "执行手机命令？",
+        DialogUi.Sheet prompt = ui.create("Agent 请求", root ? "以 Root 执行命令？" : "执行手机命令？",
                 root ? "命令将以手机 Root 权限运行。" : "命令以本 App 的权限启动，也可调用手机已授予 App 的 su。");
         approval = prompt;
         TextView code = ui.label(visibleCommand(requested));
@@ -226,11 +226,11 @@ final class LocalShellUi {
             String detail = remoteEnabled ? "已记住所选服务器、账号和电脑；每条命令仍需在手机前台确认。"
                     : enableRequestId != null ? "正在连接；可随时关闭。"
                     : "允许选择已保留；前台连接恢复后接收，每条命令仍需确认。";
-            remoteControl.addView(ui.actionLink("停止接收 Agent/Codex 请求", detail, this::disableRemote));
+            remoteControl.addView(ui.actionLink("停止接收 Agent 请求", detail, this::disableRemote));
             if (!remoteEnabled && enableRequestId == null && authenticated && foreground) {
-                remoteControl.addView(ui.actionLink("重试连接 Agent/Codex", "保留当前选择，重新注册这台手机。", this::registerRemote));
+                remoteControl.addView(ui.actionLink("重试连接 Agent", "保留当前选择，重新注册这台手机。", this::registerRemote));
             }
-        } else remoteControl.addView(ui.actionLink("允许 Agent/Codex 请求",
+        } else remoteControl.addView(ui.actionLink("允许 Agent 请求",
                 "为当前已认证的服务器、账号和电脑保存；每条命令仍需在手机前台确认。", this::enableRemote));
     }
 

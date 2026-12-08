@@ -61,9 +61,9 @@
 
 要查询 Mika，在安装了支持 `phone_status` 的 Mika 后先打开一次，再在 AI Anywhere 对话中发 `/手机 Mika`。点「读取 Mika 状态」，由本机 Root 管理器处理 AI Anywhere 的请求。结果区分助手的启动方式、运行状态和实际连接情况。设备缺少权限或读数时，预览会显示原因。这些聊天查询无需另开手机 Shell 面板。
 
-### 在 AI Anywhere 聊天里让 Codex 排查手机
+### 允许已授权电脑上的 Agent 请求手机 Shell
 
-在已选好电脑的 AI Anywhere 安卓端打开「手机 Shell」，点一次「允许 Agent/Codex 请求」。连接器确认接收后，手机会为当前服务器、账号和电脑记住选择。可以关闭面板并在 AI Anywhere 其他页面聊天。安装诊断工具后，可以从这台电脑的 Codex 会话或另一台 AI Anywhere 客户端发送「看看这部手机为什么卡，先查内存和存储」。收到电脑发来的 Shell 命令时，手机在前台显示命令和执行身份，点确认后结果会回到会话里。
+在已选好电脑的 AI Anywhere 安卓端打开「手机 Shell」，点一次「允许 Agent 请求」。连接器确认接收后，手机会为当前服务器、账号和电脑记住选择。可以关闭面板并在 AI Anywhere 其他页面聊天。安装诊断工具后，可以从这台电脑的 Codex 会话或另一台 AI Anywhere 客户端发送「看看这部手机为什么卡，先查内存和存储」。收到电脑发来的 Shell 命令时，手机在前台显示命令和执行身份，点确认后结果会回到会话里。
 
 在运行连接器的 Windows 电脑上，从项目根目录注册一次，随后打开新的 Codex 会话。
 
@@ -71,11 +71,11 @@
 codex mcp add anywhere_phone -- (Get-Command node).Source (Resolve-Path scripts/phone-diagnostics-mcp.mjs).Path
 ```
 
-`list_phones` 列出开放请求的设备。若有多部手机，用设备 ID 指定目标。`diagnose_phone` 的 `memory` 和 `storage` 检查用普通应用权限。选择 `battery`、`thermal` 或 `mika` 时，手机会请求 Root。电池温度以 0.1 °C 为单位；系统热状态和各传感器的温度见 `thermal`。选择 `mika` 时先打开含 `phone_status` 的 Mika 版本，然后可查看助手的启动方式、运行状态和是否已连接。Root 管理器分别管理 AI Anywhere 的诊断授权与 Mika 的助手启动授权。可随时在手机上点「停止接收 Agent/Codex 请求」。
+`list_phones` 列出开放请求的设备。若有多部手机，用设备 ID 指定目标。`diagnose_phone` 的 `memory` 和 `storage` 检查用普通应用权限。选择 `battery`、`thermal` 或 `mika` 时，手机会请求 Root。电池温度以 0.1 °C 为单位；系统热状态和各传感器的温度见 `thermal`。选择 `mika` 时先打开含 `phone_status` 的 Mika 版本，然后可查看助手的启动方式、运行状态和是否已连接。Root 管理器分别管理 AI Anywhere 的诊断授权与 Mika 的助手启动授权。可随时在手机上点「停止接收 Agent 请求」。
 
 - 输入区中的终端图标打开「手机 Shell」，可在本机执行命令并查看退出码和输出。每条命令使用独立进程，等待最多 30 秒，输出最多保留 32 KiB。
 - 手机已安装并配置 `su` 时，可以在面板里点「请求 Root 权限」。验证成功后，应用会记住本机手动 Shell 的 Root 选择。点击「关闭 Root」会保存关闭状态；系统 Root 权限仍由手机的 Root 管理器决定。
-- AI Anywhere 退到后台或连接中断时会暂停接收。重新打开应用并连接同一台电脑后会恢复之前的选择。其他电脑需分别开启；点「停止接收 Agent/Codex 请求」会保存关闭状态。取消或超时会尝试结束所启动的进程，命令已经拉起的其他后台进程可能继续运行。
+- AI Anywhere 退到后台或连接中断时会暂停接收。重新打开应用并连接同一台电脑后会恢复之前的选择。其他电脑需分别开启；点「停止接收 Agent 请求」会保存关闭状态。取消或超时会尝试结束所启动的进程，命令已经拉起的其他后台进程可能继续运行。
 
 需要使用更新后的 Windows 连接器。在电脑上从项目根目录运行以下命令。第一个列出已开启接收的手机，第二个让手机确认并执行 Root 身份检查，返回的 UID 为 `0` 时表示取得 Root 权限。
 
