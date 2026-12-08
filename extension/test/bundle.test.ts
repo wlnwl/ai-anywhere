@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
+import { builtScript } from './built-script.js';
 import { WebSocket } from 'ws';
 import { parseHTML } from 'linkedom';
 import { createBridgeServer } from '../../src/server/server.js';
@@ -18,6 +18,7 @@ const extensionId = 'a'.repeat(32);
 const popup = `chrome-extension://${extensionId}/popup.html`;
 const TOKEN = 'browser-integration-test-connector-token-123456';
 
+const bundledWorker = builtScript('background');
 async function harness(t: test.TestContext) {
   let duringSessionsList: (() => void | Promise<void>) | undefined;
   let duringNavigation: (() => void | Promise<void>) | undefined;
@@ -86,6 +87,9 @@ async function harness(t: test.TestContext) {
   let nextRedirect: string | undefined;
   let nextPageLoading = false;
   let onActionClicked!: (tab: Frame) => void;
+  let install!: () => void;
+  let onContextClick!: (info: Frame, tab: Frame) => void;
+  const menus: Frame[] = [];
   const openedPanels: Frame[] = [];
   const intervals = new Set<ReturnType<typeof setInterval>>();
   const sockets: WebSocket[] = [];
@@ -165,9 +169,11 @@ async function harness(t: test.TestContext) {
       },
     },
     storage: { local, session },
+    contextMenus: { create: (options: Frame) => menus.push(options),
+      onClicked: { addListener: (handler: typeof onContextClick) => { onContextClick = handler; } } },
     sidePanel: { open: async (options: Frame) => { openedPanels.push(options); } },
     action: { onClicked: { addListener: (callback: typeof onActionClicked) => { onActionClicked = callback; } }, setBadgeText: async (value: Frame) => { badges.push(value); }, setBadgeBackgroundColor: async () => {}, setTitle: async () => {} },
-    runtime: { id: extensionId, getManifest: () => ({ version: '0.2.1', version_name: 'fixture-build' }), getURL: (path: string) => `chrome-extension://${extensionId}/${path}`, onMessage: { addListener: (listener: typeof onMessage) => { onMessage = listener; } } },
+    runtime: { id: extensionId, onInstalled: { addListener: (handler: typeof install) => { install = handler; } }, getManifest: () => ({ version: '0.2.1', version_name: 'fixture-build' }), getURL: (path: string) => `chrome-extension://${extensionId}/${path}`, onMessage: { addListener: (listener: typeof onMessage) => { onMessage = listener; } } },
     tabs: { query: async () => [{ id: activeTab, windowId: 1, active: true, url: pages.get(activeTab)!.url }],
       getZoom: async (id: number) => zooms.get(id) ?? 1,
       getZoomSettings: async (id: number) => zoomSettings.get(id) ?? { mode: 'automatic', scope: 'per-origin' },
@@ -200,7 +206,7 @@ async function harness(t: test.TestContext) {
   class BrowserSocket extends WebSocket {
     constructor(url: string) { super(url, { origin: `chrome-extension://${extensionId}` }); sockets.push(this); }
   }
-  const workerSource = await readFile('extension/dist/background.js', 'utf8');
+  const workerSource = await bundledWorker;
   const startWorker = () => {
     const generation = ++workerGeneration;
     const context = createContext({ chrome, URL, crypto, TextEncoder, TextDecoder, WebSocket: BrowserSocket, AbortController,
@@ -227,6 +233,7 @@ async function harness(t: test.TestContext) {
     onSessionList: (callback: () => void | Promise<void>) => { duringSessionsList = callback; },
     onNavigation: (callback: () => void | Promise<void>) => { duringNavigation = callback; },
     openPanel: (windowId: number) => onActionClicked({ id: activeTab, windowId }), openedPanels,
+    install: () => install(), menus, contextClick: (info: Frame, windowId: number) => onContextClick(info, { windowId }),
     pairUrl: `${origin}/#pair=${encodeBrowserPairingCredential(pairing.credential)}`, origin,
     local, session, badges, document, clicks: () => clicks, injections: () => injections,
     setHitTest: (callback: typeof hitTest) => { hitTest = callback; },
@@ -1050,4 +1057,29 @@ test('old ordinary children are closed and revoked while root, manual, pinned an
   for (const id of [1, manual, pinned.target.tabId, edited.target.tabId, ...ordinary.slice(-5).map(b => b.target.tabId)]) assert.ok(h.pages.has(id));
   assert.equal(h.broker.listPages('task-a', 'turn-cleanup').total, 8);
   assert.equal(h.activeTab(), ordinary.at(-1)!.target.tabId);
+});
+
+test('native selection menu opens the originating window and queues distinct quoted selections without authorizing the page', async t => {
+  const h = await harness(t);
+  h.install();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.menus)), [{ id: 'quote-to-research-room', title: '引用到资料聊天室', contexts: ['selection'],
+    documentUrlPatterns: ['http://*/*', 'https://*/*'] }]);
+  const info = { menuItemId: 'quote-to-research-room', selectionText: '原文 \n 第二行', pageUrl: 'https://example.com/story' };
+  await h.local.set({panelOrigin: h.origin});
+  await h.session.set({ ['research:7:viewer:' + h.origin]: 'owner-id' });
+  h.contextClick(info, 7);
+  assert.equal(h.openedPanels.length, 1, 'open synchronously in the native click');
+  h.contextClick({...info, frameUrl: 'https://embed.example/frame'}, 8);
+  h.contextClick({...info, pageUrl: 'chrome://settings'}, 7);
+  h.contextClick({...info, menuItemId: 'other-menu'}, 7);
+  await new Promise(resolve => setImmediate(resolve));
+  const captured = Object.entries(h.session.values).filter(([key]) => key.includes(':quote:')).map(([, value]) => value);
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0].text, info.selectionText);
+  assert.equal(captured[0].accountId, 'owner-id');
+  assert.equal(captured[0].url, info.pageUrl);
+  assert.equal(captured[1].url, 'https://embed.example/frame');
+  assert.equal(captured[1].accountId, '');
+  assert.notEqual(captured[0].id, captured[1].id);
+  assert.equal(h.injections(), 0);
 });

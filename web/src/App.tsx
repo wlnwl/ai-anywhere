@@ -218,7 +218,9 @@ function storeSessionAttention(environmentId: string, value: SessionAttentionSta
 }
 
 
-export default function App({ initialPairingInput = null, workspacePage = false }: { initialPairingInput?: string | null; workspacePage?: boolean } = {}) {
+export default function App({ initialPairingInput = null, workspacePage = false, researchPanel }: {
+  initialPairingInput?: string | null; workspacePage?: boolean; researchPanel?: { origin: string; channel: string } | null
+} = {}) {
   const [pairingCredential, setPairingCredential] = useState<BrowserPairingCredential | null>(null);
   const [pairingInput, setPairingInput] = useState(initialPairingInput || '');
   const [pairingError, setPairingError] = useState('');
@@ -2627,6 +2629,7 @@ export default function App({ initialPairingInput = null, workspacePage = false 
     </section></main>;
     return <Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
       <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestCollaboration} revision={collaborationRevision} relayOnline={relayOnline}
+        researchPanel={researchPanel ? { ...researchPanel, accountId: teamAuth?.account?.id ?? '' } : undefined}
         view={collaborationView} setView={view => {
           const url = new URL(window.location.href);
           if (view === 'board') url.searchParams.delete('view');

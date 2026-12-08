@@ -1,6 +1,8 @@
 import './sidepanel.css';
 import { SIDEPANEL_PATH, parseSidePanelSession, type SidePanelSession } from '../../src/shared/sidepanel.js';
 import { BROWSER_LINK_REQUEST, BROWSER_LINK_RESPONSE } from '../../src/shared/browser-link.js';
+import { RESEARCH_READY, RESEARCH_QUOTE, RESEARCH_ACK, RESEARCH_ERROR } from '../../src/shared/research-quote.js';
+import { quotePrefix, roomViewKey, viewerKey, type PendingQuote } from './research-inbox.js';
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const frame = element<HTMLIFrameElement>('chat');
@@ -26,6 +28,11 @@ let linkSupported = false;
 let linkSent = '';
 let lastAutoAttempt = 0;
 let autoAttempts = 0;
+let research = false;
+let quote: PendingQuote | undefined;
+let viewer = '';
+let inboxRevision = 0;
+let quoteError = '';
 
 function serverOrigin(input: string) {
   const url = new URL(input.trim());
@@ -47,7 +54,7 @@ function render() {
   const binding = state.binding;
   const sameSession = binding && selected && binding.environmentId === selected.environmentId && binding.threadId === selected.threadId;
   const authorized = Boolean(connected && state.connected && sameSession && state.currentManaged && pageAvailable);
-  grant.hidden = !channel || !element('setup').hidden;
+  grant.hidden = research || !channel || !element('setup').hidden;
   grant.disabled = busy || state.connecting === true || !selected || !pageAvailable || authorized;
   grant.textContent = state.connecting ? '正在连接…' : !connected ? '重新连接' : authorized ? '已授权' : '授权当前页';
   grant.classList.toggle('authorized', authorized);
@@ -74,6 +81,10 @@ function render() {
   element('browser-status').textContent = status;
   element('browser-status').hidden = !status;
   element('frame-error').hidden = !channel || Date.now() - (lastSeen || loadedAt) < 15_000;
+  element('room-switch').hidden = !channel;
+  element('room-switch').textContent = research ? '返回直聊' : '资料聊天室';
+  element('quote-issue').hidden = !research || !quoteError;
+  element('quote-error').textContent = quoteError;
 }
 
 function loadChat(origin: string) {
@@ -81,9 +92,10 @@ function loadChat(origin: string) {
   channel = crypto.randomUUID().replaceAll('-', '');
   selection = null; sequence = 0; lastSeen = 0; loadedAt = Date.now(); operationError = '';
   chatAuthenticated = false; linkSupported = false; linkSent = ''; autoAttempts = 0; lastAutoAttempt = 0;
-  frame.src = `${origin}${SIDEPANEL_PATH}?extensionId=${chrome.runtime.id}&channel=${channel}`;
+  viewer = ''; quoteError = '';
+  frame.src = `${origin}${SIDEPANEL_PATH}?extensionId=${chrome.runtime.id}&channel=${channel}${research ? '&view=research&section=room' : ''}`;
   element('setup').hidden = true;
-  element('browser-bar').hidden = false;
+  element('browser-bar').hidden = research;
   element('frame-wrap').hidden = false;
   element('settings').textContent = '服务器地址';
   element('browser-settings').hidden = false;
@@ -91,10 +103,79 @@ function loadChat(origin: string) {
   render();
 }
 
+async function readInbox(openRequested = false) {
+  if (windowId === undefined) return;
+  const rev = ++inboxRevision;
+  const items = await chrome.storage.session.get(null);
+  if (rev !== inboxRevision) return;
+  const prefix = quotePrefix(windowId);
+  const pending = Object.entries(items).filter(([k]) => k.startsWith(prefix)).map(([, v]) => v as PendingQuote)
+    .filter(q => !q.origin || q.origin === relayOrigin).sort((a, b) => a.createdAt - b.createdAt)[0];
+  if (pending?.id !== quote?.id) quoteError = '';
+  quote = pending;
+  const next = items[roomViewKey(windowId)] === true;
+  const navigate = next !== research || (openRequested && next && (!element('setup').hidden || Date.now() - lastSeen > 5000));
+  research = next;
+  if (navigate && relayOrigin) loadChat(relayOrigin);
+  render();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || windowId === undefined) return;
+  const keys = Object.keys(changes);
+  const prefix = quotePrefix(windowId);
+  if (keys.includes(roomViewKey(windowId)) || keys.some(key => key.startsWith(prefix))) {
+    void readInbox(keys.some(key => key.startsWith(prefix) && changes[key].newValue));
+  }
+});
+
+element('room-switch').onclick = () => {
+  closeMenu();
+  if (windowId !== undefined) void chrome.storage.session.set({ [roomViewKey(windowId)]: !research });
+};
+element('discard-quote').onclick = () => {
+  if (windowId !== undefined && quote) void chrome.storage.session.remove(quotePrefix(windowId) + quote.id);
+};
+
+async function deliverQuote(item: PendingQuote, accountId: string, expectedChannel: string) {
+  if (windowId === undefined || (item.origin && item.origin !== relayOrigin)) return;
+  if (!item.accountId || !item.origin) {
+    // Bind before posting: a lost acknowledgement must never replay a quote into a different account.
+    const bound = { ...item, origin: relayOrigin, accountId };
+    await chrome.storage.session.set({ [quotePrefix(windowId) + item.id]: bound });
+    if (quote?.id === item.id) quote = bound;
+  }
+  if (!research || quote?.id !== item.id || channel !== expectedChannel || viewer !== accountId) return;
+  const { id, text, url } = item;
+  frame.contentWindow?.postMessage({ type: RESEARCH_QUOTE, channel, accountId, quote: { id, text, url } }, relayOrigin);
+}
+
 // Web can publish selection and answer our outstanding association challenge.
 // It cannot choose a page, grant consent, or dispatch arbitrary runtime messages.
 window.addEventListener('message', (event) => {
   if (!channel || event.source !== frame.contentWindow || event.origin !== relayOrigin) return;
+  if (research) {
+    const data = event.data;
+    if (windowId === undefined || !data || data.channel !== channel || typeof data.accountId !== 'string' || !data.accountId) return;
+    if (data.type === RESEARCH_READY) {
+      lastSeen = Date.now();
+      if (data.accountId !== viewer) {
+        viewer = data.accountId;
+        void chrome.storage.session.set({ [viewerKey(windowId, relayOrigin)]: viewer });
+      }
+      if (quote) {
+        if (quote.accountId && quote.accountId !== viewer) quoteError = '此引用属于其他团队账号。请切回原账号，或放弃本条引用。';
+        else {
+          void deliverQuote(quote, viewer, channel);
+        }
+      }
+      render();
+    } else if (quote && viewer === data.accountId && (!quote.accountId || quote.accountId === viewer) && data.id === quote.id) {
+      if (data.type === RESEARCH_ACK) void chrome.storage.session.remove(quotePrefix(windowId) + quote.id);
+      if (data.type === RESEARCH_ERROR && typeof data.message === 'string') { quoteError = data.message; render(); }
+    }
+    return;
+  }
   if (event.data?.type === BROWSER_LINK_RESPONSE) {
     if (!chatAuthenticated || event.data.channel !== channel || !state.linkRequest
       || event.data.requestId !== state.linkRequest.requestId || state.linkRequest.channel !== channel) return;
@@ -172,7 +253,7 @@ element('settings').onclick = () => {
   const opening = !channel || element('setup').hidden;
   element('setup').hidden = !opening;
   element('frame-wrap').hidden = opening || !channel;
-  element('browser-bar').hidden = opening || !channel;
+  element('browser-bar').hidden = opening || !channel || research;
   element('settings').textContent = opening && channel ? '返回聊天' : '服务器地址';
   render();
   if (opening) address.focus();
@@ -191,7 +272,7 @@ element<HTMLFormElement>('open-form').onsubmit = (event) => {
   void permission.then(async (allowed) => {
     if (!allowed) throw new Error('需要允许访问你的 Anywhere 站点，才能在侧栏打开聊天并复用 Web 配对。');
     await chrome.storage.local.set({ panelOrigin: origin });
-    address.value = origin; loadChat(origin);
+    address.value = origin; loadChat(origin); await readInbox();
   }).catch((error) => { element('setup-error').textContent = error instanceof Error ? error.message : '打开失败，请重试'; })
     .finally(() => { busy = false; element<HTMLButtonElement>('open-chat').disabled = false; render(); });
 };
@@ -245,7 +326,11 @@ void (async () => {
   try {
     const origin = serverOrigin(String(saved.panelOrigin || saved.origin || ''));
     address.value = origin;
-    if (await chrome.permissions.contains({ origins: [`${origin}/*`] })) loadChat(origin);
+    if (await chrome.permissions.contains({ origins: [`${origin}/*`] })) {
+      relayOrigin = origin;
+      await readInbox();
+      if (!channel) loadChat(origin);
+    }
   } catch { /* First run stays on the setup screen. */ }
   await refresh();
   setInterval(() => { void refresh(); render(); }, 1500);

@@ -3,6 +3,7 @@ import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type Co
 import { defaultRoomResponders } from '../../src/shared/agent-mentions';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { CollaborationRoom, type RoomAgent } from './collaboration-room';
+import { findResearchProject, type ResearchPanel } from './research-room-draft';
 import { publicationIssue } from './room-publication';
 import { PublicationWorkbench } from './publication-workbench';
 import { OrcaWorkspaceDock } from './orca-workspace-dock';
@@ -36,7 +37,7 @@ type BoardView = 'board' | 'local' | 'api' | 'botark';
 type NativeWorkspace = { projectId: string; taskId?: string; workspaceId?: string };
 type DockPane = 'runs' | 'room' | 'inspect' | 'native';
 type ProjectSection = DockPane | 'tasks' | 'files' | 'settings';
-type BoardProps = Devices & { hostRequest?: HostRequest; view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
+type BoardProps = Devices & { hostRequest?: HostRequest; researchPanel?: ResearchPanel; view: BoardView; setView: (view: BoardView) => void; isOwner: boolean; request: Request; revision: number; relayOnline: boolean; onClose: () => void };
 
 function errorLabel(err: unknown) {
   const code = err instanceof Error ? err.message : String(err);
@@ -83,7 +84,7 @@ function errorLabel(err: unknown) {
   return code;
 }
 
-export default function CollaborationBoard({ request, hostRequest, revision, relayOnline, deviceIds, onlineIds, labels, onClose, view, setView, isOwner }: BoardProps) {
+export default function CollaborationBoard({ request, hostRequest, researchPanel, revision, relayOnline, deviceIds, onlineIds, labels, onClose, view, setView, isOwner }: BoardProps) {
   const [projects, setProjects] = useState<CollabProject[] | null>(null);
   const [viewerId, setViewerId] = useState<string>();
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -103,8 +104,8 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
   const [writeError, setWriteError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const mutating = useRef(false);
-  const project = selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
-  const space = project?.workspaces?.find(item => item.id === spaceId);
+  const project = researchPanel ? findResearchProject(projects ?? []) : selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
+  const space = !researchPanel ? project?.workspaces?.find(item => item.id === spaceId) : undefined;
   const missingProject = Boolean(selectedId && projects !== null && !project);
 
   function selectProject(id: string) {
@@ -140,7 +141,7 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
   }
 
   useEffect(() => {
-    if (!selectedId && project && window.location?.href) selectProject(project.id);
+    if (project && window.location?.href && (!selectedId || (researchPanel && selectedId !== project.id))) selectProject(project.id);
   }, [selectedId, project?.id]);
 
   useEffect(() => {
@@ -199,7 +200,9 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
     if (created) { selectProject(created.id); setCreating(false); }
   }
 
-  return <main className="collab-board workspace-page" data-workspace-view={view} aria-labelledby="collab-title">
+  const researchUnavailable = researchPanel && (!project || !researchPanel.accountId || researchPanel.accountId !== viewerId);
+  return <main className="collab-board workspace-page" data-workspace-view={view} aria-label={researchPanel ? '资料聊天室' : undefined} aria-labelledby={researchPanel ? undefined : 'collab-title'}>
+    {!researchPanel &&
     <header className="collab-head"><div className="workspace-head-inner">
       <div className="workspace-brand"><BrandMark className="workspace-brand-mark" size={24} />
         <span className="workspace-brand-name">AI Anywhere</span>
@@ -228,13 +231,16 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
           <span aria-hidden="true">←</span><span className="workspace-back-label">{t('返回直聊', 'Direct chat')}</span>
         </a>
       </div>
-    </div></header>
+    </div></header>}
     <div className="collab-body">
       {!relayOnline && <p role="status">{t('正在重新连接中继…', 'Reconnecting to the relay…')}</p>}
       {readError && <div role="alert" className="collab-error">{readError} <button type="button" disabled={!relayOnline} onClick={() => setRefresh(value => value + 1)}>{t('重新加载', 'Reload')}</button></div>}
       {writeError && <p role="alert" className="collab-error">{writeError}</p>}
       {projects === null && !readError && <p role="status">{t('正在读取项目…', 'Loading projects…')}</p>}
-      {projects !== null && <>
+      {projects !== null && researchUnavailable && <p role="status">{!researchPanel.accountId || researchPanel.accountId !== viewerId
+        ? t('请登录资料项目所在的团队账号。', 'Sign in to the team that owns the research room.')
+        : t('未找到唯一的资料聊天室。请先在工作台确认资料项目。', 'Cannot identify a single research room. Check the research project in the workspace.')}</p>}
+      {projects !== null && !researchUnavailable && <>
         {view !== 'board' && <nav className="collab-connect-nav" aria-label={t('Agent 接入方式', 'Agent connection type')}>
           <button type="button" aria-pressed={view === 'local'} onClick={() => setView('local')}>{t('本地 Agent', 'Local agent')}</button>
           {canManageChannels && <button type="button" aria-pressed={view === 'api'} onClick={() => setView('api')}>{t('模型 API', 'Model API')}</button>}
@@ -266,10 +272,10 @@ export default function CollaborationBoard({ request, hostRequest, revision, rel
                 onlineIds={onlineIds} labels={{...labels, ...Object.fromEntries(catalog.map(c => [c.id, c.name]))}}
                 busy={busy} commit={commit} selected={selectedWorker} onSelect={setSelectedWorker} />
             </section>
-          : view === 'board' && spaceId && !space ? <section role="status" className="collab-section">
+          : view === 'board' && !researchPanel && spaceId && !space ? <section role="status" className="collab-section">
             <h3>{t('工作区不可用', 'Workspace unavailable')}</h3>
             <button onClick={() => openWorkspace(project.id, '')}>{t('返回项目聊天室', 'Return to project chat')}</button>
-          </section> : view === 'board' && <ProjectWorkspace key={JSON.stringify([project.id,spaceId])} project={project} space={space} flowOwner={isOwner} writeError={writeError}
+          </section> : view === 'board' && <ProjectWorkspace key={JSON.stringify([project.id,spaceId])} project={project} space={space} researchPanel={researchPanel} flowOwner={isOwner} writeError={writeError}
               openSpace={id => openWorkspace(project.id, id)} createWorkspace={() => setCreatingWorkspace(true)} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
@@ -315,7 +321,8 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, space, flowOwner, writeError, openSpace, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
+function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
+  researchPanel?: ResearchPanel;
   hostRequest?: HostRequest;
   flowOwner: boolean;
   writeError: string;
@@ -528,6 +535,10 @@ function ProjectWorkspace({ project, space, flowOwner, writeError, openSpace, cr
     setTab(dock.primary);
     writeLocation(dock.primary, runId, runExecution);
   }
+  if (researchPanel) return <div className="workspace-room-pane">
+    <CollaborationRoom project={project} viewerId={viewerId} memberName={name} agents={roomAgents} researchPanel={researchPanel}
+      busy={busy} commit={commitRoom} loadPatch={loadPatch} request={request} />
+  </div>;
   const developerTools = <WorkspaceDeveloperTools key={JSON.stringify([project.id, space?.id])} project={project} space={space} requestHost={hostRequest}
     onlineIds={onlineIds} knownIds={deviceIds} name={name} legacy={nativeWorkspace && <OrcaNativeTools projectId={project.id}
       workspaceId={nativeWorkspace.workspaceId} taskId={nativeWorkspace.taskId} request={request} onShowWorktree={() => selectTab('inspect')} />} />;

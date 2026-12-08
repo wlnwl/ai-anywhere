@@ -1,14 +1,17 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { MessageMarkdown } from './message-markdown';
 import { RoomReplyProgress } from './room-reply-progress';
+import { RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
+import { RESEARCH_ACK, RESEARCH_ERROR, RESEARCH_QUOTE, RESEARCH_READY, parseResearchQuote } from '../../src/shared/research-quote';
+import { appendResearchQuote, isResearchProject, readResearchDraft, writeResearchDraft, type ResearchPanel } from './research-room-draft';
 
 export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean; publicationRead?: boolean; bot?: { routeId: string } };
 
@@ -21,13 +24,14 @@ type RoomProps = {
   memberName?(id: string): string;
   loadPatch?(taskId: string): Promise<string>;
   commit(action: string, payload: Record<string, unknown>): Promise<CollabProject | undefined>;
-  assign(text: string, deviceId?: string): void;
-  configure(): void;
+  assign?(text: string, deviceId?: string): void;
+  configure?(): void;
   connectPersonal?: () => void;
   openRun?(id: string, section?: 'execution'): void;
   useAttachment?(file: RoomAttachment): void;
   request?: RoomAttachmentRequest;
   requestedMention?: { id: string };
+  researchPanel?: ResearchPanel;
 };
 
 const timeFormat = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -43,18 +47,36 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention }: RoomProps) {
+function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
-  const [text, setText] = useState(() => {
+  const persistentDraft = !!draftKey && !space && isResearchProject(project);
+  const [text, setDraftText] = useState(() => {
+    if (persistentDraft) { try { return readResearchDraft(draftKey).text; } catch { /* Try the existing session draft. */ } }
     try { return (draftKey && window.sessionStorage?.getItem(draftKey)) || ''; } catch { return ''; }
   });
-  useEffect(() => {
+  function setText(next: string) {
+    setDraftText(next);
     if (!draftKey) return;
     try {
-      if (text) window.sessionStorage?.setItem(draftKey, text);
+      if (persistentDraft) writeResearchDraft(draftKey, next);
+      else if (next) window.sessionStorage?.setItem(draftKey, next);
       else window.sessionStorage?.removeItem(draftKey);
     } catch { /* Storage may be unavailable in private browsing. */ }
-  }, [draftKey, text]);
+  }
+  useEffect(() => {
+    if (!persistentDraft) return;
+    const sync = () => {
+      try {
+        const saved = readResearchDraft(draftKey);
+        if (window.localStorage.getItem(draftKey) === null && saved.text) writeResearchDraft(draftKey, saved.text);
+        setDraftText(saved.text);
+      } catch { /* Keep the current editor if storage is unavailable. */ }
+    };
+    const changed = (event: StorageEvent) => { if (event.key === draftKey || event.key === null) sync(); };
+    sync();
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, [draftKey, persistentDraft]);
   const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const attachmentAccess = useRoomAttachmentAccess(project.id, request);
@@ -75,6 +97,33 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const [activeChoice, setActiveChoice] = useState(0);
   const sent = useRef({ signature: '', id: '', at: 0 });
   const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!researchPanel || !persistentDraft || busy || sending || viewerId !== researchPanel.accountId) return;
+    const { origin, channel, accountId } = researchPanel;
+    const post = (type: string, fields: Record<string, string> = {}) =>
+      window.parent.postMessage({ type, channel, accountId, ...fields }, origin);
+    const receive = (event: MessageEvent) => {
+      if (event.source !== window.parent || event.origin !== origin || event.data?.type !== RESEARCH_QUOTE ||
+        event.data.channel !== channel || event.data.accountId !== accountId) return;
+      const quote = parseResearchQuote(event.data.quote);
+      if (!quote) return;
+      try {
+        setDraftText(appendResearchQuote(draftKey, quote));
+        setBrowsingFiles(false); setPublishing(false); setShowShortcuts(false); setDraft(null);
+        requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(input.current.value.length, input.current.value.length); });
+        post(RESEARCH_ACK, { id: quote.id });
+      } catch (error) {
+        post(RESEARCH_ERROR, { id: quote.id, message: error instanceof Error && error.message === 'draft_too_long'
+          ? t(`草稿连同引用最多 ${COLLAB_ROOM_MAX_TEXT} 字，请缩短草稿或选文。`, `Draft and quote must fit within ${COLLAB_ROOM_MAX_TEXT} characters.`)
+          : t('无法保存引用，请检查浏览器存储后重试。', 'Could not save the quote. Check browser storage and retry.') });
+      }
+    };
+    window.addEventListener('message', receive);
+    const ready = () => post(RESEARCH_READY);
+    ready();
+    const timer = window.setInterval(ready, 2000);
+    return () => { window.removeEventListener('message', receive); window.clearInterval(timer); };
+  }, [draftKey, researchPanel?.channel, researchPanel?.origin, researchPanel?.accountId, persistentDraft, viewerId, busy, sending]);
   const handledMention = useRef<RoomProps['requestedMention']>(undefined);
   const timeline = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -265,10 +314,44 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     requestAnimationFrame(() => field.setSelectionRange(start + sample.length, start + sample.length));
   }
 
+  const [messageMenu, setMessageMenu] = useState<RoomMenuTarget | null>(null);
+  const [menuStatus, setMenuStatus] = useState('');
+  const closeMessageMenu = useCallback(() => setMessageMenu(null), []);
+  useEffect(() => {
+    if (!menuStatus) return;
+    const timer = window.setTimeout(() => setMenuStatus(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [menuStatus]);
+  function openMessageMenu(event: MouseEvent<HTMLElement>, message: typeof messages[number], author: string, content: string, deviceId?: string) {
+    const discussion = [message.authorName + '\n' + message.text];
+    for (const reply of replies.get(message.id) ?? []) {
+      if (reply.result) discussion.push((reply.roomAgentName || memberName?.(reply.targetDeviceId || '') || 'Agent') + '\n' + reply.result);
+    }
+    const target = roomMenuTarget(event, author, content, discussion.join('\n\n'), deviceId);
+    if (target) { setMenuStatus(''); setMessageMenu(target); }
+  }
+  async function copyRoomText(value: string) {
+    try { await navigator.clipboard.writeText(value); setMenuStatus(t('已复制。', 'Copied.')); }
+    catch { setMenuStatus(t('复制失败，请检查浏览器的剪贴板权限。', 'Copy failed. Check clipboard access.')); }
+  }
+  function quoteRoomText() {
+    if (!messageMenu) return;
+    const block = [messageMenu.author, ...messageMenu.excerpt.split(/\r?\n/)].map(line => '> ' + line).join('\n');
+    const next = text ? text + '\n\n' + block : block;
+    if (next.length > COLLAB_ROOM_MAX_TEXT) {
+      setMenuStatus(t('引用后会超过草稿字数上限，请缩短选文。', 'The excerpt exceeds the draft limit. Select a shorter passage.'));
+      return;
+    }
+    setText(next);
+    requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(next.length, next.length); });
+  }
   return <section className="project-room" aria-label={t('项目聊天室', 'Project chat room')}>
+    {messageMenu && <RoomMessageMenu target={messageMenu} close={closeMessageMenu} copy={copyRoomText} quote={quoteRoomText}
+      canQuote={!sending && !publishing && !browsingFiles}
+      assign={assign ? () => assign(messageMenu.excerpt, messageMenu.deviceId) : undefined} />}
     <div className={'room-conversation' + (browsingFiles ? ' room-browsing-files' : '')}>
       <header className="room-heading"><div><span className="room-hash" aria-hidden="true">#</span>
-        <h3>{space?.name ?? t('共同聊天室', 'Shared chat')}</h3></div>
+        <h3>{space?.name ?? (isResearchProject(project) ? project.name : t('共同聊天室', 'Shared chat'))}</h3></div>
         <div className="room-header-actions"><button type="button" ref={publishButton} disabled={publishing || busy || sending || uploading}
           aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>
           <button type="button" ref={historyButton} aria-expanded={browsingFiles} aria-controls={browsingFiles ? historyId : undefined}
@@ -276,6 +359,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           <button type="button" className="room-show-people" aria-expanded={showPeople} aria-controls={peopleId} onClick={() => setShowPeople(!showPeople)}>
             {t('参与 Agent', 'Agents')} · {agents.length}</button></div>
       </header>
+      {menuStatus && <p role="status" className="room-menu-status">{menuStatus}</p>}
       {browsingFiles && <RoomAttachmentHistory id={historyId} messages={messages} access={attachmentAccess}
         jump={closeHistory} close={() => closeHistory()} useInTask={useAttachment} />}
       <div ref={timeline} className="room-history" role="log" aria-label={t('讨论记录', 'Conversation history')} aria-live="polite"
@@ -310,11 +394,12 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
-          <div className="room-post">
+          <div className="room-post" tabIndex={persistentDraft && message.text ? 0 : undefined}
+            onContextMenu={persistentDraft ? event => openMessageMenu(event, message, message.authorName, message.text) : undefined}>
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
             <div className="room-post-body"><div className="room-byline"><strong>{message.authorName}</strong>
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
-              {message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
+              {assign && message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
               {message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
               {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}
             </div>
@@ -323,12 +408,13 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
-            return <div key={reply.id} className="room-post room-response">
+            return <div key={reply.id} className="room-post room-response" tabIndex={persistentDraft && reply.result ? 0 : undefined}
+              onContextMenu={persistentDraft ? event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined) : undefined}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
                 <span className="room-role">Agent</span>
                 <time dateTime={new Date(reply.updatedAt).toISOString()}>{timeFormat.format(reply.updatedAt)}</time>
-                {reply.status === 'completed' && reply.result && <button type="button" className="room-assign" onClick={() => assign(reply.result, reply.targetDeviceId ?? undefined)}>{t('分配为任务', 'Create task')}</button>}</div>
+                {assign && reply.status === 'completed' && reply.result && <button type="button" className="room-assign" onClick={() => assign(reply.result, reply.targetDeviceId ?? undefined)}>{t('分配为任务', 'Create task')}</button>}</div>
                 {reply.roomParentTaskId && <div className="room-invitation"><strong>{reply.roomReturnForTaskId
                   ? t(`${reply.roomCallerName || 'Agent'} 回传给 ${name}`, `${reply.roomCallerName || 'Agent'} returned this to ${name}`)
                   : t(`由 ${reply.roomCallerName || 'Agent'} 邀请`, `Invited by ${reply.roomCallerName || 'Agent'}`)}</strong>
@@ -458,7 +544,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           <span className="room-select-marker" aria-hidden="true">{selected.includes(agent.id) ? '✓' : '+'}</span>
         </button>)}
       </details>)}</div>
-      {!agents.length && <button type="button" onClick={configure}>{t('配置项目 Agent', 'Configure project agents')}</button>}
+      {!agents.length && configure && <button type="button" onClick={configure}>{t('配置项目 Agent', 'Configure project agents')}</button>}
       {connectPersonal && <button type="button" onClick={connectPersonal}>{t('连接 BotArk 助手', 'Connect a BotArk assistant')}</button>}
     </aside>
   </section>;

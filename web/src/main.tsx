@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { sidePanelTarget } from '../../src/shared/sidepanel';
 import { t } from './i18n';
 import { takePairingInput } from './pairing-input';
 import { initializeAppearance } from './appearance';
@@ -11,7 +12,9 @@ import './direct-chat-layout.css';
 import './session-sidebar.css';
 import './chat-outline.css';
 
-const workspacePage = /^\/workspace\/?$/.test(location.pathname);
+const researchPanel = window !== window.parent && new URLSearchParams(location.search).get('view') === 'research'
+  ? sidePanelTarget(location) : null;
+const workspacePage = !!researchPanel || /^\/workspace\/?$/.test(location.pathname);
 initializeAppearance(workspacePage);
 installViewportMetrics();
 void removeObsoleteWorkers().catch(() => undefined);
@@ -23,7 +26,7 @@ const initialPairingInput = takePairingInput(location, history, pairingStorage);
 if (workspacePage) document.title = 'AI Anywhere · ' + t('协作工作台', 'Team workspace');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App initialPairingInput={initialPairingInput} workspacePage={workspacePage} />
+    <App initialPairingInput={initialPairingInput} workspacePage={workspacePage} researchPanel={researchPanel} />
   </StrictMode>,
 );
 

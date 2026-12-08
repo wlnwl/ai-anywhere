@@ -9,6 +9,7 @@ import { ManagedTabLifecycle } from './managed-tab-lifecycle.js';
 import { inspectCreatedTab, openManagedTab } from './managed-tabs.js';
 import { releaseDebugger, releaseAllDebuggers, onDebuggerCancellation } from './debugger-session.js';
 import { sitePattern } from './site-permission.js';
+import { captureQuote, QUOTE_MENU } from './research-inbox.js';
 import { canRetireTab } from './tab-lifecycle.js';
 import { SCREENSHOT_TIMEOUT_MS } from '../../src/browser-control/screenshot.js';
 
@@ -507,6 +508,20 @@ chrome.runtime.onMessage.addListener((message: Frame, sender, respond) => {
 });
 // Each toolbar click also obtains activeTab for that page. Opening the panel
 // alone never authorizes page control or injects a script.
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.create({ id: QUOTE_MENU, title: '引用到资料聊天室', contexts: ['selection'],
+    documentUrlPatterns: ['http://*/*', 'https://*/*'] });
+});
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== QUOTE_MENU || !info.selectionText?.trim() || tab?.windowId === undefined) return;
+  const source = info.frameUrl || info.pageUrl;
+  if (!source || !/^https?:\/\//i.test(source)) return;
+  const url = new URL(source);
+  if (url.username || url.password) return;
+  // Opening has to start in this click, before the first asynchronous storage operation.
+  void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  void captureQuote(tab.windowId, info.selectionText, source);
+});
 chrome.action.onClicked.addListener((tab) => {
   if (tab.windowId !== undefined) void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
 });
