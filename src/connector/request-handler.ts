@@ -31,7 +31,7 @@ type CodexGateway = {
   getActiveTurn(threadId: string): { threadId: string; turnId?: string; state?: string } | null;
   listSessions(options: Payload): Promise<any[]>;
   listSessionPage?(options: { cwd?: string; cursor?: string }): Promise<{ sessions: any[]; nextCursor: string | null }>;
-  readSession(threadId: string): Promise<any>;
+  readSession(threadId: string, options?: { itemsView?: 'summary' | 'full' }): Promise<any>;
   renameSession(threadId: string, name: unknown): Promise<any>;
   deleteSession(threadId: unknown): Promise<any>;
   prepareMessageEdit?(threadId: unknown, turnId: unknown): Promise<any>;
@@ -81,6 +81,7 @@ type Dependencies = {
   turnReceipts?: TurnReceipts;
   workspaceTools?(action: string, payload: Payload, clientId: string, clientDeviceId: string): Promise<unknown>;
   accounts?: Pick<AccountControls, 'dispatch'>;
+  readAgentQuota?(): Promise<unknown>;
   phoneShell?: Pick<PhoneShell, 'dispatch'>;
   dot?: Pick<DotBridge, 'send' | 'read'>;
   onSessionStatuses?(snapshot: SessionStatusSnapshot): void;
@@ -137,7 +138,7 @@ async function headerModelCatalog(codex: CodexGateway) {
 
 export function createRequestHandler({
   turnReceipts,
-  codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, browser, accounts,
+  codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, browser, accounts, readAgentQuota,
   phoneShell, dot, agent, allowedRoots, agentStatus, workspaceTools,
   deviceLabel = deviceId, mode = desktop ? 'desktop' : 'headless',
   networkAccess = false, allowFullAccess = false, defaultPermissionMode, collaborationPermissionMode, onSessionStatuses, watchDesktopNotifications,
@@ -175,7 +176,7 @@ export function createRequestHandler({
       const run = () => dispatchAction({
         action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
         codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-        agent, allowedRoots, agentStatus, workspaceTools,
+        agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota,
         networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
       });
       const dispatch = () => MEASURED_ACTIONS.has(action) ? measureOperation(action, run) : run();
@@ -196,7 +197,7 @@ export function createRequestHandler({
 async function dispatchAction({
   action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-  agent, allowedRoots, agentStatus, workspaceTools,
+  agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota,
   networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
 }: DispatchContext) {
   const managedSession = mode === 'desktop'
@@ -221,8 +222,9 @@ async function dispatchAction({
       ?? { watchedThreadIds: [], leaseMs: 0 };
   }
   if (action.startsWith('account.')) {
-    if (!accounts) throw new Error('account_control_unavailable');
     if (!clientDeviceId) throw new Error('account_authenticated_device_required');
+    if (action === 'account.rateLimits.read' && readAgentQuota) return readAgentQuota();
+    if (!accounts) throw new Error('account_control_unavailable');
     return accounts.dispatch(action, payload, clientDeviceId);
   }
   if (action === 'desktop.projects.list') {
@@ -274,6 +276,7 @@ async function dispatchAction({
       ...(mode === 'desktop' ? { desktopOnline: desktopState?.available === true, desktopTools: desktopState?.tools || [], desktopInputOnline: desktopState?.inputAvailable === true } : {}),
       activeTurn: codex.activeTurns.size > 0,
       capabilities: { ...(workspaceTools && { workspaceTools: true }), sessionDelete: mode === 'headless', networkAccess, fullAccess: allowFullAccess,
+        accountQuota: Boolean(accounts || readAgentQuota),
         ...(turnReceipts && clientDeviceId ? { turnReceiptGeneration: turnReceipts.generation } : {}),
         ...(defaultPermissionMode ? { defaultPermissionMode } : {}),
         ...(collaborationPermissionMode ? { collaborationPermissionMode } : {}),
@@ -314,7 +317,7 @@ async function dispatchAction({
     };
   }
   if (action === 'session.read') {
-    const session = await codex.readSession(String(payload.threadId || ''));
+    const session = await codex.readSession(String(payload.threadId || ''), { itemsView: payload.itemsView });
     return managedSession ? { ...session, executionRoute: 'appServer' } : session;
   }
   if (action === 'session.archive') {
@@ -362,6 +365,7 @@ async function dispatchAction({
       limit: payload.limit,
       mode: payload.mode,
       questionIds: payload.questionIds,
+      itemsView: payload.itemsView,
     });
   }
   if (action === 'session.turn.diff.read') {

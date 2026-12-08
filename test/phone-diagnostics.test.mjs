@@ -32,6 +32,8 @@ test('diagnostics use the selected phone and show denial, nonzero exits and trun
   const call = (name, args = {}) => client.callTool({ name, arguments: args });
   const payload = result => JSON.parse(result.content[0].text);
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['diagnose_phone', 'list_phones']);
+  const diagnosticTool = (await client.listTools()).tools.find(tool => tool.name === 'diagnose_phone');
+  assert.equal(diagnosticTool.inputSchema.properties.diagnosticNonce.pattern, '^[a-f0-9]{32}$');
   assert.deepEqual(payload(await call('list_phones')), { devices: [] });
   const waiting = call('list_phones', { waitSeconds: 2 });
   const enable = setTimeout(() => shell.dispatch('phone.shell.enable', { label: 'Fixture' }, peer), 100);
@@ -56,5 +58,20 @@ test('diagnostics use the selected phone and show denial, nonzero exits and trun
     assert.equal(payload(result).truncated, true);
     assert.equal(payload(result).requestedPrivilege, root ? 'root' : 'app');
     assert.equal(requests.at(-1).root, root);
+    assert.equal(requests.at(-1).diagnosticNonce, undefined);
   }
+  const diagnosticNonce = '1234567890abcdef1234567890abcdef';
+  const beforeRejected = requests.length;
+  assert.equal((await check('mika', { diagnosticNonce })).isError, true);
+  assert.equal((await check('memory', { diagnosticNonce: 'guess' })).isError, true);
+  assert.equal(requests.length, beforeRejected);
+  for (const [name, command] of [['memory', 'cat /proc/meminfo'], ['storage', 'df -k /data'], ['battery', 'dumpsys battery'], ['thermal', 'dumpsys thermalservice']]) {
+    const result = await check(name, { diagnosticNonce });
+    assert.equal(result.isError, false);
+    assert.equal(requests.at(-1).diagnosticNonce, diagnosticNonce);
+    assert.equal(requests.at(-1).command, command);
+  }
+  simulatedResult = { status: 'rejected', output: 'Diagnostic session expired. No command ran.' };
+  assert.equal((await check('battery', { diagnosticNonce })).isError, true);
+  assert.deepEqual(payload(await call('list_phones')), { devices: [{ deviceId: peer.deviceId, label: 'Fixture' }] });
 });

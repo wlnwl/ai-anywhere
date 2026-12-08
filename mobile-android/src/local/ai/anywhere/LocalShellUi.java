@@ -19,6 +19,7 @@ import java.util.Locale;
 /** Local execution and explicit confirmation of commands requested by the selected computer. */
 final class LocalShellUi {
     interface Sender { String send(String action, JSONObject payload); }
+    interface DiagnosticClaims { ChatDiagnosticSession.RemoteRead claim(String connection, String nonce, String query); }
 
     static final String ENABLE = "phone.shell.enable";
     static final String REQUEST = "phone.shell.request";
@@ -32,6 +33,7 @@ final class LocalShellUi {
     private final Activity activity;
     private final DialogUi ui;
     private final Sender sender;
+    private final DiagnosticClaims diagnosticClaims;
     private final SharedPreferences preferences;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinkedHashSet<String> seenRequests = new LinkedHashSet<>();
@@ -57,9 +59,14 @@ final class LocalShellUi {
     private RemoteRequest remoteExecution;
 
     LocalShellUi(Activity activity, DialogUi ui, Sender sender) {
+        this(activity, ui, sender, null);
+    }
+
+    LocalShellUi(Activity activity, DialogUi ui, Sender sender, DiagnosticClaims diagnosticClaims) {
         this.activity = activity;
         this.ui = ui;
         this.sender = sender;
+        this.diagnosticClaims = diagnosticClaims;
         this.preferences = activity.getPreferences(Activity.MODE_PRIVATE);
         rootEnabled = preferences.getBoolean(ROOT_SETTING, false);
     }
@@ -161,7 +168,10 @@ final class LocalShellUi {
         if (!id.matches("[A-Za-z0-9_-]{1,128}")) return;
         if (CANCEL.equals(event)) {
             remember(id);
-            if (pendingApproval != null && id.equals(pendingApproval.id)) detachApproval();
+            if (pendingApproval != null && id.equals(pendingApproval.id)) {
+                RemoteRequest cancelled = detachApproval();
+                if (cancelled.diagnostic != null) cancelled.diagnostic.close();
+            }
             if (remoteExecution != null && id.equals(remoteExecution.id)) cancelRemoteExecution();
             return;
         }
@@ -179,19 +189,41 @@ final class LocalShellUi {
         long timeout = payload.optLong("timeoutMs", -1);
         long approvalMs = payload.optLong("approvalMs", -1);
         if (!(commandValue instanceof String) || !(rootValue instanceof Boolean)
-                || approvalMs <= 0 || approvalMs > MAX_APPROVAL_MS) {
+                || approvalMs <= 0 || approvalMs > MAX_APPROVAL_MS || timeout <= 0 || timeout > LocalShell.COMMAND_TIMEOUT_MS) {
             reportResult(id, "rejected", -1, "Invalid phone shell request.", false);
             return;
         }
         String requested = (String) commandValue;
         boolean root = (Boolean) rootValue;
         LocalShell.Execution execution;
-        try { execution = LocalShell.command(requested, root, timeout); }
+        ChatDiagnosticSession.RemoteRead diagnostic = null;
+        try {
+            if (payload.has("diagnosticNonce")) {
+                Object nonce = payload.opt("diagnosticNonce");
+                if (!(nonce instanceof String) || !((String) nonce).matches("[a-f0-9]{32}") || diagnosticClaims == null) {
+                    throw new IllegalArgumentException("Invalid diagnostic binding.");
+                }
+                diagnostic = diagnosticClaims.claim(scope, (String) nonce, requested);
+                requested = diagnostic.plan.command;
+                root = diagnostic.plan.root;
+            }
+            execution = LocalShell.command(requested, root, timeout);
+        }
         catch (IllegalArgumentException error) {
-            reportResult(id, "rejected", -1, "Invalid phone shell request.", false);
+            if (diagnostic != null) diagnostic.close();
+            reportResult(id, "rejected", -1, payload.has("diagnosticNonce")
+                    ? "Diagnostic request rejected: active chat binding, expiry, budget or read-only query did not match. No command ran."
+                    : "Invalid phone shell request.", false);
             return;
         }
-        RemoteRequest remote = new RemoteRequest(id, execution, SystemClock.elapsedRealtime() + approvalMs, scope, registrationVersion, root);
+        RemoteRequest remote = new RemoteRequest(id, execution, SystemClock.elapsedRealtime() + approvalMs, scope, registrationVersion, root, diagnostic);
+        if (diagnostic != null && diagnostic.automatic) {
+            if (!diagnostic.current()) { diagnostic.close(); reportResult(id, "rejected", -1, "Diagnostic session is no longer current.", false); return; }
+            remoteExecution = remote;
+            diagnostic.start(execution);
+            start(execution, false, root);
+            return;
+        }
         pendingApproval = remote;
         DialogUi.Sheet prompt = ui.create("Agent 请求", root ? "以 Root 执行命令？" : "执行手机命令？",
                 root ? "命令将以手机 Root 权限运行。" : "命令以本 App 的权限启动，也可调用手机已授予 App 的 su。");
@@ -223,15 +255,15 @@ final class LocalShellUi {
         if (remoteControl == null) return;
         remoteControl.removeAllViews();
         if (remoteRequested || remoteEnabled || enableRequestId != null) {
-            String detail = remoteEnabled ? "已记住所选服务器、账号和电脑；每条命令仍需在手机前台确认。"
+            String detail = remoteEnabled ? "已记住所选服务器、账号和电脑；当前聊天发起的已授权只读诊断可连续执行，其他请求在手机前台确认。"
                     : enableRequestId != null ? "正在连接；可随时关闭。"
-                    : "允许选择已保留；前台连接恢复后接收，每条命令仍需确认。";
+                    : "允许选择已保留；前台连接恢复后接收。当前聊天发起的已授权只读诊断可连续执行，其他请求前台确认。";
             remoteControl.addView(ui.actionLink("停止接收 Agent 请求", detail, this::disableRemote));
             if (!remoteEnabled && enableRequestId == null && authenticated && foreground) {
                 remoteControl.addView(ui.actionLink("重试连接 Agent", "保留当前选择，重新注册这台手机。", this::registerRemote));
             }
         } else remoteControl.addView(ui.actionLink("允许 Agent 请求",
-                "为当前已认证的服务器、账号和电脑保存；每条命令仍需在手机前台确认。", this::enableRemote));
+                "为当前已认证的服务器、账号和电脑保存；当前聊天发起的已授权只读诊断可连续执行，其他请求在手机前台确认。", this::enableRemote));
     }
 
     private void enableRemote() {
@@ -265,7 +297,10 @@ final class LocalShellUi {
     private void revokeRemote(boolean notify) {
         boolean registered = remoteEnabled || enableRequestId != null;
         if (notify) rejectPending("Phone Shell stopped accepting requests.");
-        else detachApproval();
+        else {
+            RemoteRequest dropped = detachApproval();
+            if (dropped != null && dropped.diagnostic != null) dropped.diagnostic.close();
+        }
         cancelRemoteExecution();
         remoteEnabled = false;
         enableRequestId = null;
@@ -297,24 +332,30 @@ final class LocalShellUi {
 
     private void rejectPending(String message) {
         RemoteRequest request = detachApproval();
-        if (request != null) reportResult(request.id, "rejected", -1, message, false);
+        if (request != null) {
+            if (request.diagnostic != null) request.diagnostic.reject();
+            reportResult(request.id, "rejected", -1, message, false);
+        }
     }
 
     private void approve(RemoteRequest request) {
         if (pendingApproval != request) return;
         if (!canAcceptRemote() || !scope.equals(request.scope) || registrationVersion != request.version
+                || request.diagnostic != null && !request.diagnostic.current()
                 || active != null || SystemClock.elapsedRealtime() >= request.expiresAt) {
             rejectPending("Phone Shell is unavailable or approval expired.");
             return;
         }
         detachApproval();
         remoteExecution = request;
+        if (request.diagnostic != null) request.diagnostic.start(request.execution);
         start(request.execution, false, request.root);
     }
 
     private void cancelRemoteExecution() {
         if (remoteExecution == null) return;
         remoteExecution.execution.cancel();
+        if (remoteExecution.diagnostic != null) remoteExecution.diagnostic.close();
         remoteExecution = null;
     }
 
@@ -413,9 +454,12 @@ final class LocalShellUi {
             String output = result.output.isEmpty() && result.status != LocalShell.Status.EXITED
                     ? commandStatus(result) : result.output;
             if (authenticated && remoteEnabled && foreground && !destroyed && scope.equals(request.scope) && registrationVersion == request.version) {
-                reportResult(request.id, result.status == LocalShell.Status.EXITED ? "completed" : "failed",
-                        result.exitCode, output, result.truncated);
+                if (request.diagnostic == null || request.diagnostic.current()) {
+                    reportResult(request.id, result.status == LocalShell.Status.EXITED ? "completed" : "failed",
+                            result.exitCode, output, result.truncated);
+                }
             }
+            if (request.diagnostic != null) request.diagnostic.complete(result);
         }
         boolean denied = !probing && usingRoot && rootDenied(result);
         if (probing) {
@@ -478,14 +522,16 @@ final class LocalShellUi {
         final String scope;
         final long version;
         final boolean root;
+        final ChatDiagnosticSession.RemoteRead diagnostic;
 
-        RemoteRequest(String id, LocalShell.Execution execution, long expiresAt, String scope, long version, boolean root) {
+        RemoteRequest(String id, LocalShell.Execution execution, long expiresAt, String scope, long version, boolean root, ChatDiagnosticSession.RemoteRead diagnostic) {
             this.id = id;
             this.execution = execution;
             this.expiresAt = expiresAt;
             this.scope = scope;
             this.version = version;
             this.root = root;
+            this.diagnostic = diagnostic;
         }
     }
 }

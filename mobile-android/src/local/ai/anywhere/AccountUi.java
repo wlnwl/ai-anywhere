@@ -50,6 +50,8 @@ final class AccountUi {
     private JSONObject quotaData;
     private String quotaRequestId;
     private boolean quotaLoaded;
+    private String quotaLabel = "Codex";
+    private String quotaError = "";
     private AccountChoice selected;
     private String pendingAction = "";
     private String loginId = "";
@@ -73,6 +75,7 @@ final class AccountUi {
 
     void open() {
         if (isShowing()) return;
+        quotaLabel = "Codex";
         sheet = ui.create("所选电脑", "Codex 账号", "管理这台电脑上已登录的账号和工作区。");
         DialogUi.Sheet current = sheet;
         current.dialog.setOnDismissListener(dialog -> {
@@ -95,6 +98,21 @@ final class AccountUi {
         } else if (pendingAction.isEmpty()) {
             request("account.sessions.list", listPayload());
         }
+        loadQuota();
+    }
+
+    void openQuota(String label) {
+        if (isShowing()) return;
+        quotaLabel = displayText(label);
+        sheet = ui.create("所选电脑", quotaLabel + " 额度", "从电脑端 CLI 读取当前账号的额度，不包含登录凭据。");
+        DialogUi.Sheet current = sheet;
+        current.dialog.setOnDismissListener(dialog -> {
+            if (sheet == current) { sheet = null; quotaPanel = null; clearQuota(); }
+        });
+        addQuotaPanel();
+        current.setSecondary("关闭", current::dismiss);
+        current.setPrimary("刷新额度", () -> { clearQuota(); loadQuota(); });
+        current.show();
         loadQuota();
     }
 
@@ -168,11 +186,12 @@ final class AccountUi {
         }
     }
 
-    void handleQuotaResponse(String requestId, boolean ok, JSONObject data) {
+    void handleQuotaResponse(String requestId, boolean ok, JSONObject data, String error) {
         if (!isShowing() || !requestId.equals(quotaRequestId)) return;
         quotaRequestId = null;
         quotaLoaded = true;
         quotaData = ok ? data : null;
+        quotaError = error == null ? "" : error;
         renderQuota();
     }
 
@@ -268,6 +287,7 @@ final class AccountUi {
     private void clearQuota() {
         quotaRequestId = null;
         quotaData = null;
+        quotaError = "";
         quotaLoaded = false;
         renderQuota();
     }
@@ -275,31 +295,40 @@ final class AccountUi {
     private void renderQuota() {
         if (quotaPanel == null) return;
         quotaPanel.removeAllViews();
-        quotaPanel.addView(ui.label("Codex 额度"));
+        quotaPanel.addView(ui.label(quotaLabel + " 额度"));
         if (!quotaLoaded) {
             quotaPanel.addView(ui.label(restartPending() ? "重启完成后刷新额度。" : "正在读取额度…"));
             return;
         }
         if (quotaData == null) {
-            quotaPanel.addView(ui.label("暂时无法读取当前账号的额度。"));
+            quotaPanel.addView(ui.label(quotaUnavailable(quotaError)));
             return;
         }
         List<String> details = quotaDetails(quotaData);
-        if (details.isEmpty()) quotaPanel.addView(ui.label("当前账号没有返回额度窗口。"));
+        if (details.isEmpty()) quotaPanel.addView(ui.label(quotaUnavailable(quotaData.optString("unavailableReason", "no_windows"))));
         else for (String detail : details) quotaPanel.addView(ui.label(detail));
     }
 
-    private static List<String> quotaDetails(JSONObject data) {
+    static List<String> quotaDetails(JSONObject data) {
         List<String> details = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        addQuotaLimit(details, seen, data.optJSONObject("rateLimits"), "codex");
         JSONObject byId = data.optJSONObject("rateLimitsByLimitId");
-        if (byId == null) return details;
         List<String> ids = new ArrayList<>();
-        for (Iterator<String> keys = byId.keys(); keys.hasNext();) ids.add(keys.next());
+        if (byId != null) for (Iterator<String> keys = byId.keys(); keys.hasNext();) ids.add(keys.next());
         Collections.sort(ids);
         for (String id : ids) addQuotaLimit(details, seen, byId.optJSONObject(id), id);
+        addQuotaLimit(details, seen, data.optJSONObject("rateLimits"), "codex");
         return details;
+    }
+
+    static String quotaUnavailable(String reason) {
+        if (reason.contains("authentication_required")) return "尚未取得额度：请先在电脑端 CLI 登录对应账号。";
+        if (reason.contains("unsupported") || reason.contains("control_unavailable")) return "当前电脑端 CLI 或连接器尚不支持读取这项额度。";
+        if (reason.equals("cli_unavailable")) return "电脑端未找到 agy CLI，无法读取额度。";
+        if (reason.equals("timed_out")) return "读取额度超时，请稍后刷新。";
+        if (reason.equals("invalid_response")) return "电脑端返回的额度格式无法识别，请更新连接器或 CLI。";
+        if (reason.equals("no_windows") || reason.equals("missing_window")) return "当前账号没有返回可用额度；没有数据不代表额度为零。";
+        return "暂时无法读取当前账号的额度，请检查电脑端登录和网络后刷新。";
     }
 
     private static void addQuotaLimit(List<String> details, Set<String> seen, JSONObject limit, String fallbackId) {
@@ -309,10 +338,16 @@ final class AccountUi {
         if (seen.contains(id)) return;
         String primary = quotaWindow(limit.optJSONObject("primary"), "主要窗口");
         String secondary = quotaWindow(limit.optJSONObject("secondary"), "次要窗口");
-        if (primary.isEmpty() && secondary.isEmpty()) return;
-        seen.add(id);
         String name = displayText(jsonString(limit, "limitName"));
         if (name.isEmpty()) name = id.equals("codex") ? "Codex" : displayText(id);
+        if (primary.isEmpty() && secondary.isEmpty()) {
+            if (limit.has("unavailableReason")) {
+                seen.add(id);
+                details.add(name + "\n" + quotaUnavailable(limit.optString("unavailableReason")));
+            }
+            return;
+        }
+        seen.add(id);
         String windows = primary.isEmpty() ? secondary : secondary.isEmpty() ? primary : primary + "\n" + secondary;
         details.add(name + "\n" + windows);
     }

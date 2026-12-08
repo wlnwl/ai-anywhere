@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { callConnector, readEndpoint } from './phone-shell.mjs';
 
-// Only these fixed commands cross the phone's existing per-request approval channel.
+// Legacy calls keep per-request approval. A chat nonce selects Android's independently validated DSL.
 // Exit 1 for a missing sample so an empty reading cannot be interpreted as healthy.
 const profiles = {
   memory: {
@@ -38,16 +38,21 @@ const profiles = {
   },
 };
 
+const boundQueries = {
+  memory: 'cat /proc/meminfo', storage: 'df -k /data',
+  battery: 'dumpsys battery', thermal: 'dumpsys thermalservice',
+};
+
 export function createPhoneDiagnosticsServer(endpoint = readEndpoint) {
   const server = new McpServer({ name: 'ai-anywhere-phone-diagnostics', version: '1.0.0' }, {
-    instructions: 'Diagnose phones explicitly shared from AI Anywhere on this PC. List phones first. When the user is sending a request from the same phone, allow 30 seconds for them to switch to Phone Shell and enable sharing. For the requested problem, select a fixed read-only check and the matching device ID. Each check needs approval on the phone. Report missing data, rejections and truncated samples. Avoid retrying a diagnostic automatically.',
+    instructions: 'Diagnose phones explicitly shared from AI Anywhere on this PC. List phones first. The phone may remember sharing for the authenticated computer/account but only accepts requests in the foreground. For an active phone-initiated diagnostic chat, copy diagnosticNonce only from that chat protocol and pass it to diagnose_phone for memory/storage/battery/thermal. Android verifies the active chat, authenticated connection, a 5-minute expiry, its shared 8-request budget and read-only syntax; Root still follows the phone diagnostic consent setting. Never guess a nonce or retry after rejection. Without a nonce every check retains per-command phone approval. Mika remains per-command approval and does not accept diagnosticNonce. Report missing data and truncation.',
   });
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
   const text = (value, isError = false) => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError });
   server.registerTool('list_phones', {
-    title: 'List shared Android phones', description: 'Phones currently accepting requests from the selected AI Anywhere computer. An empty list means the phone shell panel must be opened and sharing enabled.',
+    title: 'List shared Android phones', description: 'Phones currently accepting requests from the authenticated AI Anywhere computer. The app must be in the foreground with sharing enabled; remembered sharing can restore without opening its shell panel. Does not reveal diagnostic nonces.',
     inputSchema: z.object({ waitSeconds: z.number().int().min(0).max(30).default(0)
-      .describe('Time to wait for a phone to open its sharing panel after sending a chat message.') }).strict(), annotations,
+      .describe('Time to wait for a phone to return to the foreground and enable or restore sharing.') }).strict(), annotations,
   }, async ({ waitSeconds }, { signal }) => {
     try {
       const address = await endpoint();
@@ -70,11 +75,16 @@ export function createPhoneDiagnosticsServer(endpoint = readEndpoint) {
     inputSchema: z.object({
       deviceId: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/).describe('Device ID returned by list_phones.'),
       check: z.enum(Object.keys(profiles)),
+      diagnosticNonce: z.string().regex(/^[a-f0-9]{32}$/).optional()
+        .describe('Optional nonce from the current phone-initiated chat protocol. Valid only for memory/storage/battery/thermal; Android verifies the binding and may reject without execution. Omit for normal per-command approval.'),
     }).strict(), annotations,
-  }, async ({ deviceId, check }, { signal }) => {
+  }, async ({ deviceId, check, diagnosticNonce }, { signal }) => {
     try {
-      const { root, command } = profiles[check];
-      const result = await callConnector(await endpoint(), '/run', { deviceId, command, root, timeoutMs: 10_000 }, 62_000, signal);
+      const { root } = profiles[check];
+      if (diagnosticNonce && !boundQueries[check]) throw new Error('This check does not support chat-bound diagnostics; omit diagnosticNonce and confirm it on the phone.');
+      const command = diagnosticNonce ? boundQueries[check] : profiles[check].command;
+      const result = await callConnector(await endpoint(), '/run', { deviceId, command, root, timeoutMs: 10_000,
+        ...(diagnosticNonce ? { diagnosticNonce } : {}) }, 62_000, signal);
       return text({ check, deviceId, requestedPrivilege: root ? 'root' : 'app', status: result.status,
         exitCode: result.exitCode, output: result.output, truncated: result.truncated === true },
       result.status !== 'completed' || result.exitCode !== 0);

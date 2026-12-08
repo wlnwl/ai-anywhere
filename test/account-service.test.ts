@@ -59,6 +59,18 @@ test('quota reads spanning a native account change do not expose an old snapshot
   await assert.rejects(pending, /account_rate_limits_unavailable/);
 });
 
+test('quota protocol and login failures have fixed reasons without native details', async () => {
+  const { service, handle } = setup();
+  for (const [message, expected] of [
+    ['authentication required private@example.invalid', 'account_rate_limits_authentication_required'],
+    ['method not found private', 'account_rate_limits_unsupported'],
+    ['private token cannot connect', 'account_rate_limits_unavailable'],
+  ]) {
+    handle(async () => { throw new Error(message); });
+    await assert.rejects(service.dispatch('account.rateLimits.read', {}, 'phone-a'), { message: expected });
+  }
+});
+
 test('account listing exposes only the session and workspace display fields', async () => {
   const { service, calls } = setup();
   const result = await service.dispatch('account.sessions.list', {}, 'phone-a');

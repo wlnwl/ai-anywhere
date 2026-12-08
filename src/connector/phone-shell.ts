@@ -64,10 +64,11 @@ export class PhoneShell {
   }
 
   run(input: Record<string, unknown>, signal: AbortSignal): Promise<Result> {
-    const { command, root = false, deviceId, timeoutMs = MAX_EXECUTION_MS } = input;
+    const { command, root = false, deviceId, timeoutMs = MAX_EXECUTION_MS, diagnosticNonce } = input;
     if (typeof command !== 'string' || !command.trim() || command.includes('\0') || Buffer.byteLength(command) > MAX_COMMAND_BYTES
       || typeof root !== 'boolean' || typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs)
-      || timeoutMs < 1_000 || timeoutMs > MAX_EXECUTION_MS || (deviceId !== undefined && typeof deviceId !== 'string')) {
+      || timeoutMs < 1_000 || timeoutMs > MAX_EXECUTION_MS || (deviceId !== undefined && typeof deviceId !== 'string')
+      || (diagnosticNonce !== undefined && (typeof diagnosticNonce !== 'string' || !/^[a-f0-9]{32}$/.test(diagnosticNonce)))) {
       throw new Error('phone_shell_invalid_request');
     }
     const available = this.list();
@@ -95,7 +96,9 @@ export class PhoneShell {
       timer.unref?.();
       signal.addEventListener('abort', cancel, { once: true });
       this.pending.set(phone.deviceId, { requestId, finish });
-      if (!this.send(phone, 'phone.shell.request', { requestId, command, root, timeoutMs, approvalMs: APPROVAL_MS })) {
+      // The connector forwards a binding, never grants authority. Android verifies the active chat and query.
+      if (!this.send(phone, 'phone.shell.request', { requestId, command, root, timeoutMs, approvalMs: APPROVAL_MS,
+        ...(diagnosticNonce === undefined ? {} : { diagnosticNonce }) })) {
         finish(new Error('phone_shell_unavailable'));
       }
     });

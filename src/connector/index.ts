@@ -2,6 +2,7 @@ import { WebSocket } from 'ws';
 import { BrowserSessionBroker } from '../browser-control/session-broker.js';
 import { startBrowserEndpoint } from '../browser-control/local-endpoint.js';
 import { AntigravityAcpServer, antigravitySessionStorePath } from './antigravity-acp.js';
+import { readAntigravityQuota } from './antigravity-quota.js';
 import { CodexAppServer } from './codex-app-server.js';
 import { CollaborationWorker } from './collaboration-worker.js';
 import { listClaudeBotModels } from './claude-code.js';
@@ -223,6 +224,7 @@ const handleRequest = createRequestHandler({
     throw new Error('unsupported_action');
   } : undefined,
   accounts,
+  readAgentQuota: antigravity ? () => readAntigravityQuota({ bin: antigravityBin, appDataDir: antigravityAppDataDir }) : undefined,
   dot,
   onSessionStatuses: snapshot => secureChannels.broadcastEvent({ type: 'event', event: 'sessions.status', payload: snapshot }),
   watchDesktopNotifications: desktopNotifications?.watch.bind(desktopNotifications),

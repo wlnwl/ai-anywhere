@@ -68,6 +68,36 @@ function request(action, payload = {}) {
   return { action, payload, requestId: 'request-1', clientId: 'client-1' };
 }
 
+test('agent quota is readable without account-switch capability and still requires an authenticated phone', async () => {
+  let reads = 0;
+  const value = { provider: 'antigravity', rateLimits: null, rateLimitsByLimitId: {}, unavailableReason: 'no_windows' };
+  const handler = createRequestHandler({ ...createDependencies(), agent: 'antigravity', readAgentQuota: async () => { reads++; return value; } });
+  assert.equal((await handler(request('account.rateLimits.read'))).error, 'account_authenticated_device_required');
+  assert.equal(reads, 0);
+  assert.deepEqual((await handler({ ...request('account.rateLimits.read'), clientDeviceId: 'paired-phone' })).data, value);
+  assert.equal(reads, 1);
+  const capabilities = (await handler(request('connector.status'))).data.capabilities;
+  assert.equal(capabilities.accountQuota, true);
+  assert.equal(capabilities.accountControl, false);
+  assert.equal((await handler({ ...request('account.sessions.switch'), clientDeviceId: 'paired-phone' })).error, 'account_control_unavailable');
+});
+
+test('Codex direct chat forwards the client view for the current session and its history pages', async () => {
+  const reads: unknown[] = [];
+  const handle = createRequestHandler(createDependencies({ mode: 'headless', codex: {
+    readSession: async (id, options) => { reads.push([id, options.itemsView]); return { turns: [] }; },
+    listSessionTurns: async (id, options) => { reads.push([id, options.itemsView, options.cursor]); return { turns: [] }; },
+  } }));
+  for (const itemsView of ['summary', 'full']) {
+    const payload = { threadId: 'direct', itemsView };
+    assert.ok((await handle(request('session.read', payload))).ok);
+    assert.ok((await handle(request('session.turns.list', { ...payload, cursor: 'older' }))).ok);
+  }
+  assert.deepEqual(reads, [
+    ['direct', 'summary'], ['direct', 'summary', 'older'], ['direct', 'full'], ['direct', 'full', 'older'],
+  ]);
+});
+
 test('desktop projects use the paired channel, configured roots and a real server-chosen caller', async () => {
   const identity = { clientDeviceId: 'android', clientChannelId: 'channel' };
   const dirs = [{ name: 'No conversation yet', path: process.cwd() }];
@@ -798,7 +828,7 @@ test('request handler keeps connector routing independent from process startup',
       deviceId: 'personal-pc', deviceLabel: 'My computer', mode: 'desktop',
       platform: process.platform, codexOnline: true, activeTurn: false,
       desktopOnline: true, desktopInputOnline: false, desktopTools: ['send_message_to_thread', 'read_thread', 'set_thread_archived', 'navigate_to_codex_page'],
-      capabilities: { networkAccess: false, fullAccess: false, sessionDelete: false },
+      capabilities: { networkAccess: false, fullAccess: false, sessionDelete: false, accountQuota: false },
     },
   });
 });

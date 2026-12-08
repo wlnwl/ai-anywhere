@@ -143,7 +143,14 @@ export class AccountService {
     const revision = this.accountRevision;
     let result: any;
     try { result = await this.transport.request('account/rateLimits/read', {}); }
-    catch { throw new Error('account_rate_limits_unavailable'); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/not authenticated|authentication required|not logged in|requires.*chatgpt/i.test(message)) {
+        throw new Error('account_rate_limits_authentication_required');
+      }
+      if (/method not found|unknown method|not supported/i.test(message)) throw new Error('account_rate_limits_unsupported');
+      throw new Error('account_rate_limits_unavailable');
+    }
     if (this.closed || revision !== this.accountRevision || changingAccount()) {
       throw new Error('account_rate_limits_unavailable');
     }

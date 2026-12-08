@@ -2360,15 +2360,20 @@ test('history mapping keeps user-visible messages and summarizes internal tools'
   const turns = internals.mapTurns([{ id: 't1', items: [
     { type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
     { type: 'agentMessage', phase: 'commentary', text: 'visible update' },
-    { type: 'reasoning', summary: ['checking files'] },
+    { type: 'reasoning', summary: ['checking files', { type: 'summary_text', text: 'checking tests' },
+      { type: 'reasoning_text', text: 'private raw detail' }], content: ['private raw detail'], encrypted_content: 'private ciphertext' },
+    { type: 'reasoning', summary: [], content: ['private raw detail'] },
+    { type: 'agentMessage', content: [{ type: 'reasoning_text', text: 'private raw detail' }] },
     { type: 'commandExecution', command: 'npm test', aggregatedOutput: 'passed', status: 'completed' },
     { type: 'agentMessage', phase: 'final_answer', text: 'world' },
   ] }]);
-  assert.equal(turns[0].items.length, 4);
+  assert.equal(turns[0].items.length, 5);
   assert.equal(turns[0].items[0].text, 'hello');
   assert.equal(turns[0].items[1].text, 'visible update');
-  assert.deepEqual(turns[0].items[2].notice, { kind: 'toolSummary', total: 1, commands: 1 });
-  assert.equal(turns[0].items[3].text, 'world');
+  assert.deepEqual(turns[0].items[2], { type: 'agentMessage', phase: 'commentary', text: 'checking files\n\nchecking tests' });
+  assert.deepEqual(turns[0].items[3].notice, { kind: 'toolSummary', total: 1, commands: 1 });
+  assert.equal(turns[0].items[4].text, 'world');
+  assert.doesNotMatch(JSON.stringify(turns), /private raw detail|private ciphertext/);
 });
 
 test('live progress preserves app-server agent message boundaries', () => {
@@ -2519,13 +2524,13 @@ test('app-server forwards only aggregate plan and diff progress', async () => {
   });
 });
 
-test('conversation history uses a lightweight bounded descending cursor page', async () => {
+test('conversation history requests public progress and preserves the bounded descending cursor page', async () => {
   const codex = new CodexAppServer({ runtimeCwd: process.cwd() });
   codex.ensureStarted = async () => {};
   codex.rpcRaw = async (method, params) => {
     assert.equal(method, 'thread/turns/list');
     assert.deepEqual(params, {
-      threadId: 'thread-1', limit: 10, sortDirection: 'desc', itemsView: 'summary', cursor: 'next-page',
+      threadId: 'thread-1', limit: 10, sortDirection: 'desc', itemsView: 'full', cursor: 'next-page',
     });
     return { data: [{ id: 'turn-1', status: 'completed', items: [] }], nextCursor: 'more' };
   };
@@ -2563,7 +2568,7 @@ test('conversation history selectively hydrates injected task inputs omitted fro
   assert.deepEqual(calls, [
     {
       method: 'thread/turns/list',
-      params: { threadId: 'thread-1', limit: 6, sortDirection: 'desc', itemsView: 'summary' },
+      params: { threadId: 'thread-1', limit: 6, sortDirection: 'desc', itemsView: 'full' },
     },
     {
       method: 'thread/items/list',
@@ -2614,7 +2619,7 @@ test('live history keeps visible updates but never requests more than two turns'
       threadId: 'thread-1', limit: 2, sortDirection: 'desc', itemsView: 'full',
     });
     return { data: [{ id: 'turn-1', status: 'inProgress', items: [
-      { type: 'reasoning', summary: ['internal thought'] },
+      { type: 'reasoning', summary: [], content: ['internal detail'] },
       { type: 'agentMessage', phase: 'commentary', text: 'still working' },
     ] }] };
   };

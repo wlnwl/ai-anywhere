@@ -82,7 +82,32 @@ public final class ChatDiagnosticSessionTest {
         for (int i = 0; i < 500; i++) huge.append("line\n");
         check(ChatDiagnosticSession.safeOutput(huge.toString()).contains("[输出已截断]"), "line cap");
         directContext();
+        remoteBinding();
         System.out.println("ChatDiagnosticSessionTest passed (" + checks + " checks)");
+    }
+
+    private static void remoteBinding() {
+        String connection = "[\"https://relay-a\",\"alice\",\"pc-a\"]";
+        ChatDiagnosticSession.RemoteBinding binding = new ChatDiagnosticSession.RemoteBinding(connection, "computer:chat-a", NONCE, 1000);
+        check(binding.matches(connection, "computer:chat-a", NONCE, 1000), "remote read bound to the active authenticated chat");
+        check(binding.matches(connection, "computer:chat-a", NONCE, 300999), "binding valid strictly before five-minute expiry");
+        check(!binding.matches(connection, "computer:chat-a", NONCE, 301000), "binding expires at five minutes");
+        check(!binding.matches(connection, "computer:chat-a", NONCE, 999), "earlier clock cannot validate a new binding");
+        check(!binding.matches(connection, "computer:chat-b", NONCE, 2000), "another chat cannot borrow the nonce");
+        check(!binding.matches(connection, "", NONCE, 2000), "background or inactive MainActivity scope cannot authorize");
+        check(!binding.matches(connection, "computer:chat-a", "wrong", 2000), "remote flag or wrong nonce insufficient");
+        check(!binding.matches(connection, "computer:chat-a", null, 2000), "missing nonce not authorized");
+        for (String other : new String[]{"", "[\"https://relay-b\",\"alice\",\"pc-a\"]", "[\"https://relay-a\",\"bob\",\"pc-a\"]", "[\"https://relay-a\",\"alice\",\"pc-b\"]"}) {
+            check(!binding.matches(other, "computer:chat-a", NONCE, 2000), "other authenticated origin/account/computer cannot inherit diagnosis");
+        }
+        check(!new ChatDiagnosticSession.RemoteBinding("", "computer:chat-a", NONCE, 1000).matches("", "computer:chat-a", NONCE, 2000), "empty connection never grants authority");
+        check(!new ChatDiagnosticSession.RemoteBinding(connection, "direct:chat-a", NONCE, 1000).matches(connection, "direct:chat-a", NONCE, 2000), "desktop bridge cannot execute in a different direct-chat transport");
+        check(new ChatDiagnosticSession.RemoteBinding(connection, "new:chat-a", NONCE, 1000).matches(connection, "new:chat-a", NONCE, 2000), "new desktop chat becomes eligible only when MainActivity confirms its actual thread");
+        String prompt = ChatDiagnosticSession.protocol(NONCE, true, true);
+        check(prompt.contains("diagnose_phone(deviceId, check, diagnosticNonce=\"" + NONCE + "\")"), "current protocol carries the usable MCP field and actual nonce");
+        check(prompt.contains("5 分钟") && prompt.contains("共用 8 条上限"), "external capability lifetime and shared budget disclosed");
+        String previous = prompt.replaceAll("若当前电脑已有 diagnose_phone MCP 工具[^\\n]*\\n", "");
+        eq("问题", ChatDiagnosticSession.visibleText("问题" + previous));
     }
 
     private static void directContext() {

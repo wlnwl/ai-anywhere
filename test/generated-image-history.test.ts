@@ -119,7 +119,7 @@ test('bounded tail and older pages recover Extension images across large Base64 
   }
 });
 
-test('conversation summaries receive only their own missing images without fetching full turns', async () => {
+test('conversation pages receive only their own missing image references without extra item requests', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bridge-summary-images-'));
   const filePath = join(directory, 'rollout.jsonl');
   const codex = new CodexAppServer({ runtimeCwd: directory });
@@ -131,7 +131,7 @@ test('conversation summaries receive only their own missing images without fetch
   codex.rpcRaw = async (method, params) => {
     calls.push(method);
     assert.equal(method, 'thread/turns/list');
-    assert.equal(params.itemsView, 'summary');
+    assert.equal(params.itemsView, 'full');
     return { data: [
       { id: 'turn-image', items: summaryItems },
       { id: 'already-present', items: [image, ...summaryItems] },

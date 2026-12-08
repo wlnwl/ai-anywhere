@@ -59,3 +59,38 @@ test('only an exact missing thread produces a recoverable missing-history signal
   };
   await assert.rejects(server.listSessionTurns('gone'), /session_delivery_mismatch/);
 });
+
+test('summary and full are independent preferences for a live snapshot and a reopened session', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'anywhere-items-view-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'sample.jsonl');
+  const publicSummary = { type: 'reasoning', summary: ['visible summary'] };
+  const final = { type: 'agentMessage', phase: 'final_answer', text: 'finished' };
+  await writeFile(path, [
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 'turn' } },
+    { type: 'response_item', payload: publicSummary },
+    { type: 'event_msg', payload: { type: 'agent_message', phase: 'final_answer', message: final.text } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  const server = new CodexAppServer({ allowedRoots: [dir] });
+  server.ensureStarted = async () => {};
+  server.sessionMetadata.set('chat', { path, cwd: dir, canAcceptDirectInput: true });
+  const nativeViews: unknown[] = [];
+  server.rpcRaw = async (method, params) => {
+    if (method === 'thread/read') return { thread: { id: 'chat', cwd: dir, path } } as any;
+    assert.equal(method, 'thread/turns/list');
+    nativeViews.push(params.itemsView);
+    const user = {type: 'userMessage', text: 'question'};
+    const items = params.itemsView === 'summary' ? [user, final] : [user, publicSummary, final];
+    return { data: [{ id: 'turn', items, status: 'completed' }] } as any;
+  };
+  for (const itemsView of ['full', 'summary', 'full'] as const) {
+    const live = await server.listSessionTurns('chat', { mode: 'live', itemsView });
+    const reopened = await server.readSession('chat', { itemsView });
+    for (const response of [live, reopened]) {
+      const texts = response.turns.flatMap(turn => turn.items.map(item => item.text));
+      assert.equal(texts.includes('visible summary'), itemsView === 'full');
+      assert.ok(texts.includes('finished'));
+    }
+  }
+  assert.deepEqual(nativeViews, ['full', 'summary', 'full']);
+});

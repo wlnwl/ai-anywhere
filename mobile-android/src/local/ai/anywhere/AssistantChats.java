@@ -415,7 +415,7 @@ final class AssistantChats {
         String id = drafts.getString("out:" + draftKey, "");
         List<JSONObject> history = sorted();
         String previousUser = history.isEmpty() ? "" : ChatDiagnosticSession.visibleText(history.get(history.size() - 1).optString("text"));
-        boolean startDiagnostic = id.isEmpty() && ChatDiagnosticSession.matches(text, previousUser);
+        boolean startDiagnostic = id.isEmpty() && !MikaAppControl.matches(text) && ChatDiagnosticSession.matches(text, previousUser);
         Dialog currentChat = chat;
         String currentDraftKey = draftKey;
         long currentConnection = connectionVersion;
@@ -621,10 +621,10 @@ final class AssistantChats {
         } else {
             for (JSONObject row : ordered) {
                 long createdAt = row.optLong("createdAt", 0L);
-                addUserBubble(ChatDiagnosticSession.visibleText(row.optString("text")), createdAt);
+                addUserBubble(ProcessDisplay.user(ChatDiagnosticSession.visibleText(row.optString("text")), activity.showFullProcess()), createdAt);
                 String state = row.optString("status");
                 pending |= "pending".equals(state);
-                addAssistantBubble(state, row.optString("reply"), row.optString("error"),
+                addAssistantBubble(state, ProcessDisplay.reply(row.optString("reply"), activity.showFullProcess()), row.optString("error"),
                         row.optLong("completedAt", createdAt));
             }
         }

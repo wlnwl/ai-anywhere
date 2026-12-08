@@ -11,6 +11,7 @@ final class PhoneChatQuery {
     static final String SAMPLE = "\n\n【本机诊断采样】\n";
 
     static void prepare(MainActivity activity, String text, BooleanSupplier stillCurrent, Consumer<String> send) {
+        if (MikaAppControl.matches(text)) { activity.mikaControl.prepare(text, stillCurrent, send); return; }
         PhoneChatDiagnostics.Kind kind = text.contains(SAMPLE) ? null : PhoneChatDiagnostics.match(text);
         if (kind == null) {
             if (stillCurrent.getAsBoolean()) send.accept(text);

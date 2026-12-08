@@ -13,8 +13,10 @@ const USAGE = [
   'Usage',
   '  node scripts/phone-shell.mjs --list',
   '  node scripts/phone-shell.mjs [--device ID] [--root] [--timeout SECONDS] -- "COMMAND"',
+  '  node scripts/phone-shell.mjs --device ID --diagnostic-nonce NONCE -- "READ_ONLY_QUERY"',
   '',
   'Pass the entire shell command as one argument. Timeout is 1–30 seconds.',
+  'Diagnostic nonce must come from the current phone-initiated chat protocol. Android validates the active chat, expiry and read-only syntax; a nonce is never general shell permission.',
 ].join('\n');
 
 class UsageError extends Error {}
@@ -26,6 +28,11 @@ function parseArguments(args) {
     if (flag === '--help' || flag === '-h') return { help: true };
     if (flag === '--list') options.list = true;
     else if (flag === '--root') options.root = true;
+    else if (flag === '--diagnostic-nonce') {
+      const nonce = args[++index] ?? '';
+      if (!/^[a-f0-9]{32}$/.test(nonce) || options.diagnosticNonce) throw new UsageError('Supply one current 32-character diagnostic nonce.');
+      options.diagnosticNonce = nonce;
+    }
     else if (flag === '--device') {
       const deviceId = args[++index];
       if (!DEVICE_ID.test(deviceId ?? '') || deviceId.startsWith('--') || options.deviceId) {
@@ -50,7 +57,7 @@ function parseArguments(args) {
       throw new UsageError('Unrecognized option. Use -- before the shell command.');
     }
   }
-  if (options.list && (options.command || options.deviceId || options.root || options.timeoutMs)) {
+  if (options.list && (options.command || options.deviceId || options.root || options.timeoutMs || options.diagnosticNonce)) {
     throw new UsageError('Use --list by itself.');
   }
   if (!options.list && !options.command) throw new UsageError('A shell command is required.');
