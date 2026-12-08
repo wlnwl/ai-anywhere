@@ -5,6 +5,7 @@ import {
   DEVICE_KEY_AUTH_CONTEXT,
 } from '../../src/shared/pairing-auth';
 import { BrowserSecureChannel } from '../../web/src/secure-channel-client';
+import { TaskInbox } from './task-inbox';
 
 import { sendWebSocketFrame, type FrameSendOptions } from '../../web/src/websocket-send';
 
@@ -33,7 +34,21 @@ let foreground = false, relayRecoveryAllowed = false, relayRetryPending = false,
 let relayTarget: URL | null = null;
 let relayRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let taskWatchThread = '', taskWatchSequence = 0;
+let watchAccount = '';
+let taskWatchPeers: string[] = [], requestedWatchIds: string[] = [];
+let watchRequestId = '';
 let taskWatchTimer: ReturnType<typeof setTimeout> | null = null;
+const inbox = new TaskInbox(
+  (requestId, action, payload) => Boolean(canConnectDevice() && channel?.sendFrame({ type: 'request', requestId, action, payload })),
+  (rows, status, reason) => {
+    emit('taskInbox', { deviceId: route, teamAccountId, rows, status, reason });
+    if (status === 'synced' || status === 'unavailable') {
+      const previous = watchIds();
+      taskWatchPeers = rows.map(row => row.threadId);
+      if (previous.join('\n') !== watchIds().join('\n')) renewTaskWatch();
+    }
+  },
+);
 try {
   const saved = JSON.parse(Native.identity());
   identity = createDeviceIdentity(saved.privateKey);
@@ -50,6 +65,10 @@ function clearTimers() {
 
 function clearChannel() {
   ++channelEpoch;
+  inbox.reset();
+  taskWatchPeers = [];
+  requestedWatchIds = [];
+  watchRequestId = '';
   clearTimers();
   stopTaskWatchTimer();
   channel?.clear();
@@ -120,26 +139,38 @@ function stopTaskWatchTimer() {
   taskWatchTimer = null;
 }
 
-function sendTaskWatch(threadId: string) {
+function watchIds() {
+  // The Desktop follower accepts at most four threads. Keep the open chat's
+  // notification route first; the task list is not restricted to these slots.
+  const peers = foreground || taskWatchThread ? taskWatchPeers : [];
+  return [...new Set([taskWatchThread, ...peers].filter(Boolean))].slice(0, 4);
+}
+
+function sendTaskWatch(ids: string[]) {
+  requestedWatchIds = ids;
+  watchRequestId = TASK_WATCH_REQUEST_PREFIX + (++taskWatchSequence);
   return !!(canConnectDevice() && channel?.isReady() && channel.sendFrame({
-    type: 'request', requestId: TASK_WATCH_REQUEST_PREFIX + (++taskWatchSequence),
-    action: 'task.notifications.watch', payload: threadId ? { threadId } : { threadIds: [] },
+    type: 'request', requestId: watchRequestId,
+    action: 'task.notifications.watch', payload: ids.length === 1 ? { threadId: ids[0] } : { threadIds: ids },
   }));
 }
 
 function renewTaskWatch() {
   stopTaskWatchTimer();
-  if (!taskWatchThread || !canConnectDevice() || !channel?.isReady()) return;
+  const ids = watchIds();
+  if (!canConnectDevice() || !channel?.isReady() || (!ids.length && !requestedWatchIds.length)) return;
   const generation = channelEpoch;
-  sendTaskWatch(taskWatchThread);
+  sendTaskWatch(ids);
+  if (!ids.length) return;
   taskWatchTimer = setTimeout(() => {
     if (generation === channelEpoch) renewTaskWatch();
   }, TASK_WATCH_INTERVAL_MS);
 }
 
 function clearTaskWatch() {
-  if (taskWatchThread) sendTaskWatch('');
+  if (requestedWatchIds.length) sendTaskWatch([]);
   taskWatchThread = '';
+  taskWatchPeers = [];
   stopTaskWatchTimer();
 }
 
@@ -185,9 +216,14 @@ function startChannel() {
     onFrame: frame => {
       if (!current()) return;
       if ((frame.type === 'response' || frame.type === 'ack')
-        && String(frame.requestId || '').startsWith(TASK_WATCH_REQUEST_PREFIX)) return;
+        && String(frame.requestId || '').startsWith(TASK_WATCH_REQUEST_PREFIX)) {
+        if (frame.type === 'response' && frame.requestId === watchRequestId && !frame.ok &&
+          requestedWatchIds.length > 1 && taskWatchThread) sendTaskWatch([taskWatchThread]);
+        return;
+      }
       if (frame.type === 'event' && frame.event === 'task.notification'
-        && (!taskWatchThread || frame.payload?.threadId !== taskWatchThread)) return;
+        && !requestedWatchIds.includes(frame.payload?.threadId)) return;
+      if (inbox.accept(frame)) return;
       if (frame.type === 'response' && !frame.ok) {
         frame.definitelyNotSent = definitelyNotSubmitted(String(frame.error ?? ''));
       }
@@ -314,6 +350,9 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
         relayRecoveryAllowed = true;
         relayAttempts = 0;
         if (message.teamAuth?.required && !message.teamAuth.account) {
+          clearTaskWatch();
+          inbox.reset();
+          watchAccount = '';
           authenticated = false;
           directLogin = directLogin || message.teamAuth.directLogin === true;
           const canBootstrap = message.teamAuth.canBootstrap === true ||
@@ -325,6 +364,12 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
         authenticated = true;
         teamAccount = String(message.teamAuth?.account?.username || '');
         teamAccountId = String(message.teamAuth?.account?.id || '');
+        const principal = teamAccountId || teamAccount;
+        if (watchAccount !== principal) {
+          clearTaskWatch();
+          inbox.reset();
+          watchAccount = principal;
+        }
         emit('authenticated', { teamAccount, teamAccountId });
         updatePresence(message);
       } else if (message.type === 'relay.response' && teamRequestId && message.requestId === teamRequestId) {
@@ -410,16 +455,27 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
   if (!send({ type:'relay.request', requestId:teamRequestId, action:'team.logout', payload:{} })) {
     teamRequestId = '';
     emit('teamError', { message: 'connection_expired' });
-  } else interruptChatRequests();
+  } else {
+    interruptChatRequests();
+    clearTaskWatch();
+    inbox.reset();
+  }
 };
 
 (globalThis as any).directRequest = chatRequest.bind(null, 'direct');
 (globalThis as any).researchRequest = chatRequest.bind(null, 'research');
 
 (globalThis as any).setForeground = (active: boolean) => {
+  const previous = watchIds();
   foreground = active === true;
+  inbox.setForeground(foreground);
+  if (previous.join('\n') !== watchIds().join('\n')) renewTaskWatch();
   if (foreground) scheduleRelayRetry();
   else clearRelayRetryTimer();
+};
+
+(globalThis as any).refreshTaskInbox = () => {
+  if (canConnectDevice() && channel?.isReady() && !teamRequestId) inbox.refresh();
 };
 
 (globalThis as any).selectDevice = (id: string) => {
@@ -444,8 +500,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
     if (next && refresh === true) renewTaskWatch();
     return;
   }
-  if (!next) clearTaskWatch();
-  else if (route) {
+  if (route) {
     taskWatchThread = next;
     renewTaskWatch();
   }

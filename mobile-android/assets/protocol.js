@@ -4284,6 +4284,129 @@ directional-keys`),
     }
   };
 
+  // mobile-android/engine/task-inbox.ts
+  var PREFIX = "native-task-inbox-";
+  var POLL_MS = 15e3;
+  var TaskInbox = class {
+    constructor(send2, publish) {
+      __publicField(this, "send", send2);
+      __publicField(this, "publish", publish);
+      __publicField(this, "enabled", false);
+      __publicField(this, "foreground", false);
+      __publicField(this, "timer");
+      __publicField(this, "pending", "");
+      __publicField(this, "sequence", 0);
+      __publicField(this, "dirty", false);
+      __publicField(this, "sessions");
+      __publicField(this, "legacy", false);
+      __publicField(this, "approvalHints", /* @__PURE__ */ new Map());
+    }
+    cancel() {
+      clearTimeout(this.timer);
+      this.pending = "";
+      this.sessions = void 0;
+      this.dirty = false;
+    }
+    reset() {
+      this.cancel();
+      this.approvalHints.clear();
+      this.legacy = false;
+      if (this.enabled) this.publish([], "offline");
+      this.enabled = false;
+    }
+    setForeground(active) {
+      if (this.foreground === active) return;
+      this.foreground = active;
+      this.cancel();
+      this.approvalHints.clear();
+      if (active && this.enabled) {
+        this.publish([], "syncing");
+        this.refresh();
+      }
+    }
+    refresh() {
+      if (!this.enabled) {
+        this.enabled = true;
+        this.publish([], "syncing");
+      }
+      if (!this.foreground || this.pending) return;
+      this.read("sessions.list", { includeTaskInbox: true });
+    }
+    read(action, payload) {
+      clearTimeout(this.timer);
+      this.pending = PREFIX + ++this.sequence;
+      this.timer = setTimeout(() => this.failed(), 2e4);
+      if (!this.send(this.pending, action, payload)) this.failed();
+    }
+    finish(rows, reason) {
+      const delay = this.dirty ? 400 : POLL_MS;
+      this.cancel();
+      this.publish(rows, reason ? "unavailable" : "synced", reason);
+      this.timer = setTimeout(() => this.refresh(), delay);
+    }
+    failed() {
+      this.finish(this.sessions ? this.legacyRows([]) : [], "read_failed");
+    }
+    legacyRows(approvals) {
+      const pending = new Set(approvals.map((a) => a?.threadId));
+      const rows = [];
+      for (const session of this.sessions ?? []) {
+        if (!session?.id || session.canStartNewSession === false) continue;
+        const status = String(session.status);
+        const active = /^(active|running|inProgress|waiting)$/i.test(status);
+        const waiting = /^waitingOnApproval$/i.test(status) || pending.has(session.id) || (this.approvalHints.get(session.id) ?? 0) > Date.now();
+        if (active || waiting) rows.push({ threadId: session.id, title: session.title || session.id, state: waiting ? "approval" : "running" });
+      }
+      return rows;
+    }
+    accept(frame) {
+      if (frame.type === "event") {
+        if (!this.enabled || !this.foreground) return false;
+        const { event, payload } = frame;
+        if (!["approval.requested", "approval.resolved", "turn.started", "turn.ended", "sessions.status", "desktop.state", "task.notification"].includes(event)) return false;
+        if (this.legacy && payload?.threadId) {
+          if (event === "desktop.state" && payload.waitingOnApproval || event === "task.notification" && payload.kind === "approval") {
+            this.approvalHints.set(payload.threadId, Date.now() + 55e3);
+          } else if (event === "desktop.state" || event === "turn.ended" || event === "approval.resolved" || event === "task.notification" && (payload.kind === "completed" || payload.kind === "failed")) {
+            this.approvalHints.delete(payload.threadId);
+          }
+        }
+        if (!this.dirty) {
+          this.dirty = true;
+          if (!this.pending) {
+            clearTimeout(this.timer);
+            this.timer = setTimeout(() => {
+              this.dirty = false;
+              this.refresh();
+            }, 400);
+          }
+        }
+        return false;
+      }
+      if (frame.type !== "response" && frame.type !== "ack" || !String(frame.requestId ?? "").startsWith(PREFIX)) return false;
+      if (frame.type !== "response" || frame.requestId !== this.pending) return true;
+      if (!frame.ok) {
+        this.failed();
+        return true;
+      }
+      if (this.sessions) {
+        if (!Array.isArray(frame.data?.approvals)) this.failed();
+        else this.finish(this.legacyRows(frame.data.approvals), "legacy");
+      } else if (!Array.isArray(frame.data?.sessions)) {
+        this.failed();
+      } else if (Array.isArray(frame.data.taskInbox?.rows)) {
+        this.legacy = false;
+        const rows = frame.data.taskInbox.rows.filter((r) => typeof r?.threadId === "string" && (r.state === "running" || r.state === "approval")).map((r) => ({ threadId: r.threadId, title: String(r.title || r.threadId), state: r.state }));
+        this.finish(rows, frame.data.taskInbox.complete === true ? void 0 : "partial");
+      } else {
+        this.legacy = true;
+        this.sessions = frame.data.sessions;
+        this.read("approval.pending", {});
+      }
+      return true;
+    }
+  };
+
   // web/src/websocket-send.ts
   var queuedBytes = /* @__PURE__ */ new WeakMap();
   function sendWebSocketFrame(socket2, frame, options) {
@@ -4358,7 +4481,22 @@ directional-keys`),
   var relayRetryTimer = null;
   var taskWatchThread = "";
   var taskWatchSequence = 0;
+  var watchAccount = "";
+  var taskWatchPeers = [];
+  var requestedWatchIds = [];
+  var watchRequestId = "";
   var taskWatchTimer = null;
+  var inbox = new TaskInbox(
+    (requestId, action, payload) => Boolean(canConnectDevice() && channel?.sendFrame({ type: "request", requestId, action, payload })),
+    (rows, status, reason) => {
+      emit("taskInbox", { deviceId: route, teamAccountId, rows, status, reason });
+      if (status === "synced" || status === "unavailable") {
+        const previous = watchIds();
+        taskWatchPeers = rows.map((row) => row.threadId);
+        if (previous.join("\n") !== watchIds().join("\n")) renewTaskWatch();
+      }
+    }
+  );
   try {
     const saved = JSON.parse(Native.identity());
     identity = createDeviceIdentity(saved.privateKey);
@@ -4373,6 +4511,10 @@ directional-keys`),
   }
   function clearChannel() {
     ++channelEpoch;
+    inbox.reset();
+    taskWatchPeers = [];
+    requestedWatchIds = [];
+    watchRequestId = "";
     clearTimers();
     stopTaskWatchTimer();
     channel?.clear();
@@ -4436,26 +4578,35 @@ directional-keys`),
     if (taskWatchTimer !== null) clearTimeout(taskWatchTimer);
     taskWatchTimer = null;
   }
-  function sendTaskWatch(threadId) {
+  function watchIds() {
+    const peers = foreground || taskWatchThread ? taskWatchPeers : [];
+    return [...new Set([taskWatchThread, ...peers].filter(Boolean))].slice(0, 4);
+  }
+  function sendTaskWatch(ids) {
+    requestedWatchIds = ids;
+    watchRequestId = TASK_WATCH_REQUEST_PREFIX + ++taskWatchSequence;
     return !!(canConnectDevice() && channel?.isReady() && channel.sendFrame({
       type: "request",
-      requestId: TASK_WATCH_REQUEST_PREFIX + ++taskWatchSequence,
+      requestId: watchRequestId,
       action: "task.notifications.watch",
-      payload: threadId ? { threadId } : { threadIds: [] }
+      payload: ids.length === 1 ? { threadId: ids[0] } : { threadIds: ids }
     }));
   }
   function renewTaskWatch() {
     stopTaskWatchTimer();
-    if (!taskWatchThread || !canConnectDevice() || !channel?.isReady()) return;
+    const ids = watchIds();
+    if (!canConnectDevice() || !channel?.isReady() || !ids.length && !requestedWatchIds.length) return;
     const generation = channelEpoch;
-    sendTaskWatch(taskWatchThread);
+    sendTaskWatch(ids);
+    if (!ids.length) return;
     taskWatchTimer = setTimeout(() => {
       if (generation === channelEpoch) renewTaskWatch();
     }, TASK_WATCH_INTERVAL_MS);
   }
   function clearTaskWatch() {
-    if (taskWatchThread) sendTaskWatch("");
+    if (requestedWatchIds.length) sendTaskWatch([]);
     taskWatchThread = "";
+    taskWatchPeers = [];
     stopTaskWatchTimer();
   }
   function emitInventory() {
@@ -4499,8 +4650,12 @@ directional-keys`),
       send: (frame, options) => current() && send(frame, options),
       onFrame: (frame) => {
         if (!current()) return;
-        if ((frame.type === "response" || frame.type === "ack") && String(frame.requestId || "").startsWith(TASK_WATCH_REQUEST_PREFIX)) return;
-        if (frame.type === "event" && frame.event === "task.notification" && (!taskWatchThread || frame.payload?.threadId !== taskWatchThread)) return;
+        if ((frame.type === "response" || frame.type === "ack") && String(frame.requestId || "").startsWith(TASK_WATCH_REQUEST_PREFIX)) {
+          if (frame.type === "response" && frame.requestId === watchRequestId && !frame.ok && requestedWatchIds.length > 1 && taskWatchThread) sendTaskWatch([taskWatchThread]);
+          return;
+        }
+        if (frame.type === "event" && frame.event === "task.notification" && !requestedWatchIds.includes(frame.payload?.threadId)) return;
+        if (inbox.accept(frame)) return;
         if (frame.type === "response" && !frame.ok) {
           frame.definitelyNotSent = definitelyNotSubmitted(String(frame.error ?? ""));
         }
@@ -4626,6 +4781,9 @@ directional-keys`),
           relayRecoveryAllowed = true;
           relayAttempts = 0;
           if (message.teamAuth?.required && !message.teamAuth.account) {
+            clearTaskWatch();
+            inbox.reset();
+            watchAccount = "";
             authenticated = false;
             directLogin = directLogin || message.teamAuth.directLogin === true;
             const canBootstrap = message.teamAuth.canBootstrap === true || !directLogin && message.teamAuth.canBootstrap === void 0;
@@ -4636,6 +4794,12 @@ directional-keys`),
           authenticated = true;
           teamAccount = String(message.teamAuth?.account?.username || "");
           teamAccountId = String(message.teamAuth?.account?.id || "");
+          const principal = teamAccountId || teamAccount;
+          if (watchAccount !== principal) {
+            clearTaskWatch();
+            inbox.reset();
+            watchAccount = principal;
+          }
           emit("authenticated", { teamAccount, teamAccountId });
           updatePresence(message);
         } else if (message.type === "relay.response" && teamRequestId && message.requestId === teamRequestId) {
@@ -4717,14 +4881,24 @@ directional-keys`),
     if (!send({ type: "relay.request", requestId: teamRequestId, action: "team.logout", payload: {} })) {
       teamRequestId = "";
       emit("teamError", { message: "connection_expired" });
-    } else interruptChatRequests();
+    } else {
+      interruptChatRequests();
+      clearTaskWatch();
+      inbox.reset();
+    }
   };
   globalThis.directRequest = chatRequest.bind(null, "direct");
   globalThis.researchRequest = chatRequest.bind(null, "research");
   globalThis.setForeground = (active) => {
+    const previous = watchIds();
     foreground = active === true;
+    inbox.setForeground(foreground);
+    if (previous.join("\n") !== watchIds().join("\n")) renewTaskWatch();
     if (foreground) scheduleRelayRetry();
     else clearRelayRetryTimer();
+  };
+  globalThis.refreshTaskInbox = () => {
+    if (canConnectDevice() && channel?.isReady() && !teamRequestId) inbox.refresh();
   };
   globalThis.selectDevice = (id) => {
     const selected = String(id || "").trim();
@@ -4749,8 +4923,7 @@ directional-keys`),
       if (next && refresh === true) renewTaskWatch();
       return;
     }
-    if (!next) clearTaskWatch();
-    else if (route) {
+    if (route) {
       taskWatchThread = next;
       renewTaskWatch();
     }

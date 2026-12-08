@@ -22,6 +22,8 @@ public class MainActivity extends Activity {
  ModelUi models;
  LocalShellUi phoneShell;
  TaskNotifications notifications;
+ TaskInboxUi taskInbox;
+ Button taskButton;
  TaskNotifications.Target notificationTarget;
  TextView approvalStatus;
  String lastPresenceDevice="", lastPresenceRelay="", approvalStatusRequest="";
@@ -158,7 +160,17 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
    statusLayout.topMargin = dp(4);
    statusLayout.bottomMargin = dp(4);
-   root.addView(status, statusLayout);
+   LinearLayout statusBar = new LinearLayout(this);
+   statusBar.setGravity(Gravity.CENTER_VERTICAL);
+   statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+   taskButton = button("任务", () -> taskInbox.open());
+   taskButton.setSingleLine();
+   taskButton.setPaddingRelative(dp(12), 0, dp(12), 0);
+   LinearLayout.LayoutParams taskLayout = new LinearLayout.LayoutParams(-2, -2);
+   taskLayout.setMarginStart(dp(6));
+   statusBar.addView(taskButton, taskLayout);
+   taskInbox = new TaskInboxUi(this, taskButton);
+   root.addView(statusBar, statusLayout);
 
    approvalStatus=text("",13);
    approvalStatus.setPadding(dp(10),dp(6),dp(10),dp(8));
@@ -474,6 +486,8 @@ public class MainActivity extends Activity {
    android.graphics.drawable.GradientDrawable statusBackground = surface(choice.statusSurface, 12);
    statusBackground.setStroke(0, android.graphics.Color.TRANSPARENT);
    status.setBackground(statusBackground);
+   taskButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 16));
+   taskButton.setTextColor(choice.selectedMuted);
    approvalStatus.setTextColor(choice.accent);
    imageButton.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 12));
    imageButton.setTextColor(choice.muted); images.label.setTextColor(choice.text);
@@ -722,6 +736,7 @@ public class MainActivity extends Activity {
      if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
      if(type.equals("directResponse") || type.equals("directChanged")) { assistantChats.event(e); return; }
      if(type.equals("researchResponse") || type.equals("researchChanged")) { researchRoom.event(e); return; }
+     if(type.equals("taskInbox")) { taskInbox.receive(e); return; }
      if(type.equals("imageUploadProgress")){images.progress(e.optString("requestId"), e.optInt("percent"));return;}
      if(type.equals("status")){notice(e.optString("message"));return;}
      if(type.equals("teamRequired")&&isCurrentRelay(e)) {
@@ -749,6 +764,7 @@ public class MainActivity extends Activity {
        return;
      }
      if(type.equals("authenticated")) {
+       taskInbox.authenticated(e.optString("teamAccountId"));
        assistantChats.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        researchRoom.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
@@ -784,13 +800,14 @@ public class MainActivity extends Activity {
      if(type.equals("ready")) {
        if(!relayAuthenticated||!selectedDeviceId.equals(e.optString("deviceId")))return;
        ready=true;selectingDevice=false;historyRequestId="";
+       taskInbox.beginSync();taskInbox.refresh();
        notice("已连接，正在同步会话…");
        call("connector.status",new JSONObject());
        call("sessions.list",new JSONObject());
        if(tryNotificationTarget())return;
        models.ensureSelected(thread);
        updateNotificationWatch();
-       if(!thread.isEmpty())readHistory(!historyLoaded);
+       if(!thread.isEmpty()){readHistory(!historyLoaded);refreshApprovalStatus();}
        else showNoConversation();
        return;
      }
@@ -865,6 +882,8 @@ public class MainActivity extends Activity {
      }
      if(action.equals("approval.respond")) {
        if(selectedDeviceId.equals(device)) {
+         taskInbox.refresh();
+         if (!thread.equals(target) || requestGeneration == null || requestGeneration != generation) return;
          if(frame.optBoolean("ok")) {
            activeApproval=null;promptedApprovalId="";dismissApprovalDialog();showApprovalStatus(false,null);
            notice("已处理审批，正在继续执行…");
@@ -1054,6 +1073,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
+   taskInbox.clear();
    if(sessionRefresh!=null)renderSessionRows(true);
    phoneShell.disconnect(false);
    if(accounts!=null)accounts.close();
@@ -1148,6 +1168,7 @@ public class MainActivity extends Activity {
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
      sessionCatalog=new JSONArray();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
      contextTokens=-1;contextWindow=0;
+     taskInbox.clear();
      bindComposerDraft();pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
@@ -1219,15 +1240,21 @@ public class MainActivity extends Activity {
    }
    if(!ready)return true;
    notificationTarget=null;
+   openTaskConversation(target.thread, "任务会话");
+   return true;
+ }
+
+ void openTaskConversation(String threadId,String fallbackTitle){
    if(sessionDrawer!=null&&sessionDrawer.isShowing())sessionDrawer.dismiss();
-   if(target.thread.equals(thread)){models.ensureSelected(thread);updateNotificationWatch();readHistory(true);refreshApprovalStatus();return true;}
+   promptedApprovalId="";
+   if(threadId.equals(thread)){models.ensureSelected(thread);updateNotificationWatch();readHistory(true);refreshApprovalStatus();return;}
    JSONObject selected=null;
    for(int i=0;i<sessionCatalog.length();i++){
      JSONObject item=sessionCatalog.optJSONObject(i);
-     if(item!=null&&target.thread.equals(item.optString("id"))){selected=item;break;}
+     if(item!=null&&threadId.equals(item.optString("id"))){selected=item;break;}
    }
-   if(selected==null){selected=new JSONObject();try{selected.put("id",target.thread);selected.put("title","任务会话");}catch(JSONException ignored){return false;}}
-   openConversation(selected);refreshApprovalStatus();return true;
+   if(selected==null){selected=new JSONObject();try{selected.put("id",threadId);selected.put("title",fallbackTitle);}catch(JSONException ignored){return;}}
+   openConversation(selected);refreshApprovalStatus();
  }
 
  void handleNotificationEvent(String relay,JSONObject frame){
@@ -2119,9 +2146,9 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty())scheduleHistory(0);}
+protected void onResume(){super.onResume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
 protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();}
-protected void onDestroy(){if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
+protected void onDestroy(){if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
    agentId = "codex";
@@ -2192,7 +2219,7 @@ protected void onDestroy(){if(assistantChats!=null)assistantChats.destroy();if(r
  }
 
  private void openApprovalDialog(JSONObject item) {
-   if (item == null || !ready) return;
+   if (item == null || !ready || !foreground) return;
    String approvalId = item.optString("approvalId", "");
    if (approvalId.isEmpty()) return;
    promptedApprovalId = approvalId;

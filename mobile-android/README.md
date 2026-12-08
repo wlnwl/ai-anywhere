@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.8
+# AI Anywhere Android 0.8.9
 
 ## 安装与团队登录
 
@@ -27,8 +27,11 @@
 
 ## 任务通知
 
+- **在 App 里查看任务**：点直聊页连接状态旁的「任务」，查看当前电脑的直聊会话。「待审批」排在「运行中」前面；点会话可打开原对话并读取最新审批。桌面专属审批会提示到电脑处理。这里无需开启 Android 系统通知。
+- 返回 App、重新连接或点击「刷新」时会重新查询。前台也会在任务事件后更新，并约每 15 秒核对一次。电脑离线、部分状态无法核实或宿主连接器版本较旧时，任务页会提示同步状况。点「切换电脑」可查看另一台已连接电脑。
+
 - 点击顶部「更多操作」→「通知」→「开启通知」。Android 13 及以上需要在系统提示中选择允许，也可以在此入口打开系统设置。
-- 当前选择的电脑和会话有任务完成、失败、等待审批或等待输入时，可收到系统通知。点击通知回到对应会话。通知不会显示消息、命令或项目路径，锁屏上隐藏内容。
+- 通知开启后，当前电脑和选中会话可发出完成、失败、等待审批或等待输入的系统通知。桌面连接器可在订阅名额内同时跟踪其他活动会话（最多四个，优先当前会话）。点通知可回到对应会话。通知仅显示任务状态和 Agent 名称，锁屏上隐藏内容。
 - 当前电脑从在线变为离线时会提醒；点击通知可查看电脑列表。手机与中继的连接断开时，不会误报电脑离线。
 - 电脑需要运行新版连接器。通知通过现有的加密连接发送；App 退到后台且连接仍在线时也可以收到。App 被系统停止、断网或强制退出后不会收到离线推送。
 
@@ -86,9 +89,9 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 ## 构建与验证
 
-Windows 上运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后须先通过 esbuild 打包 engine/protocol.ts 至 assets/protocol.js。
+Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。
 
-产物为 `out/AIAnywhere-0.8.8.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.9.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

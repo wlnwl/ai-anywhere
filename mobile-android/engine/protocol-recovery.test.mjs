@@ -114,6 +114,108 @@ function loginForChats(h, id = 'member-a', origin = chatRelay) {
   return socket;
 }
 
+function inboxSession() {
+  const h = harness();
+  const ws = h.connect();
+  ws.server({ type: 'auth.ok', teamAuth: { account: { id: 'alice' } }, ...h.devices(['pc', 'other']) });
+  h.context.selectDevice('pc');
+  const pc = h.channels.at(-1);
+  pc.becomeReady();
+  h.context.refreshTaskInbox();
+  const request = (channel = pc) => channel.frames.filter(f => f.requestId?.startsWith('native-task-inbox-')).at(-1);
+  const reply = (channel, id, data) => channel.incoming({ type: 'response', requestId: id, ok: true, data });
+  const latest = () => h.events.filter(e => e.type === 'taskInbox').at(-1);
+  return { h, ws, pc, request, reply, latest };
+}
+
+test('Android task inbox restores all active chats across foreground and reconnect, rejecting old device replies', () => {
+  const { h, ws, pc, request, reply, latest } = inboxSession();
+  const result = rows => ({ sessions: [], taskInbox: { complete: true, rows } });
+  const a = { threadId: 'a', title: 'Build', state: 'running' };
+  const b = { threadId: 'b', title: 'Review', state: 'approval' };
+  assert.equal(latest().status, 'syncing');
+  assert.equal(request().action, 'sessions.list');
+  assert.ok(request().payload.includeTaskInbox);
+  reply(pc, request().requestId, result([a,b]));
+  assert.deepEqual(latest().rows,[a,b]);
+  assert.equal(latest().teamAccountId,'alice');
+  h.context.watchTaskNotifications('b');
+  assert.deepEqual([...pc.frames.at(-1).payload.threadIds], ['b','a']);
+  h.context.setForeground(false);
+  const last = request();
+  h.advance(90_000);
+  assert.equal(request(), last);
+  h.context.setForeground(true);
+  assert.deepEqual(latest().rows, []);
+  assert.notEqual(request().requestId, last.requestId);
+  reply(pc, request().requestId, result([{...a,state:'approval'}]));
+  assert.equal(latest().rows[0].state,'approval');
+  pc.incoming({type:'event',event:'approval.resolved',payload:{threadId:'a'}});
+  h.advance(401);
+  const stale = request().requestId;
+  ws.close(1006);
+  assert.equal(latest().status,'offline');
+  h.advance(500);
+  h.sockets.at(-1).server({type:'auth.ok',teamAuth:{account:{id:'alice'}},...h.devices(['pc','other'])});
+  let current = h.channels.at(-1);
+  current.becomeReady();h.context.refreshTaskInbox();
+  reply(pc, stale, result([b]));
+  assert.equal(latest().status, 'syncing');
+  reply(current,request(current).requestId,result([]));
+  assert.deepEqual(latest().rows, []);
+  h.context.selectDevice('other');
+  current = h.channels.at(-1);
+  current.becomeReady();h.context.refreshTaskInbox();
+  reply(current,request(current).requestId,result([b]));
+  assert.equal(latest().deviceId,'other');
+  assert.deepEqual(latest().rows,[b]);
+});
+
+test('legacy task inbox combines listed activity and global pending approvals without claiming turns, and bounds watch leases', () => {
+  const { h, pc, request, reply, latest } = inboxSession();
+  const sessions = Array.from({length:6}, (_,i) => ({id:'id'+i,title:'Task '+i,status:i===0?'idle':'active'}));
+  sessions.push({id:'restricted',title:'Other workspace',status:'waitingOnApproval',canStartNewSession:false},
+    {id:'listed-approval',title:'Paused',status:'waitingOnApproval'});
+  h.context.watchTaskNotifications('id5');
+  reply(pc, request().requestId, {sessions});
+  const pending = request();
+  assert.equal(pending.action, 'approval.pending');
+  assert.deepEqual(Object.keys(pending.payload), []);
+  reply(pc, pending.requestId, { approvals:[{threadId:'id0',summary:'private details'},{threadId:'other-device'}] });
+  assert.equal(latest().status,'unavailable');
+  assert.equal(latest().reason,'legacy');
+  assert.equal(latest().rows.length,7);
+  assert.equal(latest().rows[0].state,'approval');
+  assert.equal(latest().rows.find(r=>r.threadId==='listed-approval').state,'approval');
+  assert.equal(latest().rows.some(r=>r.threadId==='restricted'),false);
+  assert.ok(!JSON.stringify(latest()).includes('private details'));
+  let lease=pc.frames.at(-1);
+  assert.deepEqual([...lease.payload.threadIds],['id5','id0','id1','id2']);
+  pc.incoming({type:'response',requestId:lease.requestId,ok:false,error:'notification_watch_limit'});
+  assert.equal(pc.frames.at(-1).payload.threadId,'id5');
+  pc.incoming({type:'event',event:'desktop.state',payload:{threadId:'id2',status:'active',waitingOnApproval:true}});
+  h.advance(400);reply(pc,request().requestId,{sessions});reply(pc,request().requestId,{approvals:[]});
+  assert.equal(latest().rows.find(x=>x.threadId==='id2').state,'approval');
+  pc.incoming({type:'event',event:'desktop.state',payload:{threadId:'id2',status:'active',waitingOnApproval:false}});
+  h.advance(400);reply(pc,request().requestId,{sessions});reply(pc,request().requestId,{approvals:[]});
+  assert.equal(latest().rows.find(x=>x.threadId==='id2').state,'running');
+});
+
+test('unavailable or interrupted inbox reads cannot show a stale approval as current', () => {
+  const { h, pc, request, reply, latest } = inboxSession();
+  const b={threadId:'b',title:'Review',state:'approval'};
+  reply(pc,request().requestId,{sessions:[],taskInbox:{complete:false,rows:[b]}});
+  assert.equal(latest().reason,'partial');
+  assert.deepEqual(latest().rows,[b]);
+  h.context.refreshTaskInbox();
+  const id=request().requestId;
+  h.advance(20_000);
+  assert.equal(latest().reason,'read_failed');
+  assert.deepEqual(latest().rows,[]);
+  reply(pc,id,{sessions:[],taskInbox:{complete:true,rows:[b]}});
+  assert.deepEqual(latest().rows,[]);
+});
+
 test('account direct and shared chats work without any paired desktop and keep their reply routes separate', () => {
   const h = harness(), ws = loginForChats(h);
   const ui = h.context, account = 'member-a';
