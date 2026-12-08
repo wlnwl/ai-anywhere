@@ -554,6 +554,10 @@ public class MainActivity extends Activity {
      else openAgentInfo();
    });
    addActionRow(sheet, "通知", this::notificationSettings, "停止任务", this::stopTurn);
+   sheet.content.addView(popupUi.actionLink("手机诊断授权", null, () -> {
+     sheet.dismiss();
+     openDiagnosticAuthorization();
+   }));
    sheet.content.addView(popupUi.actionLink("检查应用更新", null, () -> {
      sheet.dismiss();
      appUpdates.check(true);
@@ -2084,6 +2088,38 @@ public class MainActivity extends Activity {
 
  boolean canSendDiagnosticScreenshot(String scope) {
    return (scope.startsWith("computer:") || scope.startsWith("new:")) && supportsChatImage();
+ }
+
+ boolean remembersDiagnosticRoot() {
+   return prefs.getBoolean("rememberDiagnosticRoot", false);
+ }
+
+ void setRememberDiagnosticRoot(boolean remember) {
+   prefs.edit().putBoolean("rememberDiagnosticRoot", remember).apply();
+   if (!remember) {
+     diagnosticSession.clear();
+     endComputerDiagnostic();
+   }
+ }
+
+ CheckBox diagnosticRememberChoice() {
+   CheckBox choice = new CheckBox(this);
+   choice.setText("以后允许只读 Root 诊断和单张截图");
+   choice.setTextColor(palette.text);
+   return choice;
+ }
+
+ private void openDiagnosticAuthorization() {
+   boolean remembered = remembersDiagnosticRoot();
+   DialogUi.Sheet sheet = popupUi.create("", "手机诊断授权", remembered ? "当前已始终允许" : "当前为逐次询问");
+   sheet.content.addView(popupUi.label("在这部手机上主动发起排查后，Agent 可以运行支持的只读 Root 命令和单张截图。截图由你预览后发送。此设置适用于本机所有诊断对话。"));
+   sheet.setPrimary(remembered ? "恢复逐次询问" : "始终允许", () -> {
+     setRememberDiagnosticRoot(!remembered);
+     sheet.dismiss();
+     notice(remembered ? "已恢复逐次询问" : "已记住手机诊断授权");
+   });
+   sheet.setSecondary("关闭", sheet::dismiss);
+   sheet.show();
  }
 
  void requestDiagnosticScreenshot(String scope, java.util.function.BooleanSupplier current,

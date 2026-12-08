@@ -3,7 +3,9 @@ package local.ai.anywhere;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.Base64;
+import android.widget.CheckBox;
 import android.widget.ImageView;
+import android.widget.Toast;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.UUID;
@@ -31,19 +33,29 @@ final class DiagnosticScreenshot {
     }
 
     void request() {
+        if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
+        activity.syncHandler.postDelayed(deadline, 120000);
+        if (activity.remembersDiagnosticRoot()) { startCapture(); return; }
         sheet = activity.popupUi.create("手机诊断", "允许本次 Root 截图？",
-                "Root 授权通过后有 5 秒切到要检查的页面。只截一张；返回此聊天可以先看图，再决定是否交给当前 Agent。");
+                "Root 授权通过后有 5 秒切到要检查的页面。只截一张；返回此聊天可以先看图，再决定是否交给当前 Agent。未勾选下方选项时，只允许本次截图。");
         sheet.content.addView(activity.popupUi.label("/system/bin/screencap -p"));
+        CheckBox remember = activity.diagnosticRememberChoice();
+        sheet.content.addView(remember);
         sheet.setPrimary("允许本次截图", () -> {
+            if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
+            if (remember.isChecked()) activity.setRememberDiagnosticRoot(true);
             dismiss();
-            if (!current.getAsBoolean()) { cancel(); return; }
-            activity.notice("Root 授权后 5 秒截图，请切到目标页面，随后返回预览");
-            take();
+            startCapture();
         });
         sheet.setSecondary("拒绝", () -> finish("用户拒绝了本次截图，请根据已有信息回答。"));
         onDismiss("用户取消了截图，没有发送图像。");
-        activity.syncHandler.postDelayed(deadline, 120000);
         sheet.show();
+    }
+
+    private void startCapture() {
+        if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
+        Toast.makeText(activity, "Root 授权后 5 秒截图，请切到目标页面，随后返回预览", Toast.LENGTH_LONG).show();
+        take();
     }
 
     private void take() {

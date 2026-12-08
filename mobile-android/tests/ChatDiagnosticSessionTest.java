@@ -31,6 +31,17 @@ public final class ChatDiagnosticSessionTest {
         String wire = user + ChatDiagnosticSession.protocol(NONCE);
         eq(user, ChatDiagnosticSession.visibleText(wire));
         String screenshotWire = user + ChatDiagnosticSession.protocol(NONCE, true);
+        check(wire.contains("未记住时逐条确认，已记住时仅在当前前台诊断会话内执行"), "protocol describes persistent foreground consent");
+        check(!wire.contains("Root 每条都需用户单独确认"), "new protocol does not promise per-command prompts");
+        check(screenshotWire.contains("用户仍须在手机上预览，并单独决定是否发送图片"), "remembered capture still requires image send consent");
+        String oldRoot = "Root 遵循用户在手机端的诊断授权设置：未记住时逐条确认，已记住时仅在当前前台诊断会话内执行。";
+        String oldScreenshot = "截图遵循相同的诊断授权设置，采集前会给用户可见提示并等待 5 秒；用户仍须在手机上预览，并单独决定是否发送图片。";
+        String legacyWire = wire.replace(oldRoot, "Root 每条都需用户单独确认。");
+        String legacyScreenshotWire = screenshotWire.replace(oldRoot, "Root 每条都需用户单独确认。")
+                .replace(oldScreenshot, "用户单次授权 Root 截图，在手机上预览后决定是否发给你。");
+        eq(user, ChatDiagnosticSession.visibleText(legacyWire));
+        eq(user, ChatDiagnosticSession.visibleText(legacyScreenshotWire));
+        eq(legacyWire + "extra", ChatDiagnosticSession.visibleText(legacyWire + "extra"));
         check(ChatDiagnosticSession.matches("我的手机为什么卡"), "common lag question");
         eq(user, ChatDiagnosticSession.visibleText(screenshotWire));
         check(!wire.contains("特殊操作 screenshot") && screenshotWire.contains("特殊操作 screenshot"), "only advertise supported screenshot");
