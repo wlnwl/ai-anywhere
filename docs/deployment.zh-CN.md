@@ -27,7 +27,7 @@ AI Anywhere 使用一台小型 Linux 转发服务作为浏览器/Android 端与�
 
 ```text
 请按 codex-anywhere 的 docs/deployment.zh-CN.md 帮我完成部署，包括文末的新购 ECS 附录。
-仓库：https://github.com/gaotong132/codex-anywhere
+仓库：https://github.com/wlnwl/ai-anywhere
 ECS：[地址]，SSH 端口：[22]，用户：[用户名]。
 临时 SSH 凭证文件：[本机路径]。
 域名或已有入口：[域名 / VPN / 安全隧道说明]。
@@ -64,7 +64,7 @@ Codex 能自动完成多少，取决于你提供的权限和网络条件。DNS�
 在 ECS/VPS 执行：
 
 ```bash
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd codex-anywhere
 ./scripts/relay.sh setup
 ```
@@ -94,7 +94,7 @@ cd codex-anywhere
 `node --version`、`npm.cmd --version` 和 `git --version` 可用。Desktop 自带的 Codex 可执行文件可以由启动器发现。
 
 ```powershell
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd codex-anywhere
 npm ci
 ```
@@ -583,7 +583,7 @@ docker run --rm hello-world
 
 ```bash
 cd /root
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd /root/codex-anywhere
 ./scripts/relay.sh setup
 curl --fail --silent --show-error http://127.0.0.1:3300/health

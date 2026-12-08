@@ -31,7 +31,7 @@ secret into chat or commit it to the repository. Replace the brackets in this pr
 
 ```text
 Please deploy codex-anywhere using docs/deployment.md, including the fresh-ECS appendix.
-Repository: https://github.com/gaotong132/codex-anywhere
+Repository: https://github.com/wlnwl/ai-anywhere
 ECS: [address], SSH port: [22], user: [username].
 Temporary SSH credential file: [local path].
 Domain or existing endpoint: [domain / VPN / secure tunnel details].
@@ -72,7 +72,7 @@ permissions, and the host needs space for builds and rollback backups.
 On the ECS/VPS:
 
 ```bash
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd codex-anywhere
 ./scripts/relay.sh setup
 ```
@@ -103,7 +103,7 @@ installation does not provide Desktop delivery. Keep that computer awake, signed
 The launcher can discover the Codex executable bundled with Desktop.
 
 ```powershell
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd codex-anywhere
 npm ci
 ```
@@ -615,7 +615,7 @@ from different sources.
 
 ```bash
 cd /root
-git clone https://github.com/gaotong132/codex-anywhere.git
+git clone https://github.com/wlnwl/ai-anywhere.git codex-anywhere
 cd /root/codex-anywhere
 ./scripts/relay.sh setup
 curl --fail --silent --show-error http://127.0.0.1:3300/health
