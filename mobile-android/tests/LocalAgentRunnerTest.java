@@ -66,6 +66,7 @@ public final class LocalAgentRunnerTest {
         checkpointWriteFailures();
         checkpointCancellation();
         checkpointDuplicateEffect();
+        taskCenterLifecycle();
         System.out.println("LocalAgentRunnerTest: " + assertions + " assertions passed (actual loopback HTTP, no device or external model)");
     }
 
@@ -260,6 +261,43 @@ public final class LocalAgentRunnerTest {
             check(resumed.result != null && tools.names.equals(Arrays.asList("open_phone_screen", "read_device_status")), "new call ID and reordered parameters cannot replay completed side effect");
             check(store.load("duplicates").completedTools == 2, "blocked duplicate never increments actual completion count");
         } finally { for (java.io.File file : folder.listFiles()) java.nio.file.Files.delete(file.toPath()); java.nio.file.Files.delete(folder.toPath()); }
+    }
+
+    private static void taskCenterLifecycle() throws Exception {
+        java.io.File folder = java.nio.file.Files.createTempDirectory("agent-task-center-http-").toFile();
+        LocalAgentCheckpoint.Codec codec = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
+        LocalAgentCheckpoint checkpoints = new LocalAgentCheckpoint(folder, codec);
+        LocalAgentTaskCenter inventory = new LocalAgentTaskCenter(new LocalAgentCheckpoint(folder, codec));
+        CountDownLatch toolEntered = new CountDownLatch(1), hookEntered = new CountDownLatch(1), releaseHook = new CountDownLatch(1);
+        Tools waiting = new Tools() {
+            @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation token) throws Exception {
+                token.onCancel(() -> {
+                    hookEntered.countDown();
+                    try { releaseHook.await(); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                });
+                toolEntered.countDown(); new CountDownLatch(1).await(); return "unreachable";
+            }
+        };
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, toolReply(new JSONArray().put(tool("active-tool", "read_device_status", "{}")))))) {
+            Capture first = new Capture(); LocalAgentRunner.Call call = server.runner(waiting).run(user("active question"), first, checkpoints, "active-chat", "active question");
+            check(toolEntered.await(3, TimeUnit.SECONDS), "actual Runner starts tracked device step");
+            java.util.Map<String, String> chats = Collections.singletonMap("active-chat", "Existing chat");
+            LocalAgentTaskCenter.Entry entry = inventory.list(chats).get(0);
+            check(inventory.isRunning("active-chat") && entry.state == LocalAgentTaskCenter.State.RUNNING && !entry.runId.isEmpty(), "Runner automatically publishes shared current identity");
+            check(entry.detail.contains("read_device_status") && !entry.canDiscard(), "task center shows actual tool progress and prevents live deletion");
+            Capture duplicate = new Capture(); server.runner(new Tools()).run(user("overlap"), duplicate, new LocalAgentCheckpoint(folder, codec), "active-chat", "overlap"); duplicate.await();
+            check(duplicate.error.code == LocalAgentRunner.Code.CONFIG && inventory.isRunning("active-chat") && server.requests.get() == 1, "second UI cannot overlap same chat or clear original live identity");
+            Thread stopping = new Thread(call::cancel, "fixture-task-center-stop"); stopping.setDaemon(true); stopping.start();
+            try {
+                check(hookEntered.await(3, TimeUnit.SECONDS) && inventory.isRunning("active-chat"), "cancel signal alone does not mark unfinished cleanup as stopped");
+                try { inventory.discard("active-chat"); throw new AssertionError("stopping task was discarded"); } catch (IOException expected) { assertions++; }
+            } finally { releaseHook.countDown(); }
+            first.await(); stopping.join(3000);
+            check(first.error.code == LocalAgentRunner.Code.CANCELLED && !inventory.isRunning("active-chat"), "active token is removed before terminal callback completes");
+            check(inventory.list(chats).get(0).state == LocalAgentTaskCenter.State.NEEDS_REVIEW, "after cleanup only the unknown persisted execution remains");
+            inventory.discard("active-chat"); check(inventory.list(chats).isEmpty(), "manual discard is available after actual cleanup");
+            check(server.requests.get() == 1, "all task list refreshes and identity checks produce no model traffic");
+        } finally { releaseHook.countDown(); for (java.io.File file : folder.listFiles()) java.nio.file.Files.delete(file.toPath()); java.nio.file.Files.delete(folder.toPath()); }
     }
 
     private static void configurations() throws Exception {
@@ -752,7 +790,45 @@ public final class LocalAgentRunnerTest {
         JSONArray input = user("解释这张图片，并查看本机内存"); image.attach(input.getJSONObject(0));
         String data = input.getJSONObject(0).getJSONObject("_localImage").getString("data");
         check(data.length() > 512 * 1024 && encoded.size() < LocalAgentImage.MAX_IMAGE_BYTES, "valid selected image exceeds text budget but fits explicit image budget");
+        ByteArrayOutputStream secondPage = new ByteArrayOutputStream();
+        ImageIO.write(pixels.getSubimage(0, 0, 64, 64), "jpeg", secondPage);
+        java.util.Map<Integer, LocalAgentImage.Image> selected = new java.util.LinkedHashMap<>();
+        selected.put(6, new LocalAgentImage.Image(secondPage.toByteArray(), 64, 64));
+        selected.put(0, image);
+        JSONArray pages = user("对比这两页");
+        new LocalAgentImage.Attachment(selected).attach(pages.getJSONObject(0));
+        String secondData = java.util.Base64.getEncoder().encodeToString(secondPage.toByteArray());
         for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                JSONArray parts;
+                if (config.provider == LocalAgentRunner.Provider.GEMINI)
+                    parts = request.getJSONArray("contents").getJSONObject(0).getJSONArray("parts");
+                else if (config.provider == LocalAgentRunner.Provider.OPENAI_RESPONSES)
+                    parts = request.getJSONArray("input").getJSONObject(0).getJSONArray("content");
+                else parts = request.getJSONArray("messages").getJSONObject(config.provider == LocalAgentRunner.Provider.ANTHROPIC ? 0 : 1).getJSONArray("content");
+                check(parts.length() == 3 && parts.getJSONObject(0).getString("text").contains("第 1、7 页"), "user prompt labels both PDF pages");
+                for (int p = 1; p <= 2; p++) {
+                    JSONObject part = parts.getJSONObject(p);
+                    String expected = p == 1 ? data : secondData;
+                    switch (config.provider) {
+                        case OPENAI_RESPONSES: check(part.getString("image_url").equals("data:image/jpeg;base64," + expected), "Responses PDF ordering"); break;
+                        case GEMINI: check(part.getJSONObject("inlineData").getString("data").equals(expected), "Gemini PDF ordering"); break;
+                        case ANTHROPIC: check(part.getJSONObject("source").getString("data").equals(expected), "Anthropic PDF ordering"); break;
+                        default: check(part.getJSONObject("image_url").getString("url").equals("data:image/jpeg;base64," + expected), "OpenAI PDF ordering");
+                    }
+                }
+                String answer = "已收到两页";
+                switch (config.provider) {
+                    case OPENAI_RESPONSES: reply(exchange, responsesReply(new JSONArray().put(responseText(answer)))); break;
+                    case GEMINI: reply(exchange, geminiReply(new JSONArray().put(new JSONObject().put("text", answer)), "STOP")); break;
+                    case ANTHROPIC: reply(exchange, nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", answer)), "end_turn")); break;
+                    default: reply(exchange, finalReply(answer));
+                }
+            })) {
+                Capture capture = new Capture(); server.runner(config, new Tools(), 3000, 10000).run(pages, capture); capture.await();
+                check(server.paths.size() == 1 && capture.error == null && "已收到两页".equals(capture.result.text), "both pages and the configured model reply round-trip together");
+                check(!LocalAgentImage.forStorage(pages).toString().contains(secondData), "selected PDF payload stripped from persistent chat");
+            }
             Tools tools = new Tools();
             try (Fixture server = new Fixture((exchange, request, index) -> {
                 check(!request.toString().contains("_localImage") && !request.toString().contains(KEY), "only provider-native image payload sent, no internal field/key in body");

@@ -44,6 +44,7 @@ def main():
     run("LocalAgentDeviceSmoke")
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
+    run("LocalAgentTaskCenterSmoke")
     for choice in ("verify", "discard"):
         run("LocalAgentUiSmoke", "seed")
         adb("shell", "am", "force-stop", "local.ai.anywhere")

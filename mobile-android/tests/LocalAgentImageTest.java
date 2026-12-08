@@ -54,6 +54,19 @@ public final class LocalAgentImageTest {
         check(saved.toString().contains("normal-native-signature"), "nonimage native signature retained for valid tool history");
         check(history.getJSONObject(0).has("_localImage") && history.toString().contains(secret), "storage sanitation never mutates active in-memory image context");
         check(LocalAgentImage.forStorage(saved).toString().equals(saved.toString()), "persistent sanitation is idempotent");
+        java.util.Map<Integer, LocalAgentImage.Image> pages = new java.util.TreeMap<>();
+        try { new LocalAgentImage.Attachment(pages); throw new AssertionError("Empty PDF selection accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        for (int page = 0; page < 4; page++) pages.put(page, selected);
+        check("1、2、3、4".equals(new LocalAgentImage.Attachment(pages).pageNumbers), "four selected pages accepted");
+        pages.put(4, selected);
+        try { new LocalAgentImage.Attachment(pages); throw new AssertionError("Fifth PDF page accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
+        pages.clear();
+        pages.put(0, new LocalAgentImage.Image(new byte[LocalAgentImage.MAX_IMAGE_BYTES], 1, 1));
+        pages.put(2, selected);
+        try { new LocalAgentImage.Attachment(pages); throw new AssertionError("Excess combined page data accepted"); }
+        catch (IllegalArgumentException expected) { checks++; }
         System.out.println("LocalAgentImageTest: " + checks + " checks passed (bounded copy and no persistent image payload; Android decode not simulated)");
     }
     private static final class Token implements LocalAgentRunner.Cancellation {

@@ -80,6 +80,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             ui(() -> { method(reopened, "open").invoke(reopened); return null; });
             require(savedId.equals(field(reopened, "sessionId")), "same local chat reopened");
             require(((JSONArray) field(reopened, "transcript")).length() == transcript.length(), "local messages restored");
+            stage = "authenticated_mika_metadata_via_phone_chat";
+            verifyMikaStatus(activity, reopened);
             stage = "configuration_required_keeps_draft";
             ui(() -> {
                 ((EditText) field(reopened, "input")).setText("帮我解释一下递归");
@@ -163,6 +165,41 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         }
     }
     private static final String RECOVERY_KEY = "isolated-recovery-fixture-only";
+    private void verifyMikaStatus(Activity activity, Object chat) throws Exception {
+        Object saved = field(field(activity, "mikaControl"), "credentials");
+        require(activity.getSharedPreferences("mika_app_control",0).getAll().isEmpty(), "only install fake credentials in empty QA settings");
+        String fake = "local_agent_mika_metadata_fixture_token_12345";
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            method(saved, "save", int.class, String.class, boolean.class).invoke(saved, server.getLocalPort(), fake, true);
+            server.setSoTimeout(6500);
+            ui(() -> {
+                ((EditText) field(chat, "input")).setText("Mika 连上了吗？");
+                ((View) field(chat, "send")).performClick(); return null;
+            });
+            try (java.net.Socket incoming = server.accept()) {
+                incoming.setSoTimeout(4000);
+                java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(incoming.getInputStream(), "US-ASCII"));
+                require("GET /api/v1 HTTP/1.1".equals(reader.readLine()), "chat reads only API metadata");
+                boolean auth = false;
+                for (String header; (header = reader.readLine()) != null && !header.isEmpty();) {
+                    if (header.equalsIgnoreCase("Authorization: Bearer " + fake)) auth = true;
+                }
+                require(auth, "saved Android Keystore credential authenticates metadata request");
+                String body = "{\"api_version\":1,\"capabilities\":[\"tasks\"]}";
+                String wire = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length() + "\r\n\r\n" + body;
+                incoming.getOutputStream().write(wire.getBytes("US-ASCII")); incoming.getOutputStream().flush();
+            }
+            long until = SystemClock.uptimeMillis()+5000;
+            while (ui(() -> (Boolean) field(chat,"running")) && SystemClock.uptimeMillis()<until) SystemClock.sleep(40);
+            waitForIdleSync();
+            JSONArray rows=(JSONArray) field(chat,"transcript");
+            require("已连接 Mika · 接口 v1".equals(rows.getJSONObject(rows.length()-1).getString("text")), "authenticated connection result delivered to same chat");
+            require(!rows.toString().contains(fake), "connection token absent from chat");
+            server.setSoTimeout(300);
+            try(java.net.Socket extra=server.accept()){throw new IllegalStateException("unexpected follow-up to Mika");}
+            catch(java.net.SocketTimeoutException expected){require(true,"no Mika task submitted");}
+        } finally { method(saved, "clear").invoke(saved); }
+    }
     private static final String RECOVERY_ANSWER = "恢复后已使用保存的内存结果，并补查本机型号。";
     private void verifyRecovery(Activity activity, Object local, Bundle report) throws Exception {
         require("seed".equals(recoveryMode) || "verify".equals(recoveryMode) || "discard".equals(recoveryMode), "known recovery fixture mode required");
@@ -397,7 +434,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             while (ui(() -> field(local, "imageRead")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
             waitForIdleSync();
             Object selected = field(local, "selectedImage"); require(selected != null, "real content URI decoded into image draft");
-            byte[] jpeg = (byte[]) field(selected, "jpeg");
+            byte[] jpeg = (byte[]) field(((java.util.List<?>) field(selected, "images")).get(0), "jpeg");
             BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, bounds);
             require(bounds.outWidth == 1600 && bounds.outHeight == 800 && "image/jpeg".equals(bounds.outMimeType), "real PNG converted to bounded JPEG");
@@ -518,10 +555,23 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             Bitmap page = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length); int center = page.getPixel(page.getWidth()/2, page.getHeight()/2); page.recycle();
             require(Color.blue(center) > Color.red(center) + 100, "image-only PDF page actually rendered to JPEG");
             ui(() -> {
-                Dialog preview = (Dialog) field(field(pdf, "sheet"), "dialog");
-                find(preview.getWindow().getDecorView(), "将此页加入草稿").performClick(); return null;
+                ((View) field(pdf, "selectPage")).performClick();
+                ((View) field(pdf, "previous")).performClick(); return null;
             });
-            require(field(local, "selectedImage") == rendered && field(pdf, "document") == null, "explicit approval transfers chosen page and closes source");
+            waitForPdf(pdf);
+            Object firstPage = field(pdf, "rendered");
+            ui(() -> {
+                Dialog preview = (Dialog) field(field(pdf, "sheet"), "dialog");
+                find(preview.getWindow().getDecorView(), "选中当前页").performClick();
+                find(preview.getWindow().getDecorView(), "取消选中当前页").performClick();
+                require("已选第 2 页".contentEquals(((TextView) field(pdf,"selectionLabel")).getText()), "deselection preserves remaining pages");
+                find(preview.getWindow().getDecorView(), "选中当前页").performClick();
+                require("已选第 1、2 页".contentEquals(((TextView) field(pdf,"selectionLabel")).getText()), "selection is in document order");
+                find(preview.getWindow().getDecorView(), "将选中页加入草稿").performClick(); return null;
+            });
+            java.util.List<?> attached = (java.util.List<?>) field(field(local, "selectedImage"), "images");
+            require(attached.size() == 2 && attached.get(0) == firstPage && attached.get(1) == rendered && field(pdf, "document") == null,
+                    "both real images transferred in source page order and cached PDF closed");
             require(draft.equals(((EditText) field(local, "input")).getText().toString()) && !(Boolean) field(local, "running"), "chosen PDF page preserves existing text and stays unsent");
             require(!prefs.getString("chat:" + field(local, "sessionId"), "{}").contains(java.util.Base64.getEncoder().encodeToString(jpeg)), "PDF page image bytes absent from persisted chat");
             java.io.File[] leftovers = activity.getCacheDir().listFiles((dir, name) -> name.startsWith("local-agent-pdf-"));

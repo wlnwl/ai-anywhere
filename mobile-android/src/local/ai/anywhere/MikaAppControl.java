@@ -27,6 +27,20 @@ final class MikaAppControl {
 
     static boolean matches(String text) { return MikaTaskApi.isUserCommand(text); }
 
+    /** Runs off the UI thread. Checks only API metadata at the saved loopback address. */
+    String connectionStatus() {
+        try {
+            String saved = credentials.token();
+            if (saved.isEmpty()) return "请先在「设备工具 → 连接 Mika」保存连接令牌。";
+            JSONObject metadata = new JSONObject(new MikaTaskApi(credentials.port(), saved).metadata());
+            return metadata.optInt("api_version") == 1 && metadata.optJSONArray("capabilities") != null
+                    ? "已连接 Mika · 接口 v1" : "已收到响应，Mika 接口版本不兼容。";
+        } catch (MikaTaskApi.ApiException error) { return error.getMessage(); }
+        catch (java.net.SocketTimeoutException timeout) { return "Mika 本机接口响应超时，尚未确认连接。请打开 Mika Dev 检查本机连接，再回来复验。"; }
+        catch (java.net.ConnectException unavailable) { return "Mika 本机端口未接受连接，请核对端口并在 Mika 中开启本机连接。"; }
+        catch (Exception error) { return "无法验证连接，请在连接设置核对 Mika 服务和已保存的端口。"; }
+    }
+
     void openSettings() {
         DialogUi.Sheet sheet = activity.popupUi.create("手机应用操作", "连接 Mika",
                 "在 Mika 的「电脑连接」中启用本机连接，把访问令牌粘贴到这里。AI Anywhere 使用这部手机的 127.0.0.1 连接 Mika。");
@@ -50,18 +64,7 @@ final class MikaAppControl {
             checking[0] = true;
             connectionStatus.setText("正在验证已保存的连接…");
             new Thread(() -> {
-                String result;
-                try {
-                    String saved = credentials.token();
-                    if (saved.isEmpty()) result = "请先保存连接令牌。";
-                    else {
-                        JSONObject metadata = new JSONObject(new MikaTaskApi(credentials.port(), saved).metadata());
-                        boolean supported = metadata.optInt("api_version") == 1 && metadata.optJSONArray("capabilities") != null;
-                        result = supported ? "已连接 Mika · 接口 v1" : "已收到响应，Mika 接口版本不兼容。";
-                    }
-                } catch (MikaTaskApi.ApiException error) { result = error.getMessage(); }
-                catch (Exception error) { result = "无法验证连接，请检查 Mika 本机服务和已保存的端口。"; }
-                final String status = result;
+                String status = connectionStatus();
                 handler.post(() -> {
                     checking[0] = false;
                     if (sheet.dialog.isShowing()) connectionStatus.setText(status);

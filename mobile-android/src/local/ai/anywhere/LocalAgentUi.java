@@ -24,6 +24,8 @@ import android.widget.TextView;
 import java.util.LinkedHashSet;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -42,6 +44,9 @@ final class LocalAgentUi {
     private final LocalAgentMemoryUi memory;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
+    private final LocalAgentTaskCenter center;
+    private DialogUi.Sheet taskCenterSheet;
+    private DialogUi.Sheet readingTaskQuestion;
     private LocalAgentCheckpoint.Snapshot recovery;
     private boolean recoveryReadFailed;
     private LocalAgentPdfUi pdf;
@@ -59,7 +64,7 @@ final class LocalAgentUi {
     private LinearLayout imageRow;
     private ImageView imagePreview;
     private TextView imageLabel;
-    private LocalAgentImage.Image selectedImage;
+    private LocalAgentImage.Attachment selectedImage;
     private ImageRead imageRead;
     private String imagePickerSession;
     private JSONObject session;
@@ -80,6 +85,7 @@ final class LocalAgentUi {
         memory = new LocalAgentMemoryUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
+        center = new LocalAgentTaskCenter(checkpoints);
     }
 
     void open() {
@@ -111,6 +117,7 @@ final class LocalAgentUi {
         TextView title = text("手机 Agent", 18, palette.text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button tasks = pill("任务", this::openTaskCenter); tasks.setContentDescription("打开手机任务中心"); header.addView(tasks);
         header.addView(pill("对话", this::openSessions));
         header.addView(pill("新建", this::newChat));
         panel.addView(header);
@@ -201,13 +208,13 @@ final class LocalAgentUi {
 
     private void send() {
         if (running || input == null) return;
+        if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return; }
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return; }
         String draft = input.getText().toString().trim();
-        LocalAgentImage.Image attachment = selectedImage;
-        String text = draft.isEmpty() && attachment != null ? "请查看这张图片。" : draft;
+        LocalAgentImage.Attachment attachment = selectedImage;
+        String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
         if (text.isEmpty() || imageRead != null) return;
         PhoneChatDiagnostics.Kind kind = attachment == null && !ChatDiagnosticSession.matches(text) ? PhoneChatDiagnostics.match(text) : null;
-        if (kind == PhoneChatDiagnostics.Kind.MIKA) kind = null;
         LocalAgentRunner.Config config = null;
         if (kind == null) {
             try { config = credentials.load(); }
@@ -230,11 +237,14 @@ final class LocalAgentUi {
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return; }
+        final LocalAgentTaskCenter.Running sampleRun;
+        try { sampleRun = kind == null ? null : center.startSampling(sessionId, text); }
+        catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return; }
         tools.beginTurn(text);
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
-        addRow("user", text + (attachment == null ? "" : "\n【已附加一张图片，图片不保存到聊天记录】"));
+        addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，图片不保存到聊天记录】"));
         if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
         input.setText("");
         clearImage();
@@ -246,11 +256,15 @@ final class LocalAgentUi {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
                 try {
-                    PhoneChatDiagnostics.Result result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind);
-                    request.put(message("assistant", result.text));
-                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, request); });
+                    String result = sampleKind == PhoneChatDiagnostics.Kind.MIKA ? activity.mikaControl.connectionStatus()
+                            : PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
+                    request.put(message("assistant", result));
+                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result, request); });
                 } catch (Exception error) {
                     activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed("本机采样未完成，请重试。", draft, null, submittedRevision); });
+                } finally {
+                    center.finish(sampleRun);
+                    activity.syncHandler.post(() -> refreshAfterStop(activeRun, activeSession));
                 }
             }, "local-agent-sample");
             sampling.start();
@@ -259,7 +273,7 @@ final class LocalAgentUi {
         }
     }
 
-    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Image attachment, long submittedRevision) {
+    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Attachment attachment, long submittedRevision) {
         return new LocalAgentRunner.Listener() {
                 public void onStatus(String text) { activity.syncHandler.post(() -> {
                     if (!current(activeRun, activeSession)) return;
@@ -267,9 +281,14 @@ final class LocalAgentUi {
                     JSONObject last = transcript.optJSONObject(transcript.length() - 1);
                     if (last == null || !"event".equals(last.optString("role")) || !text.equals(last.optString("text"))) { addRow("event", text); save(); render(); }
                 }); }
-                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, result.messages); }); }
-                public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed(failure.message, draft, attachment, submittedRevision); }); }
+                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, result.messages); else refreshAfterStop(activeRun, activeSession); }); }
+                public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed(failure.message, draft, attachment, submittedRevision); else refreshAfterStop(activeRun, activeSession); }); }
             };
+    }
+    private void refreshAfterStop(long activeRun, String activeSession) {
+        if (!running && dialog != null && activeSession.equals(sessionId) && (runId == activeRun || runId == activeRun + 1)) {
+            refreshRecovery(); updateControls();
+        }
     }
 
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
@@ -290,7 +309,7 @@ final class LocalAgentUi {
         } else refreshRecovery();
         render(); updateControls(); banner(recorded ? "已完成 · 记录保存在这部手机" : "结果已显示，但聊天保存失败。恢复记录已保留。", !recorded);
     }
-    private void failed(String reason, String original, LocalAgentImage.Image attachment, long submittedRevision) {
+    private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision) {
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
                 && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
@@ -317,6 +336,7 @@ final class LocalAgentUi {
     }
     private void continueTask() {
         if (running || dialog == null || !activity.foreground) return;
+        if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再检查。", false); return; }
         refreshRecovery(); updateControls();
         if (recovery == null || !recovery.canResume()) return;
         if ("COMPLETE".equals(recovery.stage)) {
@@ -346,12 +366,13 @@ final class LocalAgentUi {
     }
     private void abandonTask() {
         if (running || dialog == null) return;
+        if (center.isRunning(sessionId)) { banner("请等待任务停止收尾后再放弃。", false); return; }
         DialogUi.Sheet confirm = sheet("恢复任务", "放弃上次任务？", "会删除这项任务的恢复记录。已经完成的操作不会撤销，当前聊天与新草稿会保留。");
         String owner = sessionId;
         confirm.setPrimary("放弃任务", () -> {
             if (!owner.equals(sessionId) || running) return;
             try {
-                checkpoints.discard(owner); recovery = null; recoveryReadFailed = false;
+                center.discard(owner); recovery = null; recoveryReadFailed = false;
                 put(session, "pending", false); addRow("status", "已放弃任务并清除恢复记录。已完成的操作不会撤销。");
                 confirm.dismiss(); save(); render(); updateControls(); banner("恢复记录已清除，可以发送新草稿。", false);
             } catch (java.io.IOException error) { confirm.setError("无法清除恢复记录，请重试。"); }
@@ -363,10 +384,11 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = sheet("本机能力", "设备工具", "状态查询可直接在手机完成；模型选择工具时，涉及权限或用户选择的步骤会由设备再次确认。");
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
+        sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openSettings(); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
         }));
-        sheet.content.addView(activity.popupUi.actionLink("阅读 PDF", "在本机预览并选一页加入图片草稿，原文件不会发送", () -> {
+        sheet.content.addView(activity.popupUi.actionLink("阅读 PDF", "预览并选择最多 4 页，在同一条消息中比较或提问", () -> {
             sheet.dismiss(); openPdf();
         }));
         sheet.content.addView(activity.popupUi.actionLink("本机提醒", "设置到点通知，查看或取消已保存的提醒", () -> {
@@ -471,6 +493,144 @@ final class LocalAgentUi {
         if (running) { banner("请先停止当前任务，再新建对话。", false); return; }
         dismissChat(); load(""); showChat();
     }
+    private Map<String,String> chatTitles() {
+        Map<String,String> titles = new LinkedHashMap<>();
+        JSONArray index = array(store.getString("index", "[]"));
+        for (int i = 0; i < index.length(); i++) {
+            String id = index.optString(i);
+            JSONObject saved = object(store.getString("chat:" + id, "{}"));
+            if (!id.isEmpty() && id.equals(saved.optString("id"))) titles.put(id, saved.optString("title", "新对话"));
+        }
+        return titles;
+    }
+    private void openTaskCenter() {
+        if (dialog == null) return;
+        if (taskCenterSheet != null) taskCenterSheet.dismiss();
+        DialogUi.Sheet list = sheet("手机 Agent", "手机任务中心", "查看这部手机上正在处理或等待恢复的任务。打开列表不会继续任务，也不会请求模型。");
+        taskCenterSheet = list;
+        list.setPrimary("刷新", this::openTaskCenter); list.setSecondary("关闭", list::dismiss); list.show();
+        readTasks(list, entries -> {
+            if (entries.isEmpty()) list.content.addView(activity.popupUi.label("暂无正在处理或待恢复的任务。"));
+            for (LocalAgentTaskCenter.Entry entry : entries) {
+                String updated = entry.updatedAt > 0 ? " · " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(new java.util.Date(entry.updatedAt)) : "";
+                View item = activity.popupUi.actionLink(entry.title, entry.status + updated + "\n" + entry.detail, () -> {
+                    list.dismiss(); openTaskDetails(entry.sessionId);
+                });
+                item.setContentDescription("任务：" + entry.title + "，" + entry.status);
+                list.content.addView(item);
+            }
+        });
+    }
+    private void readTasks(DialogUi.Sheet owner, java.util.function.Consumer<List<LocalAgentTaskCenter.Entry>> received) {
+        Map<String,String> titles = chatTitles();
+        Dialog ownerChat = dialog;
+        owner.setBusy(true, "正在读取…");
+        new Thread(() -> {
+            try {
+                List<LocalAgentTaskCenter.Entry> entries = center.list(titles);
+                activity.syncHandler.post(() -> {
+                    if (!owner.dialog.isShowing() || dialog != ownerChat) return;
+                    owner.setBusy(false, null); received.accept(entries);
+                });
+            } catch (java.io.IOException error) {
+                activity.syncHandler.post(() -> { if (owner.dialog.isShowing() && dialog == ownerChat) { owner.setBusy(false, null); owner.setError("任务记录暂时无法读取，请稍后刷新。没有开始任何任务。"); } });
+            }
+        }, "local-agent-task-list").start();
+    }
+    private void openTaskDetails(String taskSession) {
+        DialogUi.Sheet detail = sheet("手机任务中心", "任务详情", "先检查状态，再选择操作。切换对话或复用问题不会自动发送。");
+        detail.setSecondary("返回任务中心", () -> { detail.dismiss(); openTaskCenter(); }); detail.show();
+        readTasks(detail, entries -> {
+            LocalAgentTaskCenter.Entry found = null;
+            for (LocalAgentTaskCenter.Entry entry : entries) if (taskSession.equals(entry.sessionId)) { found = entry; break; }
+            if (found == null) { detail.content.addView(activity.popupUi.label("这项任务已结束或已移除，可返回任务中心刷新。")); return; }
+            final LocalAgentTaskCenter.Entry entry = found;
+            detail.content.addView(activity.popupUi.label(entry.title + "\n" + entry.status + "\n\n" + entry.detail));
+            if (entry.canOpenChat()) detail.content.addView(activity.popupUi.actionLink(entry.state == LocalAgentTaskCenter.State.RUNNING ? "返回处理中的对话" : "打开原对话",
+                    "保留当前文字草稿，只切换到任务所属对话", () -> switchToTask(entry, detail)));
+            if (entry.state != LocalAgentTaskCenter.State.RUNNING && entry.state != LocalAgentTaskCenter.State.UNAVAILABLE && entry.state != LocalAgentTaskCenter.State.ORPHAN) {
+                detail.content.addView(activity.popupUi.actionLink("复用为新草稿", "在新对话中填入原问题，不会自动发送或删除原任务", () -> reuseTask(entry, detail)));
+            }
+            if (entry.canDiscard()) detail.content.addView(activity.popupUi.actionLink("放弃任务", "只清除这项任务的恢复记录，已完成的操作不会撤销", () -> discardTask(entry, detail)));
+        });
+    }
+    private boolean protectAttachment(DialogUi.Sheet from) {
+        if (selectedImage == null && imageRead == null) return false;
+        DialogUi.Sheet info = sheet("保留草稿", "当前草稿有图片", "请先发送或移除图片后切换对话。文字草稿会保留，图片不会自动发送或保存到磁盘。");
+        info.setPrimary("返回当前草稿", () -> { info.dismiss(); from.dismiss(); }); info.show(); return true;
+    }
+    private void switchToTask(LocalAgentTaskCenter.Entry entry, DialogUi.Sheet from) {
+        if (entry.sessionId.equals(sessionId)) { from.dismiss(); return; }
+        if (protectAttachment(from)) return;
+        Runnable open = () -> {
+            JSONObject record = object(store.getString("chat:" + entry.sessionId, "{}"));
+            if (!entry.sessionId.equals(record.optString("id"))) { from.setError("原对话已不存在。请刷新任务中心；不会自动重建对话。"); return; }
+            if (!save(true)) { from.setError("当前草稿未能保存，请稍后重试。"); return; }
+            from.dismiss(); dismissChat(); load(entry.sessionId); showChat();
+        };
+        if (!running) { open.run(); return; }
+        DialogUi.Sheet confirm = sheet("切换任务", "停止当前任务并切换？", "当前对话仍在处理中。停止后打开所选任务的原对话，当前文字草稿和已保存的执行记录会保留。");
+        confirm.setPrimary("停止并切换", () -> { confirm.dismiss(); stopRun(false); open.run(); });
+        confirm.setSecondary("留在当前任务", confirm::dismiss); confirm.show();
+    }
+    private void reuseTask(LocalAgentTaskCenter.Entry entry, DialogUi.Sheet from) {
+        if (protectAttachment(from)) return;
+        if (readingTaskQuestion == from) return;
+        readingTaskQuestion = from;
+        Dialog ownerChat = dialog; String ownerSession = sessionId;
+        from.setBusy(true, "正在读取原问题…");
+        new Thread(() -> {
+            try {
+                LocalAgentCheckpoint.Snapshot original = checkpoints.load(entry.sessionId);
+                activity.syncHandler.post(() -> {
+                    if (readingTaskQuestion == from) readingTaskQuestion = null;
+                    if (!from.dialog.isShowing() || dialog != ownerChat || !sessionId.equals(ownerSession)) return;
+                    from.setBusy(false, null);
+                    if (original == null || !original.taskId.equals(entry.taskId)) { from.setError("任务记录已经变化，请返回任务中心刷新。"); return; }
+                    if (!save(true)) { from.setError("当前草稿未能保存，请稍后重试。"); return; }
+                    if (!running) { from.dismiss(); openWithDraft(original.userText); return; }
+                    DialogUi.Sheet confirm = sheet("复用任务", "停止当前任务并打开新草稿？", "当前对话仍在处理中。只有确认后才停止它，并在新对话填入所选任务的原问题；不会自动发送。");
+                    confirm.setPrimary("停止并打开草稿", () -> {
+                        if (dialog != ownerChat || !sessionId.equals(ownerSession)) return;
+                        confirm.dismiss(); from.dismiss(); stopRun(false); openWithDraft(original.userText);
+                    });
+                    confirm.setSecondary("继续当前任务", confirm::dismiss); confirm.show();
+                });
+            } catch (java.io.IOException error) {
+                activity.syncHandler.post(() -> {
+                    if (readingTaskQuestion == from) readingTaskQuestion = null;
+                    if (from.dialog.isShowing() && dialog == ownerChat) { from.setBusy(false, null); from.setError("原问题暂时无法读取，没有开始任何任务。"); }
+                });
+            }
+        }, "local-agent-task-question").start();
+    }
+    private void discardTask(LocalAgentTaskCenter.Entry entry, DialogUi.Sheet from) {
+        DialogUi.Sheet confirm = sheet("手机任务中心", "放弃这项任务？", "只清除「" + entry.title + "」的恢复记录。原对话和所有草稿保留，已经完成的操作不会撤销。");
+        confirm.setPrimary("放弃任务", () -> {
+            Dialog ownerChat = dialog; long ownerRun = runId;
+            confirm.setBusy(true, "正在清除…"); confirm.setSecondary("关闭", confirm::dismiss);
+            new Thread(() -> {
+                try {
+                    center.discard(entry);
+                    activity.syncHandler.post(() -> {
+                        if (dialog != ownerChat) return;
+                        if (entry.sessionId.equals(sessionId) && ownerRun == runId && !running && !center.isRunning(sessionId)
+                                && (recovery == null || recovery.taskId.equals(entry.taskId))) {
+                            recovery = null; recoveryReadFailed = false; updateControls();
+                        }
+                        if (confirm.dialog.isShowing()) { confirm.dismiss(); from.dismiss(); openTaskCenter(); }
+                    });
+                } catch (java.io.IOException error) {
+                    activity.syncHandler.post(() -> {
+                        if (!confirm.dialog.isShowing() || dialog != ownerChat) return;
+                        confirm.setBusy(false, null); confirm.setSecondary("保留任务", confirm::dismiss);
+                        confirm.setError("任务记录已变化、仍在处理或无法清除。请返回任务中心刷新，未删除其他任务。");
+                    });
+                }
+            }, "local-agent-task-discard").start();
+        });
+        confirm.setSecondary("保留任务", confirm::dismiss); confirm.show();
+    }
     private void openSessions() {
         if (running) { banner("请先停止当前任务，再切换对话。", false); return; }
         DialogUi.Sheet sheet = sheet("手机 Agent", "本机对话", "记录保存在这部手机，不依赖电脑或团队账号。");
@@ -493,7 +653,7 @@ final class LocalAgentUi {
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
     }
     private void deleteCurrent() {
-        try { checkpoints.discard(sessionId); }
+        try { center.discard(sessionId); }
         catch (java.io.IOException error) { banner("无法清除这项任务的恢复记录，请稍后再删除对话。", true); return; }
         JSONArray old = array(store.getString("index", "[]")), next = new JSONArray();
         for (int i = 0; i < old.length(); i++) if (!sessionId.equals(old.optString(i))) next.put(old.optString(i));
@@ -555,15 +715,20 @@ final class LocalAgentUi {
     }
     private void updateControls() {
         if (send == null || input == null) return;
-        boolean enabled = !running && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        boolean active = center.isRunning(sessionId);
+        boolean enabled = !running && !active && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
         send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
         send.setContentDescription("发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
         skillsButton.setText(selectedSkills.isEmpty() ? "技能与知识" : "技能与知识 · " + selectedSkills.size());
         memoryButton.setText(selectedMemory.isEmpty() ? "记忆与资料" : "记忆与资料 · " + selectedMemory.size());
-        recoveryPanel.setVisibility(!running && (recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
-        if (recovery != null) {
+        recoveryPanel.setVisibility(!running && (active || recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
+        abandonTask.setVisibility(active ? View.GONE : View.VISIBLE);
+        if (active && !running) {
+            recoveryText.setText("任务仍在处理或停止收尾。可打开任务中心检查最新状态，暂不继续或放弃。");
+            continueTask.setVisibility(View.GONE); copyTask.setVisibility(View.GONE);
+        } else if (recovery != null) {
             recoveryText.setText(recovery.notice());
-            continueTask.setText("继续任务"); continueTask.setVisibility(recovery.canResume() ? View.VISIBLE : View.GONE);
+            continueTask.setText("COMPLETE".equals(recovery.stage) ? "接收结果" : "继续任务"); continueTask.setVisibility(recovery.canResume() ? View.VISIBLE : View.GONE);
             copyTask.setVisibility(View.VISIBLE);
         } else if (recoveryReadFailed) {
             recoveryText.setText("恢复记录暂时无法读取。可重新检查，或放弃这项记录；不会自动重新执行。");
@@ -620,9 +785,13 @@ final class LocalAgentUi {
         pdf.open();
     }
     private void showImage(LocalAgentImage.Image image) {
-        selectedImage = image;
+        showImage(new LocalAgentImage.Attachment(image));
+    }
+    private void showImage(LocalAgentImage.Attachment attachment) {
+        selectedImage = attachment;
+        LocalAgentImage.Image image = attachment.images.get(0);
         imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(image.jpeg, 0, image.jpeg.length));
-        imageLabel.setText(image.width + " × " + image.height + "\n仅本次发送，不保存图片");
+        imageLabel.setText((attachment.pageNumbers.isEmpty() ? image.width + " × " + image.height : attachment.label()) + "\n发送时附上图片");
         imageRow.setVisibility(View.VISIBLE); updateControls(); banner("图片已就绪，发送后才会交给所配置的模型。", false);
     }
     private void clearImage() {

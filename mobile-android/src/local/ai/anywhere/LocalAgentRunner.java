@@ -198,12 +198,18 @@ final class LocalAgentRunner {
         private final String sessionId, userText;
         private final LocalAgentCheckpoint.Snapshot resumeFrom;
         private LocalAgentCheckpoint.Snapshot checkpoint;
+        private LocalAgentTaskCenter taskCenter;
+        private LocalAgentTaskCenter.Running activeTask;
         private int rounds, executed, completed;
         private final Set<String> completedOperations = new HashSet<>();
         private final Set<String> uncertainTools = new HashSet<>();
 
         Call(Listener listener, LocalAgentCheckpoint checkpoints, String sessionId, String userText, LocalAgentCheckpoint.Snapshot resumeFrom) {
             this.listener = listener; this.checkpoints = checkpoints; this.sessionId = sessionId; this.userText = userText; this.resumeFrom = resumeFrom;
+        }
+        private void status(String text) {
+            if (taskCenter != null) taskCenter.update(activeTask, text);
+            listener.onStatus(text);
         }
 
         private void checkpoint(JSONArray history, String stage, String name, String id, String text) throws AgentException {
@@ -266,6 +272,9 @@ final class LocalAgentRunner {
             try {
                 throwIfCancelled();
                 if (checkpoints != null) {
+                    taskCenter = new LocalAgentTaskCenter(checkpoints);
+                    try { activeTask = taskCenter.start(sessionId, userText, "正在准备本机任务…"); }
+                    catch (IllegalArgumentException | IllegalStateException alreadyRunning) { throw fail(Code.CONFIG, "这项任务仍在执行或停止过程中，请稍后刷新；没有启动新的操作。"); }
                     try {
                         if (resumeFrom == null) checkpoint = checkpoints.begin(sessionId, userText, config);
                         else {
@@ -306,6 +315,7 @@ final class LocalAgentRunner {
                             timedOut ? "本轮达到时间上限，已停止模型请求和工具。" : "本轮已取消。", 0);
                 }
                 if (interrupted) Thread.currentThread().interrupt();
+                if (taskCenter != null) taskCenter.finish(activeTask);
             }
             if (failure != null) listener.onError(failure);
             else listener.onComplete(result);
@@ -323,7 +333,7 @@ final class LocalAgentRunner {
         }
         JSONArray history = new JSONArray(snapshot);
         if (history.length() == 0 || history.length() > 160) throw fail(Code.CONFIG, "请先输入消息；过长的会话请另开一条。");
-        int imageBytesInJson = 0, images = 0;
+        int imageBytesInJson = 0;
         for (int i = 0; i < history.length(); i++) {
             JSONObject message = history.getJSONObject(i);
             String role = message.optString("role");
@@ -331,10 +341,18 @@ final class LocalAgentRunner {
                 throw fail(Code.CONFIG, "本地会话格式不正确，请新建会话。");
             }
             Object content = message.opt("content");
-            if (content != null && content != JSONObject.NULL && !(content instanceof String)) throw fail(Code.CONFIG, "本机会话只接受文字和用户选取的单张图片。");
+            if (content != null && content != JSONObject.NULL && !(content instanceof String)) throw fail(Code.CONFIG, "本机会话只接受文字和用户选择的图片。");
             if (message.has("_localImage")) {
-                if (!"user".equals(role) || ++images > 1) throw fail(Code.CONFIG, "每次只可使用一张用户主动选取的图片，请先移除旧图。");
-                imageBytesInJson += validateImage(message.getJSONObject("_localImage"));
+                JSONArray pages = LocalAgentImage.payloads(message);
+                if (!"user".equals(role) || call.hasImage || pages.length() < 1 || pages.length() > LocalAgentImage.MAX_ATTACHMENT_PAGES)
+                    throw fail(Code.CONFIG, "一次可附一组图片，最多 4 页。");
+                int total = 0;
+                for (int p = 0; p < pages.length(); p++) {
+                    JSONObject page = pages.getJSONObject(p);
+                    total += validateImage(page);
+                    imageBytesInJson += page.getString("data").length();
+                }
+                if (total > LocalAgentImage.MAX_IMAGE_BYTES) throw fail(Code.CONFIG, "所选图片合计超过 2 MiB。");
                 call.hasImage = true;
             }
         }
@@ -379,7 +397,7 @@ final class LocalAgentRunner {
             call.throwIfCancelled();
             call.rounds = round;
             call.checkpoint(history, "READY", "", "", "");
-            call.listener.onStatus("正在请求模型（第 " + round + "/" + MAX_ROUNDS + " 轮）…");
+            call.status("正在请求模型（第 " + round + "/" + MAX_ROUNDS + " 轮）…");
             JSONObject response = normalizeResponse(request(call, modelRequest(history, definitions)));
             call.throwIfCancelled();
             JSONArray choices = response.optJSONArray("choices");
@@ -436,14 +454,14 @@ final class LocalAgentRunner {
                             .put("_localCheckpointState", "duplicate")
                             .put("content", "[本机阻止重复操作] 此操作已有执行记录或状态未知，没有再次执行。请根据既有回执收尾，未知结果须由用户核对。"));
                     call.checkpoint(history, "TOOL_DONE", "", "", "");
-                    call.listener.onStatus("已阻止重复操作：" + name);
+                    call.status("已阻止重复操作：" + name);
                     continue;
                 }
                 ++call.executed;
                 call.checkpoint(history, "TOOL_RUNNING", name, item.getString("id"), "");
                 call.throwIfCancelled();
                 if (!LocalAgentCheckpoint.readOnly(name, arguments[i])) call.completedOperations.add(operation);
-                call.listener.onStatus("执行工具 " + call.executed + "/" + MAX_TOOLS + "：" + name);
+                call.status("执行工具 " + call.executed + "/" + MAX_TOOLS + "：" + name);
                 String output;
                 try { output = tools.execute(name, arguments[i], call); }
                 catch (Exception error) {
@@ -456,7 +474,7 @@ final class LocalAgentRunner {
                 ++call.completed;
                 call.checkpoint(history, "TOOL_DONE", "", "", "");
                 call.throwIfCancelled();
-                call.listener.onStatus("工具完成：" + name);
+                call.status("工具完成：" + name);
             }
         }
         throw fail(Code.LIMIT, "本轮达到模型调用上限，已停止。");
@@ -476,8 +494,8 @@ final class LocalAgentRunner {
                     || decoded[1] != (byte) 0xd8 || decoded[decoded.length - 2] != (byte) 0xff || decoded[decoded.length - 1] != (byte) 0xd9) {
                 throw fail(Code.CONFIG, "图片数据无效，请重新选择。");
             }
+            return decoded.length;
         } catch (IllegalArgumentException invalid) { throw fail(Code.CONFIG, "图片数据无效，请重新选择。"); }
-        return data.length();
     }
 
     private JSONObject assistantMessage(String text, JSONArray calls, JSONObject response) throws JSONException {
@@ -509,13 +527,16 @@ final class LocalAgentRunner {
             for (int i = 0; i < history.length(); i++) {
                 JSONObject original = history.getJSONObject(i), clean = new JSONObject();
                 for (String key : new String[]{"role", "content", "tool_calls", "tool_call_id"}) if (original.has(key)) clean.put(key, original.get(key));
-                JSONObject image = original.optJSONObject("_localImage");
-                if (image != null) {
+                JSONArray pages = LocalAgentImage.payloads(original);
+                if (pages.length() > 0) {
                     JSONArray content = new JSONArray();
                     String text = original.optString("content", "");
                     if (!text.isEmpty()) content.put(new JSONObject().put("type", "text").put("text", text));
-                    content.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject()
+                    for (int p = 0; p < pages.length(); p++) {
+                        JSONObject image = pages.getJSONObject(p);
+                        content.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject()
                             .put("url", "data:" + image.getString("mimeType") + ";base64," + image.getString("data"))));
+                    }
                     clean.put("content", content);
                 }
                 wire.put(clean);
@@ -542,9 +563,12 @@ final class LocalAgentRunner {
                 } else {
                     String text = message.isNull("content") ? "" : message.optString("content", "");
                     if (!text.isEmpty()) blocks.put(new JSONObject().put("type", "text").put("text", text));
-                    JSONObject image = message.optJSONObject("_localImage");
-                    if (image != null) blocks.put(new JSONObject().put("type", "image").put("source", new JSONObject().put("type", "base64")
+                    JSONArray pages = LocalAgentImage.payloads(message);
+                    for (int p = 0; p < pages.length(); p++) {
+                        JSONObject image = pages.getJSONObject(p);
+                        blocks.put(new JSONObject().put("type", "image").put("source", new JSONObject().put("type", "base64")
                             .put("media_type", image.getString("mimeType")).put("data", image.getString("data"))));
+                    }
                     JSONArray calls = message.optJSONArray("tool_calls");
                     if (calls != null) for (int c = 0; c < calls.length(); c++) {
                         JSONObject item = calls.getJSONObject(c), function = item.getJSONObject("function");
@@ -615,9 +639,12 @@ final class LocalAgentRunner {
             } else {
                 String text = message.optString("content", "");
                 if (!text.isEmpty()) parts.put(new JSONObject().put("text", text));
-                JSONObject image = message.optJSONObject("_localImage");
-                if (image != null) parts.put(new JSONObject().put("inlineData", new JSONObject()
+                JSONArray pages = LocalAgentImage.payloads(message);
+                for (int p = 0; p < pages.length(); p++) {
+                    JSONObject image = pages.getJSONObject(p);
+                    parts.put(new JSONObject().put("inlineData", new JSONObject()
                         .put("mimeType", image.getString("mimeType")).put("data", image.getString("data"))));
+                }
             }
             if (parts.length() == 0) continue;
             String nativeRole = "assistant".equals(role) ? "model" : "user";
@@ -718,9 +745,12 @@ final class LocalAgentRunner {
             JSONArray content = new JSONArray();
             String text = message.isNull("content") ? "" : message.optString("content", "");
             if (!text.isEmpty()) content.put(new JSONObject().put("type", "assistant".equals(role) ? "output_text" : "input_text").put("text", text));
-            JSONObject image = message.optJSONObject("_localImage");
-            if (image != null) content.put(new JSONObject().put("type", "input_image")
+            JSONArray pages = LocalAgentImage.payloads(message);
+            for (int p = 0; p < pages.length(); p++) {
+                JSONObject image = pages.getJSONObject(p);
+                content.put(new JSONObject().put("type", "input_image")
                     .put("image_url", "data:" + image.getString("mimeType") + ";base64," + image.getString("data")));
+            }
             if (content.length() > 0) input.put(new JSONObject().put("type", "message").put("role", role).put("content", content));
             JSONArray calls = message.optJSONArray("tool_calls");
             if (calls != null) for (int c = 0; c < calls.length(); c++) {

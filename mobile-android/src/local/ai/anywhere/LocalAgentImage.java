@@ -18,6 +18,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
@@ -27,6 +29,7 @@ final class LocalAgentImage {
     static final int MAX_SOURCE_BYTES = 20 * 1024 * 1024;
     static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
     static final int MAX_EDGE = 1600;
+    static final int MAX_ATTACHMENT_PAGES = 4;
     private static final String OMITTED = "[用户选取的图片未保存在会话文件中]";
 
     static final class Image {
@@ -35,9 +38,59 @@ final class LocalAgentImage {
         Image(byte[] jpeg, int width, int height) { this.jpeg = jpeg; this.width = width; this.height = height; }
         void attach(JSONObject userMessage) throws JSONException {
             if (!"user".equals(userMessage.optString("role"))) throw new IllegalArgumentException("图片只能随用户消息发送。");
-            userMessage.put("_localImage", new JSONObject().put("mimeType", "image/jpeg")
-                    .put("width", width).put("height", height).put("data", Base64.getEncoder().encodeToString(jpeg)));
+            userMessage.put("_localImage", payload());
         }
+        JSONObject payload() throws JSONException {
+            return new JSONObject().put("mimeType", "image/jpeg").put("width", width).put("height", height)
+                    .put("data", Base64.getEncoder().encodeToString(jpeg));
+        }
+    }
+
+    static final class Attachment {
+        final List<Image> images;
+        final String pageNumbers;
+
+        Attachment(Image image) {
+            images = Collections.singletonList(image);
+            pageNumbers = "";
+        }
+
+        Attachment(Map<Integer, Image> selectedPages) {
+            if (selectedPages.isEmpty() || selectedPages.size() > MAX_ATTACHMENT_PAGES)
+                throw new IllegalArgumentException("每条消息可选择 1 至 4 页。");
+            List<Image> ordered = new ArrayList<>();
+            List<String> numbers = new ArrayList<>();
+            int bytes = 0;
+            for (Map.Entry<Integer, Image> entry : new java.util.TreeMap<>(selectedPages).entrySet()) {
+                bytes += entry.getValue().jpeg.length;
+                if (bytes > MAX_IMAGE_BYTES) throw new IllegalArgumentException("所选页面的图片合计超过 2 MiB，请减少页数。");
+                ordered.add(entry.getValue());
+                numbers.add(Integer.toString(entry.getKey() + 1));
+            }
+            images = Collections.unmodifiableList(ordered);
+            pageNumbers = String.join("、", numbers);
+        }
+
+        String label() { return pageNumbers.isEmpty() ? "一张图片" : "PDF 第 " + pageNumbers + " 页"; }
+
+        void attach(JSONObject message) throws JSONException {
+            if (!pageNumbers.isEmpty()) {
+                message.put("content", message.optString("content") + "\n[附件按顺序对应 PDF 第 " + pageNumbers + " 页]");
+            }
+            if (images.size() == 1) images.get(0).attach(message);
+            else {
+                if (!"user".equals(message.optString("role"))) throw new IllegalArgumentException("PDF 仅可随用户消息发送。");
+                JSONArray pages = new JSONArray();
+                for (Image page : images) pages.put(page.payload());
+                message.put("_localImage", pages);
+            }
+        }
+    }
+
+    static JSONArray payloads(JSONObject message) throws JSONException {
+        if (!message.has("_localImage")) return new JSONArray();
+        Object value = message.get("_localImage");
+        return value instanceof JSONArray ? (JSONArray) value : new JSONArray().put(message.getJSONObject("_localImage"));
     }
 
     static Image read(Context context, Uri uri, LocalAgentRunner.Cancellation cancellation) throws IOException {

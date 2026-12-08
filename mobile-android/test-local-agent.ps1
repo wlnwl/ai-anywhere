@@ -22,12 +22,13 @@ $sources = @(
     'src/local/ai/anywhere/LocalAgentRunner.java', 'src/local/ai/anywhere/LocalAgentCredentials.java',
     'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java',
     'src/local/ai/anywhere/LocalAgentCheckpoint.java',
+    'src/local/ai/anywhere/LocalAgentTaskCenter.java',
     'tests/LocalAgentRunnerTest.java', 'tests/LocalAgentCredentialsTest.java', 'tests/LocalAgentImageTest.java',
-    'tests/LocalAgentToolCatalogTest.java', 'tests/LocalAgentCheckpointTest.java'
+    'tests/LocalAgentToolCatalogTest.java', 'tests/LocalAgentCheckpointTest.java', 'tests/LocalAgentTaskCenterTest.java'
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & (Join-Path $JavaHome 'bin/javac.exe') -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jsonJar;$AndroidJar" -d $testOutput @sources
 if ($LASTEXITCODE -ne 0) { throw 'Local Agent test compilation failed.' }
-foreach ($test in @('LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest')) {
+foreach ($test in @('LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest')) {
     & (Join-Path $JavaHome 'bin/java.exe') "-Djava.io.tmpdir=$temporary" -cp "$testOutput;$jsonJar;$AndroidJar" "local.ai.anywhere.$test"
     if ($LASTEXITCODE -ne 0) { throw "$test failed." }
 }

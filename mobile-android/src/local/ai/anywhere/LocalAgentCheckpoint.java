@@ -92,6 +92,54 @@ final class LocalAgentCheckpoint {
         // Ordinary first-request failures remain retryable from the existing text/image draft.
         return record != null && (record.executedTools > 0 || record.stage.equals("COMPLETE")) ? record : null;
     }
+
+    /** Enumerates only this app's committed task files; loading each item is a separate operation. */
+    synchronized List<String> sessionIds() throws IOException {
+        if (!directory.exists()) return Collections.emptyList();
+        File[] files = directory.listFiles();
+        if (files == null) throw new IOException("无法读取本机任务目录，请稍后重试。");
+        List<String> result = new ArrayList<>();
+        for (File entry : files) {
+            String name = entry.getName();
+            if (entry.isFile() && name.matches("[A-Za-z0-9_-]{1,100}\\.bin")) result.add(name.substring(0, name.length() - 4));
+        }
+        Collections.sort(result);
+        return result;
+    }
+    String scopeKey() { return directory.getAbsolutePath(); }
+
+    static final class Listed {
+        final Snapshot snapshot;
+        final String version, error;
+        private Listed(Snapshot snapshot, String version, String error) { this.snapshot = snapshot; this.version = version; this.error = error; }
+    }
+    /** A displayed summary and its opaque version always come from the same encrypted bytes. */
+    synchronized Listed inspect(String sessionId) throws IOException {
+        File target = file(sessionId);
+        if (!target.exists()) return new Listed(null, "", null);
+        byte[] bytes;
+        try { bytes = readBytes(target); }
+        catch (IOException unreadable) { return new Listed(null, "", "这项恢复记录无法读取。请稍后刷新；没有执行任何操作。"); }
+        String version = version(bytes);
+        try {
+            Snapshot snapshot = decode(bytes, sessionId);
+            if (snapshot.executedTools == 0 && !snapshot.stage.equals("COMPLETE")) snapshot = null;
+            return new Listed(snapshot, version, null);
+        } catch (Exception invalid) {
+            return new Listed(null, version, "这项恢复记录无法解密或读取。其他任务不受影响；没有执行任何操作。");
+        }
+    }
+    /** No decryption is performed by conditional deletion. Newer records are never deleted by old UI. */
+    synchronized void discardIfVersion(String sessionId, String expectedVersion) throws IOException {
+        synchronized (LEASES) {
+            File target = file(sessionId);
+            if (expectedVersion == null || expectedVersion.isEmpty() || !target.exists()
+                    || !expectedVersion.equals(version(readBytes(target)))) {
+                throw new IOException("这项任务记录已变化或不存在，请刷新列表后重新选择；没有删除新记录。");
+            }
+            discard(sessionId);
+        }
+    }
     synchronized void discard(String sessionId) throws IOException {
         synchronized (LEASES) {
             LEASES.remove(leaseKey(sessionId));
@@ -214,12 +262,22 @@ final class LocalAgentCheckpoint {
     private Snapshot read(String sessionId) throws IOException {
         File target = file(sessionId);
         if (!target.exists()) return null;
-        if (target.length() > MAX_BYTES) throw new IOException("任务恢复点损坏，未读取内容。");
         try {
-            Snapshot saved = new Snapshot(new JSONObject(new String(codec.open(Files.readAllBytes(target.toPath()), sessionId), StandardCharsets.UTF_8)));
-            if (!sessionId.equals(saved.sessionId)) throw new IOException("任务恢复点与当前对话不符。");
-            return saved;
+            return decode(readBytes(target), sessionId);
         } catch (Exception invalid) { throw new IOException("任务恢复点无法解密或已损坏，请放弃此恢复点；没有执行任何操作。", invalid); }
+    }
+    private Snapshot decode(byte[] bytes, String sessionId) throws Exception {
+        Snapshot saved = new Snapshot(new JSONObject(new String(codec.open(bytes, sessionId), StandardCharsets.UTF_8)));
+        if (!sessionId.equals(saved.sessionId)) throw new IOException("任务恢复点与当前对话不符。");
+        return saved;
+    }
+    private static byte[] readBytes(File target) throws IOException {
+        if (target.length() > MAX_BYTES) throw new IOException("任务恢复点过长，未读取内容。");
+        return Files.readAllBytes(target.toPath());
+    }
+    private static String version(byte[] bytes) {
+        try { return java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
     private File file(String id) throws IOException {
         if (id == null || !id.matches("[A-Za-z0-9_-]{1,100}")) throw new IOException("本机对话标识无效。");
