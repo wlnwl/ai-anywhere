@@ -1,5 +1,4 @@
 import { t } from './i18n';
-import './android-download-link.css';
 
 export function AndroidDownloadLink() {
   return <a className="android-download-link" href="/download.html" target="_blank" rel="noopener noreferrer">

@@ -10,6 +10,7 @@ import './appearance-toggle.css';
 import './styles.scss';
 import './direct-chat-layout.css';
 import './session-sidebar.css';
+import './android-download-link.css';
 import './chat-outline.css';
 import './room-message-menu.css';
 
