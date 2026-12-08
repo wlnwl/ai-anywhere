@@ -1,4 +1,4 @@
-import type { ThemeColors } from './theme-import';
+import type { ThemeColors } from './theme-import.js';
 
 // Palette data from the MIT-licensed Woodfish registry, also used in Codex Powertools.
 const woodfish = 'https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/';

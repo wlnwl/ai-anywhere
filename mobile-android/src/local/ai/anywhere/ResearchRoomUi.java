@@ -25,15 +25,18 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** The same account-scoped project room used by the web workbench. */
 final class ResearchRoomUi {
+    private static final String[] REPLY_AGENT_IDS = {"roomBotId", "targetDeviceId", "deviceId", "id"};
     private final MainActivity activity;
     private final SharedPreferences prefs;
     private final LinkedHashSet<String> targets = new LinkedHashSet<>();
@@ -482,6 +485,15 @@ final class ResearchRoomUi {
         return item == null ? id : item.optString("roomName", item.optString("name", id));
     }
 
+    private static String replyAgentId(JSONObject task) {
+        for (String field : REPLY_AGENT_IDS) {
+            if (task.isNull(field)) continue;
+            String id = task.optString(field);
+            if (!id.isEmpty()) return id;
+        }
+        return "";
+    }
+
     private void render() {
         if (dialog == null || directory == null) return;
         List<String> ids = members();
@@ -527,6 +539,8 @@ final class ResearchRoomUi {
 
         List<JSONObject> messages = rows(project, "roomMessages");
         messages.removeIf(message -> !message.optString("workspaceId").isEmpty());
+        Set<String> roomMessageIds = new HashSet<>();
+        for (JSONObject message : messages) roomMessageIds.add(message.optString("id"));
         if (outbox != null) {
             for (JSONObject item : messages) {
                 if (outbox.optString("messageId").equals(item.optString("id"))) { forgetOutbox(true); break; }
@@ -544,13 +558,18 @@ final class ResearchRoomUi {
         transcript.removeAllViews();
 
         Map<String, List<JSONObject>> replies = new HashMap<>();
+        List<String> replyAgents = new ArrayList<>();
         for (JSONObject task : rows(project, "tasks")) {
             String id = task.optString("roomMessageId");
-            if (!id.isEmpty()) {
-                if (!replies.containsKey(id)) replies.put(id, new ArrayList<>());
-                replies.get(id).add(task);
+            if (!id.isEmpty() && roomMessageIds.contains(id)) {
+                replies.computeIfAbsent(id, unused -> new ArrayList<>()).add(task);
+                replyAgents.add(replyAgentId(task));
             }
         }
+        List<String> memberIds = new ArrayList<>();
+        for (JSONObject member : rows(project, "members")) memberIds.add(member.optString("deviceId"));
+        for (JSONObject bot : rows(project, "bots")) memberIds.add(bot.optString("id"));
+        Map<String, Integer> replySlots = RoomReplySurfaces.assign(memberIds, replyAgents);
 
         String query = historyFilter.getText().toString().trim().toLowerCase(Locale.ROOT);
         if (!query.isEmpty()) {
@@ -590,7 +609,7 @@ final class ResearchRoomUi {
                 transcript.addView(olderBtn, olderLp);
             }
             for (int i = start; i < messages.size(); i++) {
-                addDiscussionCard(messages.get(i), replies.get(messages.get(i).optString("id")));
+                addDiscussionCard(messages.get(i), replies.get(messages.get(i).optString("id")), replySlots);
             }
         }
 
@@ -636,7 +655,7 @@ final class ResearchRoomUi {
         transcript.addView(card, cardLp);
     }
 
-    private void addDiscussionCard(JSONObject message, List<JSONObject> thread) {
+    private void addDiscussionCard(JSONObject message, List<JSONObject> thread, Map<String, Integer> replySlots) {
         LinearLayout card = column();
         card.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 18));
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -671,7 +690,9 @@ final class ResearchRoomUi {
         // Message body
         String text = message.optString("text");
         if (!text.isEmpty()) {
-            TextView postBody = bodyText(text, colors.text);
+            TextView postBody = bodyText();
+            postBody.setTextColor(colors.text);
+            ReplyText.applyLinks(activity, postBody, text, colors.accent);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(-1, -2);
             bLp.topMargin = dp(8);
             card.addView(postBody, bLp);
@@ -694,7 +715,8 @@ final class ResearchRoomUi {
         // Nested AI replies with semantic status badges
         if (thread != null && !thread.isEmpty()) {
             for (JSONObject task : thread) {
-                card.addView(buildReplyBlock(task));
+                int slot = replySlots.getOrDefault(replyAgentId(task), 0);
+                card.addView(buildReplyBlock(task, RoomReplySurfaces.surface(slot, colors.day)));
             }
         }
 
@@ -703,15 +725,18 @@ final class ResearchRoomUi {
         transcript.addView(card, lp);
     }
 
-    private View buildReplyBlock(JSONObject task) {
+    private View buildReplyBlock(JSONObject task, int fill) {
         String who = task.optString("roomAgentName", channelName(task.optString("targetDeviceId")));
         String taskStatusCode = task.optString("status");
         boolean failed = "failed".equals(taskStatusCode);
         boolean active = "running".equals(taskStatusCode) || "queued".equals(taskStatusCode);
         boolean done = "completed".equals(taskStatusCode);
 
-        int toneColor = failed ? colors.error : active ? colors.connecting : done ? colors.online : colors.muted;
-        int fill = failed ? colors.errorSurface : colors.statusSurface;
+        ReplyColors replyColors = new ReplyColors(fill, colors.text, colors.accent, colors.secondaryAccent);
+        int statusColor = failed ? colors.error : active ? colors.connecting : done ? colors.online : colors.muted;
+        int toneColor = ReplyColors.readable(statusColor, fill);
+        int statusFill = ReplyColors.mix(fill, toneColor, .12);
+        int statusInk = ReplyColors.readable(statusColor, statusFill);
         int stroke = failed ? colors.errorBorder : colors.softBorder;
 
         LinearLayout outer = row();
@@ -732,14 +757,14 @@ final class ResearchRoomUi {
         LinearLayout head = row();
 
         TextView agentBadge = ChatSurfaceUi.avatarBadge(activity, who,
-                ChatSurfaceUi.withAlpha(toneColor, 34), toneColor, 20);
+                replyColors.detail, ReplyColors.readable(colors.accent, replyColors.detail), 20);
         head.addView(agentBadge, new LinearLayout.LayoutParams(dp(20), dp(20)));
 
         TextView nameView = new TextView(activity);
         nameView.setText(who);
         nameView.setTextSize(13.5f);
         nameView.setTypeface(Typeface.DEFAULT_BOLD);
-        nameView.setTextColor(failed ? colors.error : colors.text);
+        nameView.setTextColor(replyColors.primary);
         nameView.setSingleLine();
         nameView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -748,13 +773,14 @@ final class ResearchRoomUi {
         head.addView(nameView, nLp);
 
         head.addView(ChatSurfaceUi.statusPill(activity, taskStatus(taskStatusCode),
-                ChatSurfaceUi.withAlpha(toneColor, 32), toneColor, Color.TRANSPARENT));
+                statusFill, statusInk, Color.TRANSPARENT));
         content.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         String result = task.optString("result");
         if (!result.isEmpty()) {
-            TextView replyBody = bodyText(result, failed ? colors.error : colors.text);
+            TextView replyBody = bodyText();
             replyBody.setTextSize(15);
+            new ReplyText(result).apply(activity, replyBody, replyColors);
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
             rLp.topMargin = dp(6);
             content.addView(replyBody, rLp);
@@ -762,7 +788,7 @@ final class ResearchRoomUi {
             TextView pendingHint = new TextView(activity);
             pendingHint.setText("queued".equals(taskStatusCode) ? "已进入队列，等待助手响应…" : "正在整理资料并生成回复…");
             pendingHint.setTextSize(13.5f);
-            pendingHint.setTextColor(colors.muted);
+            pendingHint.setTextColor(ReplyColors.readable(colors.muted, fill));
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, -2);
             pLp.topMargin = dp(5);
             content.addView(pendingHint, pLp);
@@ -771,7 +797,7 @@ final class ResearchRoomUi {
             TextView failHint = new TextView(activity);
             failHint.setText("回复失败：" + ChatSurfaceUi.friendlyError(err));
             failHint.setTextSize(13.5f);
-            failHint.setTextColor(colors.error);
+            failHint.setTextColor(toneColor);
             LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
             fLp.topMargin = dp(5);
             content.addView(failHint, fLp);
@@ -925,14 +951,12 @@ final class ResearchRoomUi {
         return result;
     }
 
-    private TextView bodyText(String text, int color) {
+    private TextView bodyText() {
         TextView view = new TextView(activity);
         view.setTextSize(15.5f);
-        view.setTextColor(color);
         view.setLineSpacing(dp(4), 1.05f);
         view.setTextIsSelectable(true);
         view.setHighlightColor(colors.highlight);
-        ChatSurfaceUi.applyLinks(activity, view, text, colors.accent);
         return view;
     }
 

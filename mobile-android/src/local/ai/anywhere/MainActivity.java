@@ -563,7 +563,7 @@ public class MainActivity extends Activity {
    appearance.setGravity(Gravity.CENTER_VERTICAL);
    appearance.addView(popupUi.label("外观 · " + palette.label()), new LinearLayout.LayoutParams(0, -2, 1f));
    ThemeSwitch themeSwitch = new ThemeSwitch(this, palette.day, day -> {
-     AppPalette choice = (day ? AppPalette.DAY : AppPalette.NIGHT).withDensity(palette.compact);
+     AppPalette choice = palette.withMode(this, day);
      choice.save(this);
      applyPalette(choice);
      sheet.dismiss();
@@ -626,6 +626,11 @@ public class MainActivity extends Activity {
            else openAgentInfo();
          }));
    }
+   sheet.content.addView(popupUi.actionCard("GitHub 主题", "选择深色与浅色配色，或导入自定义主题",
+       palette.preset.startsWith("github-") || AppPalette.PRESET_IMPORTED.equals(palette.preset), () -> {
+         sheet.dismiss();
+         new AndroidThemeUi(this, popupUi).open(palette, this::applyPaletteChoice);
+       }));
    sheet.content.addView(popupUi.label("光学主题（4 套预设）"));
    String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_WARM, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_ALABASTER };
    String[] titles = { "黑曜深邃", "暖炭柔暗", "晴空冰晶", "暖玉素笺" };
@@ -689,19 +694,25 @@ public class MainActivity extends Activity {
    catch (JSONException ignored) {}
  }
 
- private enum HistoryTone { USER_CARD, ASSISTANT_CARD, USER_TEXT, USER_META, MUTED, ACCENT, ERROR }
+ private enum HistoryTone { USER_CARD, ASSISTANT_CARD, USER_TEXT, USER_META, ASSISTANT_LABEL, MUTED, ACCENT, ERROR }
 
  private void colorHistory(View view) {
    Object tone = view.getTag();
    if (view instanceof TextView) {
      TextView label = (TextView) view;
+     label.setHighlightColor(palette.highlight);
+     if (tone instanceof ReplyText) {
+       ((ReplyText) tone).apply(this, label, new ReplyColors(
+           palette.assistantBubble, palette.text, palette.accent, palette.secondaryAccent));
+       return;
+     }
      int color = tone == HistoryTone.USER_TEXT ? palette.onAccent
          : tone == HistoryTone.USER_META ? 0xd9ffffff
+         : tone == HistoryTone.ASSISTANT_LABEL ? ReplyColors.readable(palette.accent, palette.assistantBubble)
          : tone == HistoryTone.MUTED ? palette.muted
          : tone == HistoryTone.ACCENT ? palette.accent
          : tone == HistoryTone.ERROR ? palette.error : palette.text;
      label.setTextColor(color);
-     label.setHighlightColor(palette.highlight);
      label.setLinkTextColor(tone == HistoryTone.USER_TEXT ? palette.onAccent : palette.accent);
    }
    if (tone == HistoryTone.USER_CARD || tone == HistoryTone.ASSISTANT_CARD) {
@@ -1889,32 +1900,28 @@ public class MainActivity extends Activity {
 
  void addMessage(String kind,String value,String state) {addMessage(kind,value,state,"","");}
  void addMessage(String kind,String value,String state,String imagePath,String imageName) {
-   if((value==null||value.isEmpty())&&imagePath.isEmpty())return;
+   if(value==null)value="";
+   if(value.isEmpty()&&imagePath.isEmpty())return;
    LinearLayout card=new LinearLayout(this);card.setOrientation(1);
    boolean user=kind.equals("user");
+   boolean assistant=kind.equals("assistant");
+   boolean reply=assistant||kind.equals("progress");
    card.setTag(user ? HistoryTone.USER_CARD : HistoryTone.ASSISTANT_CARD);
    if (!user) {
-     TextView role=text(kind.equals("assistant")?agentLabel:kind.equals("progress")?"任务进度":"会话提示",11);
+     TextView role=text(assistant?agentLabel:kind.equals("progress")?"任务进度":"会话提示",11);
      role.setTextIsSelectable(false);
      role.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
      role.setPadding(dp(15),dp(10),dp(15),0);
-     role.setTag(HistoryTone.MUTED);
+     role.setTag(assistant ? HistoryTone.ASSISTANT_LABEL : HistoryTone.MUTED);
      card.addView(role);
    }
-   MessageLinks.Rendered rendered = MessageLinks.render(value);
-   TextView message = text(rendered.text,16);
+   TextView message = text("",16);
    message.setPadding(dp(15), dp(user ? 10 : 4), dp(15), dp(state.isEmpty() ? 11 : 4));
    message.setLineSpacing(dp(4), 1.04f);
-   if (user) message.setTag(HistoryTone.USER_TEXT);
-   if (!rendered.links.isEmpty()) {
-     android.text.SpannableString linked = new android.text.SpannableString(rendered.text);
-     for (MessageLinks.Link link : rendered.links) {
-       linked.setSpan(new android.text.style.URLSpan(link.url) {
-         @Override public void onClick(View view) { openMessageLink(getURL()); }
-       }, link.start, link.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-     }
-     message.setText(linked, TextView.BufferType.SPANNABLE);
-     message.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+   if (reply) message.setTag(new ReplyText(value));
+   else {
+     if (user) message.setTag(HistoryTone.USER_TEXT);
+     ReplyText.applyLinks(this, message, value, user ? palette.onAccent : palette.accent);
    }
    card.addView(message);
    if(!imagePath.isEmpty()) {

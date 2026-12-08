@@ -147,6 +147,7 @@ export function initializeAppearance(workspace = false) {
 
 export const getAppearance = () => current;
 export const getPalette = () => currentPalette;
+export const getAppearanceColors = () => paletteMeta(currentPalette)?.colors;
 export const getDensity = () => currentDensity;
 export const getImportedTheme = () => importedTheme;
 

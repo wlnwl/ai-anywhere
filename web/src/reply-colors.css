@@ -4,6 +4,14 @@
   color: var(--reply-body, var(--appearance-text));
 }
 
+.room-response .progress-markdown[data-assistant-reply] {
+  padding: 9px 12px;
+  margin-block-start: 4px;
+  border-radius: 12px;
+}
+
+.room-response .progress-markdown[data-assistant-reply] > :first-child { margin-top: 0; }
+
 [data-assistant-reply] :is(h1, h2, h3, h4, h5, h6, a, th) {
   color: var(--reply-primary, inherit);
 }

@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.10
+# AI Anywhere Android 0.8.11
 
 ## 安装与团队登录
 
@@ -16,6 +16,10 @@
 点击首页顶部「工作台」可在系统浏览器打开当前中继的协作工作台，管理项目文件、新建 Bot 或切换工程模式。浏览器与 App 分别登录并保存各自的设备身份。在浏览器按返回可回到原生直聊及其草稿。退出当前团队账号的入口在「更多操作」中。原生 App 可继续在多台已批准的 Codex 和 Antigravity 执行设备之间切换。
 
 面向自托管 AI Anywhere 中继的原生 Android 客户端（独立包名 `local.ai.anywhere`，应用名称 **AI Anywhere**，可与旧版 `Codex Anywhere` 并存安装），同步支持 **Codex** 与 **Antigravity (`agy acp`)** 连接器节点。原生 Java 界面负责设备选择、会话列表与新建会话、文字记录、交互式权限审批、草稿、请求状态和权限选择；本地打包的 JavaScript 模块负责设备认证、WebSocket 和端到端加密。不可见的 WebView 仅加载固定的本地协议资源，不加载远程聊天页面。
+
+## 主题与回复配色
+
+在「更多操作 → 主题与遥测 → GitHub 主题」中切换预设或粘贴主题代码及 JSON。浅色和深色分别记住最近选择。AI 回复会为正文、重点、链接与行内代码分配易读的主题色。资料聊天室中的各个 Agent 会使用不同的回复背景。
 
 ## 会话同步
 
@@ -93,9 +97,9 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 ## 构建与验证
 
-Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。
+Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。网页 GitHub 预设或主题解析有改动时，运行 `npm run android:themes` 同步 APK 内置主题资源。
 
-产物为 `out/AIAnywhere-0.8.10.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.11.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

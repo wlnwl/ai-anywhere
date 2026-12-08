@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
+import { roomReplyAuthorId, roomReplySlots } from '../../src/shared/room-reply-palette';
+import { getAppearance, getAppearanceColors, getPalette, subscribeAppearance } from './appearance';
+import { roomAssistantReplyColors } from './reply-colors';
 import { MessageMarkdown } from './message-markdown';
 import { RoomReplyProgress } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
@@ -147,16 +150,28 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const start = firstThreadId
     ? Math.max(0, Math.min(recentStart, messages.findIndex(message => message.id === firstThreadId)))
     : recentStart;
-  const replies = useMemo(() => {
+  const { replies, paletteSlots } = useMemo(() => {
+    const messageIds = new Set(messages.map(message => message.id));
     const byThread = new Map<string, CollabProject['tasks']>();
+    const replyIds = new Set<string>();
     for (const task of project.tasks) {
-      if (!task.roomMessageId) continue;
+      if (!task.roomMessageId || !messageIds.has(task.roomMessageId)) continue;
       const thread = byThread.get(task.roomMessageId);
       if (thread) thread.push(task);
       else byThread.set(task.roomMessageId, [task]);
+      replyIds.add(roomReplyAuthorId(task));
     }
-    return byThread;
-  }, [project.tasks]);
+    const memberIds = project.members.map(member => member.deviceId).concat(project.bots?.map(bot => bot.id) ?? []);
+    return { replies: byThread, paletteSlots: roomReplySlots(memberIds, replyIds) };
+  }, [messages, project.tasks, project.members, project.bots]);
+  const appearance = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance);
+  const palette = useSyncExternalStore(subscribeAppearance, getPalette, getPalette);
+  const theme = useSyncExternalStore(subscribeAppearance, getAppearanceColors, getAppearanceColors);
+  const replyStyles = useMemo(() => new Map([...paletteSlots].map(([id, slot]) => {
+    const colors = roomAssistantReplyColors(slot, appearance, palette, theme);
+    const style = Object.fromEntries(Object.entries(colors).map(([role, value]) => ['--reply-' + role, value]));
+    return [id, style as CSSProperties];
+  })), [paletteSlots, appearance, palette, theme]);
   const coordinatorId = project.coordinatorId;
   let mentions: string[] = [];
   let problem = '';
@@ -423,7 +438,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
                   ? t(`${reply.roomCallerName || 'Agent'} 回传给 ${name}`, `${reply.roomCallerName || 'Agent'} returned this to ${name}`)
                   : t(`由 ${reply.roomCallerName || 'Agent'} 邀请`, `Invited by ${reply.roomCallerName || 'Agent'}`)}</strong>
                   <span>{reply.instructions}</span></div>}
-                {reply.status === 'completed' ? <div className="progress-markdown" data-assistant-reply=""><MessageMarkdown text={reply.result} highlightCode /></div>
+                {reply.status === 'completed' ? <div className="progress-markdown" data-assistant-reply=""
+                  style={replyStyles.get(roomReplyAuthorId(reply))}><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
                   : null}
                 <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />

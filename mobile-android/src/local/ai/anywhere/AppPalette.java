@@ -1,6 +1,9 @@
 package local.ai.anywhere;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import org.json.JSONException;
+import org.json.JSONObject;
 import android.view.View;
 import android.view.Window;
 
@@ -10,6 +13,7 @@ final class AppPalette {
     static final String PRESET_WARM = "warm";
     static final String PRESET_CRYSTAL = "crystal";
     static final String PRESET_ALABASTER = "alabaster";
+    static final String PRESET_IMPORTED = "imported";
 
     static final AppPalette OBSIDIAN = new AppPalette(PRESET_OBSIDIAN, false);
     static final AppPalette WARM = new AppPalette(PRESET_WARM, false);
@@ -21,11 +25,13 @@ final class AppPalette {
     private static final String DAY_MODE = "day_mode";
     private static final String PRESET_KEY = "palette_preset";
     private static final String COMPACT_KEY = "density_compact";
+    private static final String IMPORT_KEY = "github_theme_import";
 
     final String preset;
+    private final GithubThemes.Theme theme;
     final boolean day;
     final boolean compact;
-    final int canvasStart, canvasEnd, text, muted, hint, accent, onAccent;
+    final int canvasStart, canvasEnd, text, muted, hint, accent, secondaryAccent, onAccent;
     final int userBubble, assistantBubble;
     final int border, softBorder, statusSurface, buttonSurface;
     final int headerButtonSurface, headerButtonBorder;
@@ -36,11 +42,13 @@ final class AppPalette {
 
     private AppPalette(String preset, boolean compact) {
         this.preset = preset;
+        this.theme = null;
         this.compact = compact;
         boolean warm = PRESET_WARM.equals(preset);
         boolean crystal = PRESET_CRYSTAL.equals(preset);
         boolean alabaster = PRESET_ALABASTER.equals(preset);
         this.day = crystal || alabaster;
+        secondaryAccent = crystal ? 0xff78378e : alabaster ? 0xff923a71 : warm ? 0xfff5a8a0 : 0xffd6bbfb;
 
         if (crystal) {
             canvasStart = 0xffe8eef6; canvasEnd = 0xfff4f7fb;
@@ -105,7 +113,48 @@ final class AppPalette {
         }
     }
 
+    private AppPalette(GithubThemes.Theme theme, boolean compact) {
+        this.theme = theme;
+        this.compact = compact;
+        preset = theme.id;
+        day = theme.day;
+        AppPalette base = day ? DAY : NIGHT;
+        canvasStart = theme.background;
+        canvasEnd = ReplyColors.mix(theme.background, theme.panel, .48);
+        sidebarSurface = theme.sidebar;
+        cardSurface = theme.panel;
+        assistantBubble = ReplyColors.mix(theme.background, theme.panel, .45);
+        text = theme.text;
+        muted = theme.muted;
+        hint = ReplyColors.readable(theme.muted, cardSurface);
+        accent = ReplyColors.readable(theme.accent, cardSurface);
+        secondaryAccent = theme.secondary;
+        onAccent = ReplyColors.readable(theme.background, accent);
+        userBubble = accent;
+        border = ReplyColors.mix(theme.border, text, .30);
+        softBorder = ReplyColors.mix(theme.border, theme.panel, .35);
+        statusSurface = ReplyColors.mix(theme.panel, text, .08);
+        buttonSurface = statusSurface;
+        headerButtonSurface = cardSurface;
+        headerButtonBorder = border;
+        inputSurface = ReplyColors.mix(theme.background, theme.panel, .75);
+        focusedSurface = cardSurface;
+        selectedSurface = ReplyColors.mix(cardSurface, accent, .12);
+        selectedMuted = ReplyColors.readable(accent, selectedSurface);
+        dialogStart = cardSurface;
+        dialogEnd = canvasEnd;
+        indicatorOutline = border;
+        ripple = (accent & 0x00ffffff) | 0x29000000;
+        highlight = (accent & 0x00ffffff) | 0x40000000;
+        error = ReplyColors.readable(base.error, cardSurface);
+        errorSurface = base.errorSurface;
+        errorBorder = base.errorBorder;
+        online = ReplyColors.readable(base.online, statusSurface);
+        connecting = ReplyColors.readable(base.connecting, statusSurface);
+    }
+
     String label() {
+        if (theme != null) return theme.name;
         if (PRESET_WARM.equals(preset)) return "暖炭柔暗";
         if (PRESET_CRYSTAL.equals(preset)) return "晴空冰晶";
         if (PRESET_ALABASTER.equals(preset)) return "暖玉素笺";
@@ -113,7 +162,8 @@ final class AppPalette {
     }
 
     AppPalette withDensity(boolean nextCompact) {
-        return nextCompact == compact ? this : new AppPalette(preset, nextCompact);
+        return nextCompact == compact ? this : theme != null
+                ? new AppPalette(theme, nextCompact) : new AppPalette(preset, nextCompact);
     }
 
     AppPalette withPreset(String nextPreset) {
@@ -122,21 +172,58 @@ final class AppPalette {
         return new AppPalette(normalized, compact);
     }
 
+    AppPalette withGithubTheme(GithubThemes.Theme next) {
+        return new AppPalette(next, compact);
+    }
+
+    AppPalette withMode(Context context, boolean nextDay) {
+        if (day == nextDay) return this;
+        SharedPreferences prefs = preferences(context);
+        // Preserve the previously selected palette on the first toggle after an upgrade.
+        prefs.edit().putString(modeKey(day), preset).apply();
+        String id = prefs.getString(modeKey(nextDay), null);
+        AppPalette choice = resolve(context, id, nextDay, compact);
+        return choice.day == nextDay ? choice : (nextDay ? DAY : NIGHT).withDensity(compact);
+    }
+
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    private static String modeKey(boolean day) { return PRESET_KEY + (day ? "_day" : "_night"); }
+
+    static GithubThemes.Theme importedTheme(Context context) {
+        String data = preferences(context).getString(IMPORT_KEY, null);
+        if (data == null) return null;
+        try { return new GithubThemes.Theme(new JSONObject(data)); }
+        catch (JSONException error) { return null; }
+    }
+
+    static void removeImportedTheme(Context context) {
+        preferences(context).edit().remove(IMPORT_KEY).apply();
+    }
+
+    private static AppPalette resolve(Context context, String id, boolean fallbackDay, boolean compact) {
+        GithubThemes.Theme saved = PRESET_IMPORTED.equals(id) ? importedTheme(context) : GithubThemes.find(context, id);
+        if (saved != null) return new AppPalette(saved, compact);
+        return (fallbackDay ? DAY : NIGHT).withDensity(compact).withPreset(id == null || PRESET_IMPORTED.equals(id)
+                ? (fallbackDay ? PRESET_CRYSTAL : PRESET_OBSIDIAN) : id);
+    }
+
     static AppPalette read(Context context) {
-        android.content.SharedPreferences prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
-        String saved = prefs.getString(PRESET_KEY, null);
-        boolean compact = prefs.getBoolean(COMPACT_KEY, false);
-        if (saved == null) saved = prefs.getBoolean(DAY_MODE, false) ? PRESET_CRYSTAL : PRESET_OBSIDIAN;
-        return new AppPalette(saved, compact);
+        SharedPreferences prefs = preferences(context);
+        return resolve(context, prefs.getString(PRESET_KEY, null), prefs.getBoolean(DAY_MODE, false),
+                prefs.getBoolean(COMPACT_KEY, false));
     }
 
     void save(Context context) {
-        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-                .edit()
+        SharedPreferences.Editor editor = preferences(context).edit()
                 .putString(PRESET_KEY, preset)
+                .putString(modeKey(day), preset)
                 .putBoolean(DAY_MODE, day)
-                .putBoolean(COMPACT_KEY, compact)
-                .apply();
+                .putBoolean(COMPACT_KEY, compact);
+        if (PRESET_IMPORTED.equals(preset)) editor.putString(IMPORT_KEY, theme.data.toString());
+        editor.apply();
     }
 
     @SuppressWarnings("deprecation")

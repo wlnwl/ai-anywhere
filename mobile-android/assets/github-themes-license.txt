@@ -1,0 +1,56 @@
+AI Anywhere — GitHub theme palette notices
+
+AI Anywhere adapts UI colors from the following MIT-licensed palettes.
+The shared MIT permission notice and disclaimer follow the original
+copyright notices.
+
+Woodfish Neon
+Copyright (c) 2024 Woodfish
+Palette: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/originals.ts
+License: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/LICENSE
+
+Tokyo Night
+Copyright (c) 2018-present Enkia
+Source: https://github.com/enkia/tokyo-night-vscode-theme/blob/7c0f11eaef322f293621ca7befe462214b7ea468/themes/tokyo-night-color-theme.json
+License: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/tokyonight/LICENSE.txt
+
+Catppuccin Mocha and Catppuccin Latte
+Copyright (c) 2021 Catppuccin
+Mocha source: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/catppuccin-mocha/Woodfish%20Catppuccin%20Mocha.json
+Latte source: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/catppuccin-latte/Woodfish%20Catppuccin%20Latte.json
+License: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/catppuccin-mocha/LICENSE.txt
+
+Nord
+Copyright (C) 2017-present Arctic Ice Studio <development@arcticicestudio.com> (https://www.arcticicestudio.com)
+Copyright (C) 2017-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)
+Source: https://github.com/nordtheme/visual-studio-code/blob/69b80f5196b8c3feb6df7f67e4225adb3040e3fb/themes/nord-color-theme.json
+License: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/nord/LICENSE.txt
+
+GitHub Dark and GitHub Light
+Copyright (c) 2020 Primer
+Dark source: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/github-dark/Woodfish%20GitHub%20Dark.json
+Light source: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/github-light/Woodfish%20GitHub%20Light.json
+License: https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/apps/vscode-extension/themes/github-dark/LICENSE.txt
+
+Woodfish's UI color adaptations for Tokyo Night, Catppuccin, Nord, and GitHub:
+https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

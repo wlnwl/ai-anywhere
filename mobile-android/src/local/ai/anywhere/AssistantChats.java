@@ -644,7 +644,7 @@ final class AssistantChats {
         body.setLineSpacing(dp(3), 1.05f);
         body.setTextIsSelectable(true);
         body.setHighlightColor(palette.highlight);
-        ChatSurfaceUi.applyLinks(activity, body, text, palette.onAccent);
+        ReplyText.applyLinks(activity, body, text, palette.onAccent);
         card.addView(body, new LinearLayout.LayoutParams(-2, -2));
 
         String stamp = ChatSurfaceUi.formatTime(createdAt);
@@ -670,6 +670,8 @@ final class AssistantChats {
     private void addAssistantBubble(String state, String reply, String error, long timestamp) {
         boolean pending = "pending".equals(state);
         boolean failed = !"completed".equals(state) && !pending;
+        ReplyColors replyColors = new ReplyColors(palette.assistantBubble, palette.text, palette.accent,
+                palette.secondaryAccent);
 
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -685,14 +687,14 @@ final class AssistantChats {
         metaRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView miniAvatar = ChatSurfaceUi.avatarBadge(activity, name,
                 failed ? ChatSurfaceUi.withAlpha(palette.error, 38) : palette.selectedSurface,
-                failed ? palette.error : palette.accent, 22);
+                failed ? palette.error : replyColors.primary, 22);
         metaRow.addView(miniAvatar, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
         TextView who = new TextView(activity);
         who.setText(name);
         who.setTextSize(12.5f);
         who.setTypeface(Typeface.DEFAULT_BOLD);
-        who.setTextColor(failed ? palette.error : palette.muted);
+        who.setTextColor(failed ? palette.error : replyColors.primary);
         who.setSingleLine();
         who.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams whoLp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -729,8 +731,7 @@ final class AssistantChats {
             body.setTextColor(palette.error);
             body.setText("回复失败：" + ChatSurfaceUi.friendlyError(error));
         } else {
-            body.setTextColor(palette.text);
-            ChatSurfaceUi.applyLinks(activity, body, reply.isEmpty() ? "（无正文内容）" : reply, palette.accent);
+            new ReplyText(reply.isEmpty() ? "（无正文内容）" : reply).apply(activity, body, replyColors);
         }
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(-1, -2);
         bodyLp.topMargin = dp(6);

@@ -8,9 +8,13 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Renders web links without changing the authoritative conversation text. */
+/** Renders web links and reply typography without changing the saved message. */
 final class MessageLinks {
     private static final Pattern CANDIDATE = Pattern.compile("`+|!?\\[|https?://", Pattern.CASE_INSENSITIVE);
+    private static final Pattern REPLY_CANDIDATE = Pattern.compile(
+            "(?m)^ {0,3}#{1,6}[ \\t]+(?=\\S)|`+|!?\\[|https?://|\\*+|_+", Pattern.CASE_INSENSITIVE);
+
+    enum Format { HEADING, STRONG, EMPHASIS, STRONG_EMPHASIS, CODE }
 
     static final class Link {
         final int start, end;
@@ -26,17 +30,45 @@ final class MessageLinks {
     static final class Rendered {
         final String text;
         final List<Link> links;
+        final List<StyledRange> styles;
 
-        Rendered(String text, List<Link> links) {
-            this.text = text;
+        Rendered(StringBuilder text, List<Link> links, List<StyledRange> styles) {
+            this.text = text.toString();
             this.links = links;
+            this.styles = styles;
+        }
+    }
+
+    static final class StyledRange {
+        final int start, end;
+        final Format format;
+
+        StyledRange(int start, int end, Format format) {
+            this.start = start;
+            this.end = end;
+            this.format = format;
         }
     }
 
     static Rendered render(String source) {
+        return render(source, false);
+    }
+
+    static Rendered renderReply(String source) {
+        return render(source, true);
+    }
+
+    private static Rendered render(String source, boolean typography) {
         StringBuilder text = new StringBuilder(source.length());
         List<Link> links = new ArrayList<>();
-        Matcher candidate = CANDIDATE.matcher(source);
+        List<StyledRange> styles = new ArrayList<>();
+        append(source, typography, typography, typography, text, links, styles);
+        return new Rendered(text, links, styles);
+    }
+
+    private static void append(String source, boolean typography, boolean decorate, boolean heading,
+                               StringBuilder text, List<Link> links, List<StyledRange> styles) {
+        Matcher candidate = (decorate ? REPLY_CANDIDATE : CANDIDATE).matcher(source);
         int copied = 0;
         while (candidate.find(copied)) {
             int start = candidate.start();
@@ -44,11 +76,28 @@ final class MessageLinks {
             char marker = source.charAt(start);
             String label = null;
             String url = null;
+            Format format = null;
             if (marker == '`') {
                 String opening = candidate.group();
                 int closing = source.indexOf(opening, end);
-                if (closing >= 0) end = closing + opening.length();
-                else if (opening.length() >= 3) end = source.length();
+                if (closing >= 0) {
+                    if (typography && !escaped(source, start)) {
+                        int codeStart = end, codeEnd = closing;
+                        if (opening.length() >= 3 && lineIndent(source, start) == start
+                                && lineIndent(source, closing) == closing) {
+                            int infoEnd = source.indexOf('\n', end);
+                            if (infoEnd >= 0 && infoEnd < closing) {
+                                codeStart = infoEnd + 1;
+                                while (codeEnd > codeStart && source.charAt(codeEnd - 1) == ' ') codeEnd--;
+                                if (codeEnd > codeStart && source.charAt(codeEnd - 1) == '\n') codeEnd--;
+                                if (codeEnd > codeStart && source.charAt(codeEnd - 1) == '\r') codeEnd--;
+                            }
+                        }
+                        label = source.substring(codeStart, codeEnd);
+                        format = Format.CODE;
+                    }
+                    end = closing + opening.length();
+                } else if (opening.length() >= 3) end = source.length();
             } else if (marker == '[' || marker == '!') {
                 int labelEnd = labelEnd(source, end);
                 if (labelEnd >= 0) {
@@ -66,22 +115,68 @@ final class MessageLinks {
                         end = addressEnd + 1;
                     }
                 }
+            } else if (heading && (marker == '#' || marker == ' ')) {
+                end = lineEnd(source, end);
+                label = source.substring(candidate.end(), end);
+                format = Format.HEADING;
+            } else if (marker == '*' || marker == '_') {
+                int length = end - start;
+                int closing = length <= 3 && !escaped(source, start)
+                        && (marker != '_' || start == 0 || !Character.isLetterOrDigit(source.charAt(start - 1)))
+                        ? emphasisEnd(source, marker, length, end) : -1;
+                if (closing >= 0) {
+                    label = source.substring(end, closing);
+                    format = length == 1 ? Format.EMPHASIS : length == 2 ? Format.STRONG : Format.STRONG_EMPHASIS;
+                    end = closing + length;
+                }
             } else if (rawBoundary(source, start)) {
                 end = Math.max(end, rawAddressEnd(source, end));
                 label = source.substring(start, end);
                 url = webUrl(label);
             }
             text.append(source, copied, start);
-            if (url == null) text.append(source, start, end);
-            else {
+            if (format != null) {
+                int offset = text.length(), styleIndex = styles.size();
+                if (format == Format.CODE) text.append(label);
+                else append(label, true, format == Format.HEADING, false, text, links, styles);
+                if (offset < text.length()) styles.add(styleIndex, new StyledRange(offset, text.length(), format));
+            } else if (url != null) {
                 int offset = text.length();
                 text.append(label);
                 links.add(new Link(offset, text.length(), url));
-            }
+            } else text.append(source, start, end);
             copied = end;
         }
         text.append(source, copied, source.length());
-        return new Rendered(text.toString(), links);
+    }
+
+    private static int lineEnd(String source, int at) {
+        while (at < source.length() && source.charAt(at) != '\n' && source.charAt(at) != '\r') at++;
+        return at;
+    }
+
+    private static int lineIndent(String source, int at) {
+        int start = source.lastIndexOf('\n', at - 1) + 1;
+        while (start < source.length() && source.charAt(start) == ' ') start++;
+        return start;
+    }
+
+    private static int emphasisEnd(String source, char marker, int length, int at) {
+        if (at == source.length() || Character.isWhitespace(source.charAt(at))) return -1;
+        for (int next = at; next < source.length(); next++) {
+            char value = source.charAt(next);
+            if (value == '\n' || value == '\r') return -1;
+            if (value != marker) continue;
+            int end = next + 1;
+            while (end < source.length() && source.charAt(end) == marker) end++;
+            if (end - next == length && !escaped(source, next)) {
+                return next > at && !Character.isWhitespace(source.charAt(next - 1))
+                        && (marker != '_' || end == source.length() || !Character.isLetterOrDigit(source.charAt(end)))
+                        ? next : -1;
+            }
+            next = end - 1;
+        }
+        return -1;
     }
 
     static String webUrl(String address) {

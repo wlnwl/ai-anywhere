@@ -1,0 +1,114 @@
+[
+  {
+    "id": "github-woodfish-neon",
+    "appearance": "night",
+    "name": "Woodfish 霓虹",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/originals.ts",
+    "colors": {
+      "background": "#0D0B1E",
+      "sidebar": "#090716",
+      "panel": "#17133A",
+      "border": "#2A2356",
+      "text": "#E8E3FF",
+      "muted": "#A9A3D9",
+      "accent": "#FF2E97",
+      "secondaryAccent": "#00E5FF"
+    }
+  },
+  {
+    "id": "github-tokyo-night",
+    "appearance": "night",
+    "name": "东京夜色",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#1A1B26",
+      "sidebar": "#16161E",
+      "panel": "#252734",
+      "border": "#101014",
+      "text": "#A9B1D6",
+      "muted": "#878DAC",
+      "accent": "#7AA2F7",
+      "secondaryAccent": "#BB9AF7"
+    }
+  },
+  {
+    "id": "github-catppuccin-mocha",
+    "appearance": "night",
+    "name": "Catppuccin 摩卡",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#1E1E2E",
+      "sidebar": "#11111B",
+      "panel": "#313244",
+      "border": "#181825",
+      "text": "#CDD6F4",
+      "muted": "#999FB9",
+      "accent": "#CBA6F7",
+      "secondaryAccent": "#F5C2E7"
+    }
+  },
+  {
+    "id": "github-catppuccin-latte",
+    "appearance": "day",
+    "name": "Catppuccin 拿铁",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#EFF1F5",
+      "sidebar": "#DCE0E8",
+      "panel": "#FFFFFF",
+      "border": "#E6E9EF",
+      "text": "#4C4F69",
+      "muted": "#5E6178",
+      "accent": "#8839EF",
+      "secondaryAccent": "#EA76CB"
+    }
+  },
+  {
+    "id": "github-nord",
+    "appearance": "night",
+    "name": "Nord 极地",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#2E3440",
+      "sidebar": "#2E3440",
+      "panel": "#3B4252",
+      "border": "#3B4252",
+      "text": "#D8DEE9",
+      "muted": "#A9AFBA",
+      "accent": "#88C0D0",
+      "secondaryAccent": "#B48EAD"
+    }
+  },
+  {
+    "id": "github-dark",
+    "appearance": "night",
+    "name": "GitHub 暗色",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#0D1117",
+      "sidebar": "#010409",
+      "panel": "#161B22",
+      "border": "#30363D",
+      "text": "#E6EDF3",
+      "muted": "#A5ABB1",
+      "accent": "#4493F8",
+      "secondaryAccent": "#AB7DF8"
+    }
+  },
+  {
+    "id": "github-light",
+    "appearance": "day",
+    "name": "GitHub 亮色",
+    "source": "https://github.com/woodfishhhh/Woodfish-Theme/blob/506298b9a9ea848ec7f9a758cb27234cf357abe2/packages/theme-core/src/palettes/ported.ts",
+    "colors": {
+      "background": "#FFFFFF",
+      "sidebar": "#F6F8FA",
+      "panel": "#FFFFFF",
+      "border": "#D0D7DE",
+      "text": "#1F2328",
+      "muted": "#626568",
+      "accent": "#0969DA",
+      "secondaryAccent": "#8250DF"
+    }
+  }
+]

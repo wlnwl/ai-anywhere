@@ -12,11 +12,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextUtils;
-import android.text.method.LinkMovementMethod;
-import android.text.style.URLSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -297,24 +293,6 @@ final class ChatSurfaceUi {
         chip.setPadding(activity.dp(8), activity.dp(3), activity.dp(8), activity.dp(3));
         chip.setBackground(rounded(activity, fill, stroke, 10));
         return chip;
-    }
-
-    static void applyLinks(MainActivity activity, TextView view, String source, int linkColor) {
-        String safe = source == null ? "" : source;
-        MessageLinks.Rendered rendered = MessageLinks.render(safe);
-        view.setLinkTextColor(linkColor);
-        if (rendered.links.isEmpty()) {
-            view.setText(rendered.text);
-            return;
-        }
-        SpannableString linked = new SpannableString(rendered.text);
-        for (MessageLinks.Link link : rendered.links) {
-            linked.setSpan(new URLSpan(link.url) {
-                @Override public void onClick(View widget) { activity.openMessageLink(getURL()); }
-            }, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
-        view.setText(linked, TextView.BufferType.SPANNABLE);
-        view.setMovementMethod(LinkMovementMethod.getInstance());
     }
 
     static String formatTime(long epochMs) {

@@ -5,7 +5,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import type { CollabProject, CollabTask } from '../src/shared/collaboration.js';
 
-test('room threads keep each worker’s evidence, elapsed time and approval action on the originating reply', async t => {
+test('room threads keep each worker’s evidence and reply background on the originating reply', async t => {
   register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }`), import.meta.url);
@@ -18,6 +18,7 @@ test('room threads keep each worker’s evidence, elapsed time and approval acti
   }
   const { createRoot } = await import('react-dom/client');
   const { CollaborationRoom } = await import('../web/src/collaboration-room.js');
+  const { setPalette } = await import('../web/src/appearance.js');
   const root = createRoot(document.getElementById('root')!);
   const sent = Date.UTC(2026, 0, 1);
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: sent + 10_000 });
@@ -34,7 +35,9 @@ test('room threads keep each worker’s evidence, elapsed time and approval acti
   const reviewer = reply('AGY', 'one', 'running', { approval: { id: 'approval', summary: 'Review file?', decision: null } });
   const old = reply('Dot', 'two', 'completed', { result: 'Existing reply' });
   const queued = reply('Cue', 'two', 'queued');
-  const project: CollabProject = { id: 'room', name: 'Room', context: '', members: [], createdAt: sent,
+  const first = 'api:dot:d', second = 'api:dot:h';
+  const project: CollabProject = { id: 'room', name: 'Room', context: '', createdAt: sent,
+    members: [first, second].map(deviceId => ({ deviceId, workspace: '', enabled: true })),
     roomMessages: [message('one', sent), message('two', sent + 1000)], tasks: [codex, reviewer, old, queued] };
   const decisions: unknown[] = [];
   const render = (tasks: CollabTask[]) => act(async () => {
@@ -92,5 +95,23 @@ test('room threads keep each worker’s evidence, elapsed time and approval acti
     assert.equal(heading(worker('two', 'Cue')), '已取消');
     assert.deepEqual(steps(worker('two', 'Cue')), ['中继收到消息', '已取消']);
     assert.doesNotMatch(document.querySelector('article[id$="-message-two"]')!.textContent!, /Tests passed|worker_disconnected/);
+
+    const twin = (id: string, thread: string, agentId: string) => reply(id, thread, 'completed', {
+      targetDeviceId: agentId, roomAgentName: '同名 Dot', result: id,
+    });
+    await render([twin('dot-a', 'one', first), twin('dot-b', 'one', second), twin('dot-a-again', 'two', first)]);
+    const bubbles = () => [...document.querySelectorAll<HTMLElement>('[data-assistant-reply]')];
+    const surfaces = () => bubbles().map(bubble => bubble.style.getPropertyValue('--reply-surface'));
+    const night = surfaces();
+    assert.equal(night.length, 3);
+    assert.ok(night.every(surface => /^#[0-9A-F]{6}$/i.test(surface)));
+    assert.notEqual(night[0], night[1]);
+    assert.equal(night[0], night[2]);
+    assert.equal(document.querySelectorAll('.room-post:not(.room-response) [data-assistant-reply]').length, 0);
+    await act(async () => setPalette('github-light'));
+    const day = surfaces();
+    assert.notEqual(day[0], night[0]);
+    assert.notEqual(day[0], day[1]);
+    assert.equal(day[0], day[2]);
   } finally { await act(async () => root.unmount()); }
 });

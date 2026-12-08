@@ -29,6 +29,32 @@ public final class MessageLinksTest {
         MessageLinks.Rendered ipv6 = MessageLinks.render("<http://[::1]:8080/index>");
         same(1, ipv6.links.size());
         span(ipv6, 0, "http://[::1]:8080/index", "http://[::1]:8080/index");
+
+        String markdown = "## **下载** [APK](" + apk + ")\n- _重点_ 与 ***两种样式***，`path_to_apk`"
+                + "\n```sh\ncurl https://docs.example/\n```\n保留 snake_case";
+        MessageLinks.Rendered reply = MessageLinks.renderReply(markdown);
+        same("下载 APK\n- 重点 与 两种样式，path_to_apk\ncurl https://docs.example/\n保留 snake_case", reply.text);
+        same(1, reply.links.size());
+        span(reply, 0, "APK", apk);
+        same(6, reply.styles.size());
+        style(reply, 0, MessageLinks.Format.HEADING, "下载 APK");
+        style(reply, 1, MessageLinks.Format.STRONG, "下载");
+        style(reply, 2, MessageLinks.Format.EMPHASIS, "重点");
+        style(reply, 3, MessageLinks.Format.STRONG_EMPHASIS, "两种样式");
+        style(reply, 4, MessageLinks.Format.CODE, "path_to_apk");
+        style(reply, 5, MessageLinks.Format.CODE, "curl https://docs.example/");
+
+        MessageLinks.Rendered emphasizedLink = MessageLinks.renderReply("**[下载](" + apk + ")**");
+        same("下载", emphasizedLink.text);
+        span(emphasizedLink, 0, "下载", apk);
+        style(emphasizedLink, 0, MessageLinks.Format.STRONG, "下载");
+
+        String plain = "***重点***、`x_y` 和 \\\\*转义符";
+        same(plain, MessageLinks.render(plain).text);
+        same(0, MessageLinks.render(plain).styles.size());
+        String unpublished = "```\nhttps://docs.example/";
+        same(unpublished, MessageLinks.renderReply(unpublished).text);
+        same(0, MessageLinks.renderReply(unpublished).links.size());
         System.out.println("MessageLinksTest passed");
     }
 
@@ -36,6 +62,12 @@ public final class MessageLinksTest {
         MessageLinks.Link link = view.links.get(index);
         same(label, view.text.substring(link.start, link.end));
         same(url, link.url);
+    }
+
+    private static void style(MessageLinks.Rendered view, int index, MessageLinks.Format format, String text) {
+        MessageLinks.StyledRange range = view.styles.get(index);
+        same(format, range.format);
+        same(text, view.text.substring(range.start, range.end));
     }
 
     private static void same(Object expected, Object actual) {

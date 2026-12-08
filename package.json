@@ -18,6 +18,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "android:themes": "tsx scripts/generate-android-themes.ts && esbuild mobile-android/engine/theme-import.ts --bundle --platform=browser --format=iife --target=es2020 --outfile=mobile-android/assets/theme-import.js",
     "android:protocol": "esbuild mobile-android/engine/protocol.ts --bundle --platform=browser --format=iife --target=es2020 --preserve-symlinks --outfile=mobile-android/assets/protocol.js",
     "build": "npm run build:web && npm run build:node",
     "build:web": "vite build",
