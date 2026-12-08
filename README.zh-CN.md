@@ -37,9 +37,9 @@
 
 ### Android App
 
-<img src="docs/assets/app-android.png" alt="小米 6 上的 AI Anywhere 0.8.11，展开更多操作菜单，可检查应用更新" width="360">
+<img src="docs/assets/app-android.png" alt="小米 6 上的 AI Anywhere 资料聊天室，三位 Agent 的演示回复使用不同底色" width="360">
 
-*AI Anywhere 0.8.11，在小米 6（Android 13）上截取。*
+*小米 6（Android 13）上的 AI Anywhere 0.8.11 资料聊天室，聊天内容为演示数据。*
 
 ## 支持的 Agent
 

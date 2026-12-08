@@ -37,9 +37,9 @@ The web screenshots show a demo project in the current workbench.
 
 ### Android app
 
-<img src="docs/assets/app-android.png" alt="AI Anywhere 0.8.11 on a Xiaomi Mi 6 with the More menu open and the app update action visible" width="360">
+<img src="docs/assets/app-android.png" alt="AI Anywhere research room on a Xiaomi Mi 6, with three demo agent replies in different colors" width="360">
 
-*AI Anywhere 0.8.11, captured on a Xiaomi Mi 6 running Android 13.*
+*AI Anywhere 0.8.11 research room on a Xiaomi Mi 6 (Android 13), using demo chat data.*
 
 ## Supported agents
 
