@@ -1,5 +1,41 @@
 # Mika 能力迁移范围
 
+## 0.8.24 整体迁移对照
+
+**0.8.24 已有可独立使用的手机 Agent，但尚未完成 Mika 的整体迁移。** 本节是整体范围基线；后面的版本增量和 0.8.20 表保留作历史记录，涉及当前状态时以本节为准。表中的“已本机内置”表示 AI Anywhere 自己执行所列能力，“部分”表示仅有明确子集，“仅外部”表示现有入口把任务交给另装的 Mika，“尚缺”表示手机 Agent 尚无对应实现。未按页面、工具或文件数量计算迁移百分比。
+
+核对日期：2026-12-09。AI Anywhere 源码为 `56ba35c0d31ea83a20391e0b30f8dc6251a595fa`，`AndroidManifest.xml` 为 `0.8.24 / 51`；本机 Mika 源码为 `46378d910903910b7ce1fc56de134374148b8bde`。本次只读核对注册及入口，没有重新操作设备或运行 APK。下表引用此前已记录的验收，不把源码存在视为端到端通过。
+
+注册依据与计数口径：
+
+- Mika 的 `core/src/main/kotlin/com/wangzan101/mika/core/assembly/TaskTools.kt::toolDispatcher` 实际组装 `phone`、`web`、`sandbox` 三个固定 capability provider，再追加 `mcpServers.map(::McpClientProvider)`；`allTools()` 汇总 `GeneralGroup`、`PhoneCapability`、`WebGroup`、`SandboxGroup`。`RunAssembler.kt` 还按任务来源、只读限制及可用能力筛选，故“源码声明的工具”不等于“某次运行实际提供的工具”。本节不猜测所有配置下的动态工具总数。
+- 前台产品入口以 Mika 的 `app/src/main/java/com/wangzan101/mika/ui/Navigation.kt::Route` 和 `SettingsScreen.kt::SettingsPage` 为准，包含对话、记忆、计划、浏览器、运行记录、来源、手机准备、模型、用量、语音、屏幕及设置子页；能力组不能代替这些产品模块的验收。
+- AI Anywhere 的实际模型工具由 [LocalAgentTools.java](src/local/ai/anywhere/LocalAgentTools.java)::`definitions()` 组装：[LocalAgentToolCatalog.java](src/local/ai/anywhere/LocalAgentToolCatalog.java) 中 **27 个基础定义**，加 [LocalAgentReminderActions.java](src/local/ai/anywhere/LocalAgentReminderActions.java) 的 **2 个提醒定义**；仅当前用户主动排查时再加 `read_diagnostic_query`。这是直接核对注册表达式得到的 29／30 个定义，不代表每项在当前设备都有权限或处理应用，也不包含电脑工具、`/Mika` 和纯 UI 按钮。
+- 本机 Mika 资源树实数为 **23 份 `APP.md`、18 份 `SITE.md`、6 份 `SKILL.md`**，仅表示 `core/src/main/resources/{knowledge,skills}` 的文档文件数。AI Anywhere 实际打包条目以 [catalog.json](assets/local-agent-knowledge/catalog.json) 的 **5 个条目**为准；部分是摘录或适配文本，不能据此宣称相应 App、网站或脚本已适配。
+
+以下 `M-core/` 展开为 Mika 的 `core/src/main/kotlin/com/wangzan101/mika/core/`，`M-app/` 展开为 `app/src/main/java/com/wangzan101/mika/`；AI Anywhere 的 Java 文件均位于本目录 `src/local/ai/anywhere/`。
+
+| 能力／产品模块 | 0.8.24 状态与真实入口 | 实现对照来源 | 验收边界及可验证缺口 |
+|---|---|---|---|
+| 独立对话、文本／视觉模型与结构化工具循环 | **已本机内置**：首页「手机 Agent → 模型设置」，四种协议、单张图片或最多 4 页 PDF；无需电脑或 Mika | `M-core/model/{OpenAiCompatModel,ResponsesModel,AnthropicModel,GeminiModel}.kt`、`M-core/agent/AgentLoop.kt`；`LocalAgentRunner.java`、`LocalAgentCredentials.java`、`LocalAgentImage.java` | 四协议受控 HTTP／HTTPS 往返和 Android Keystore 已验证；真实在线供应商、具体模型的视觉与工具兼容性仍需逐个用文本→真实工具→图片验证，不能由 mock 通过推定 |
+| 模型管理、角色分配、模型能力和用量 | **部分**：手填一个当前配置、独立加密凭据、明确错误；没有 Mika 完整模型中心 | `M-app/settings/{ProviderStore,ModelOptions,ReasoningOptions,ChatGptSignIns}.kt`、`M-app/ui/{ModelsScreen,UsageScreen}.kt`、`M-core/agent/ModelRouter.kt`；`LocalAgentUi.java::openModelSettings` | 尚缺多配置／角色路由、模型列表与能力探测、Mika 登录授权流程及本地模型费用／用量账本；电脑会话中的模型或额度界面不计入手机 Agent |
+| 公开设备读数、系统页面、时钟／日历、媒体 | **部分**：聊天和「设备工具 → 时钟与日历／媒体播放」，有白名单状态读取、系统 Intent、专用前台时钟导航 | `M-core/cap/phone/{SystemActionTools,PhoneAutomationTools}.kt`；`PhoneChatDiagnostics.java`、`LocalAgentOrganizer.java`、`OrganizerAccessibility.java`、`LocalAgentMedia.java` | AOSP 时钟标签、可见闹钟及测试播放器回执已验证；日历只验证草稿／日期入口，未宣称保存成功。需在目标 ROM 验证处理应用、时区、闹钟实际落地及播放器实际响应 |
+| 通用 App 观察、元素定位、点击、输入、滚动与自主适配 | **仅外部**：普通电脑／助手聊天的 `/Mika 目标`；内置 Agent 没有同等通用屏幕执行器 | `M-core/cap/phone/PhoneGroup.kt`、`M-core/uistate/tools/ScreenTool.kt`、`M-app/cap/phone/{a11y,shell}/`；`MikaAppControl.java`、`MikaTaskApi.java` | 打开 App、已选截图和时钟专用控件均不能替代完整观察—行动—核对。外部连接验证仅证明鉴权／接口可达；具体 App 任务需在 Mika 中按实际结果单独验收 |
+| 网页浏览与网站自动操作 | **部分**：「设备工具 → 浏览网页」有可见 WebView、书签／最近记录、预览正文后加入草稿；模型可请求打开 HTTPS 页面 | `M-core/cap/web/WebTool.kt::WebGroup`、`M-app/browser/UserBrowser.kt`；`LocalAgentBrowser.java` | 尚缺 Agent 的 DOM／元素操作、标签调度、脚本、上传下载及站点命令适配；网页正文摘录不等于能登录、填写或完成网站业务。真实登录站点和各 WebView 版本尚未通用验收 |
+| 文本、文件夹日志与 PDF | **部分**：聊天按请求弹系统文件／目录选择器；PDF 由「设备工具 → 阅读 PDF」选页 | `M-core/cap/sandbox/SandboxTools.kt`、Mika `core/src/main/resources/skills/documents/`；`LocalAgentFolder.java`、`LocalAgentToolCatalog.java`、`LocalAgentPdf.java`、`LocalAgentPdfUi.java` | 已验证测试文档提供方上的分页、字面递归搜索、部分覆盖及页码／图像顺序；仅读取授权资料范围。尚缺完整文件加工、任意格式转换和持久工作区，云端文档提供方／撤权／离线行为仍需逐项验收 |
+| Linux 沙箱、依赖安装、技能脚本与产物导出 | **尚缺**：没有对应本机运行环境或工具注册 | `M-core/cap/sandbox/{SandboxGroup,SandboxTools,SandboxGuard}.kt`、`M-app/cap/sandbox/{RuntimePreparer,RootfsInstaller,SkillsSync,ShareExporter}.kt` | `run_command`、`run_bundled_script`、沙箱文件读写／正则搜索／导出未迁入。SAF 日志查询、纯文字技能、保存一个 `.txt` 都不能作为完整沙箱验收 |
+| 用户技能、内置 APP／SITE／SKILL 资料及自动学习 | **部分**：「技能与知识」手动建／改／删／选，5 条内置参考资料 | `M-core/{knowledge/GuideCatalog,knowledge/AppKnowledgeLearning,skills/SkillDrafter,skills/SkillOutcomes,skills/PersonalSkills}.kt`；`LocalAgentSkills.java`、`LocalAgentSkillsUi.java`、`assets/local-agent-knowledge/catalog.json` | 私有存储、按 ID 选用及打包许可已有测试；未迁入完整资料库、包名／域名自动匹配、自动技能抽取、试用修订和脚本执行。完整管理触屏流程及不同版本条目迁移仍需专门验收 |
+| 长期记忆与个人资料 | **部分**：「记忆与资料」手动加密保存、搜索／筛选／标签、主动选用与忘记 | `M-core/memory/{MemoryIndex,MemoryExtractor,MemoryContext,ProfileStore}.kt`、`M-app/memory/MemoryRuntime.kt`；`LocalAgentMemory.java`、`LocalAgentMemoryCipher.java`、`LocalAgentMemoryUi.java` | 已验证真实 Keystore、搜索后只发已选正文；未迁入模型自动提取／检索／写回、Mika 记忆数据导入。忘记无法撤回已发内容，也不自动删除旧回复 |
+| 长对话请求压缩 | **已本机内置，策略有边界**：每次模型请求前自动处理，无独立开关 | `M-core/agent/{ContextCompressor,HistoryPruner,ContextRecovery,ContextLimits}.kt`；`LocalAgentContext.java`、`LocalAgentRunner.java` | 四协议长历史／工具循环／超长一次重试及完整本地记录保留已验证；当前用固定估算和首尾摘录，未迁入按模型窗口／实际 usage 校准及 Mika 的整轮折叠。不能保证任意长度会话都能继续 |
+| 任务中心、恢复与当前对话队列 | **部分**：聊天顶栏「任务」、当前对话「队列」、手动继续／放弃 | `M-core/run/RunContracts.kt`、`M-app/task/{TaskRegistry,TaskRecovery,FileRunStateStore}.kt`；`LocalAgentCheckpoint.java`、`LocalAgentTaskCenter.java`、`LocalAgentQueue.java`、`LocalAgentQueueUi.java::Host` | 已验证跨聊天索引、force-stop 后手动恢复、已执行／未知结果不重放、前台 FIFO；尚缺 Mika 跨任务并行、子 Agent、后台模型任务和自动调度。通知提醒不等于后台 Agent |
+| 计划触发与通知提醒 | **部分**：「设备工具 → 本机提醒」，一次／每天／工作日／每周，可改可取消 | `M-core/trigger/`、`M-core/general/ScheduleTask.kt`、`M-app/task/TriggerRuntime.kt`；`LocalAgentReminders.java`、`LocalAgentReminderActions.java`、`LocalAgentReminderPlan.java` | 已验证系统通知、重复规则及旧记录迁移；未迁入到点启动模型任务。各 ROM 省电、重启与通知权限场景需实机核对，不承诺强制停止期间或严格准点送达 |
+| 运行证据、来源页面、屏幕档案与经验回放 | **部分**：本机聊天保存文本工具链和恢复进度；其余尚缺 | `M-core/{record/RunEvent,replay/Replayer,agent/RouteReplay}.kt`、`M-app/ui/{RunTimelineScreen,SourceViewModel,ScreensScreen}.kt`；`LocalAgentUi.java`、`LocalAgentCheckpoint.java` | 本地完整文字历史已有检查；没有 Mika 的逐步截图证据、来源绑定、屏幕历史和路线学习／重放。显示“完整过程”或保存摘录不能替代证据链 |
+| Root／Shell 诊断与截图 | **部分，含独立旧入口**：手机 Agent 仅在主动排查时提供只读结构化查询；电脑／助手聊天另有截图诊断和手动 Shell | `M-core/shell/`、`M-app/shell/HelperHandoffProvider.kt`；`DiagnosticPipeline.java`、`ChatDiagnosticSession.java`、`DiagnosticCapture.java`、`DiagnosticScreenshot.java`、`LocalShellUi.java` | 白名单、授权、会话绑定和截图流程有专门验收；不是手机 Agent 的任意 Shell 或通用读屏能力。Root 管理器、SELinux、厂商系统及权限撤销须按设备实测，不计安全窗口／锁屏绕过 |
+| 外部连接：Mika 任务桥、手机 MCP 客户端／服务、远程网关 | **部分／仅外部**：「设备工具 → 连接 Mika」保存／验证接口，`/Mika` 提交外部任务；手机 Agent 未内置 Mika 全套 MCP／网关 | `M-core/{assembly/McpClientProvider,mcp/McpTaskTools,remote/RemoteTaskApi}.kt`、`M-app/{mcp/McpRuntime,settings/McpServerStore,settings/RelaySettings}.kt`；`MikaTaskApi.java`、`MikaCredentials.java` | 接口版本 GET 和任务协议测试不能证明所有远端能力；尚缺手机 Agent 对任意已配置 MCP server 的工具装配。AI Anywhere 自身电脑中继和 Windows MCP 不是本机迁移完成的证据 |
+| 语音、产品设置与维护 | **部分**：系统语音进入可编辑草稿，已有本机外观、模型／资料设置及应用更新入口 | `M-app/ui/{SpeechModelScreen,SettingsScreen,SettingsSubPages,PhoneSetupScreen,SelfCheckScreen}.kt`、`M-app/settings/{FeatureFlags,SelfConfigImpl,NetProxyStore}.kt`；`LocalAgentInputs.java`、`LocalAgentUi.java`、`MainActivity.java` | 尚缺 Mika 独立语音模型、任务悬浮胶囊、统一能力自检／恢复、App 访问策略、运行节奏／自主模式、Agent 修改设置及网络代理管理；页面外观或同名设置不视为已迁移。系统语音和辅助功能入口依赖实际安装服务与用户授权 |
+
+整体验收的完成条件是逐行记录“入口 → 实际执行者 → 工具／结果 → 中断或失败行为”，再更新状态，不能只追加新版本亮点。下一轮至少保留这几类独立验收：目标 ROM 的时钟／日历真实处理结果、实际模型供应商的文本／视觉／工具往返、实际文档提供方的分页与撤权、升级后队列／恢复点不重放，以及仍标“仅外部”的 Mika 任务真正完成并可核对结果。没有实现的行先保持“尚缺”，不以测试替身、UI 截图或源文件数量销项。
+
 ## 0.8.24 的增量
 
 | Mika 对照 | 手机 Agent 的使用方式 | 实现范围 |
