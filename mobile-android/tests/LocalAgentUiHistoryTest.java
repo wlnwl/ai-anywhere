@@ -7,6 +7,19 @@ public final class LocalAgentUiHistoryTest {
     private static int checks;
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
     public static void main(String[] args) throws Exception {
+        check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
+        check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
+                && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
+                "single-purpose inventory question works offline; compound actions remain available to the model");
+        check(LocalAgentAppQuery.keyword("  /应用　音乐 ").equals("音乐"), "accept Android keyboard spaces");
+        check(LocalAgentAppQuery.keyword("/应用程序") == null && LocalAgentAppQuery.keyword("帮我找音乐") == null,
+                "natural questions still use the model");
+        JSONObject page = new JSONObject().put("total", 2).put("apps", new JSONArray()
+                .put(new JSONObject().put("label", "时钟").put("package", "sample.clock")));
+        String apps = LocalAgentAppQuery.format(page);
+        check(apps.contains("2 个") && apps.contains("前 1 个") && apps.contains("时钟\nsample.clock") && apps.contains("翻页"),
+                "offline chat names the app, identifies its package and explains partial coverage");
+        check(LocalAgentAppQuery.format(new JSONObject().put("total", 0)).contains("没有匹配项"), "empty search is explicit");
         String marker = "【当前对话主动选用的本机技能与知识】\n";
         JSONArray history = new JSONArray()
                 .put(new JSONObject().put("role", "system").put("content", "persistent instructions"))

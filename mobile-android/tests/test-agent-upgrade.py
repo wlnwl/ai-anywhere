@@ -53,6 +53,7 @@ def main():
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")
+    run("LocalAgentAppsSmoke")
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
     calendar_permissions = ("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR")

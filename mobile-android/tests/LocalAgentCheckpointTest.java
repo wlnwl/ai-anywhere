@@ -74,6 +74,8 @@ public final class LocalAgentCheckpointTest {
                     .equals(LocalAgentCheckpoint.operation("save", new JSONObject("{\"a\":1,\"b\":2}"))), "parameter order cannot evade operation duplicate detection");
             check(!LocalAgentCheckpoint.readOnly("save_text_document") && !LocalAgentCheckpoint.readOnly("new_future_tool"), "new or unknown tool defaults to side-effect classification");
             check(LocalAgentCheckpoint.readOnly("read_device_status"), "known reads may be requested again as fresh observations");
+            check(LocalAgentCheckpoint.readOnly("search_installed_apps") && !LocalAgentCheckpoint.readOnly("open_app_package")
+                    && !LocalAgentCheckpoint.readOnly("share_text_to_app"), "recovery may search again but must not replay app handoffs");
             check(LocalAgentCheckpoint.readOnly("use_clock_tab", new JSONObject().put("action", "list"))
                     && !LocalAgentCheckpoint.readOnly("use_clock_tab", new JSONObject().put("action", "alarms")), "clock list can refresh while navigation remains classified as an action");
             try { store.load("../escape"); throw new AssertionError("path traversal accepted"); } catch (IOException expected) { checks++; }

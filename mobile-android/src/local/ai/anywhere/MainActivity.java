@@ -615,7 +615,7 @@ public class MainActivity extends Activity {
    return prefs.getBoolean("agentFullProcess", prefs.getBoolean("codexFullHistory", true));
  }
 
- private void openProcessSettings() {
+ void openProcessSettings() {
    DialogUi.Sheet sheet=popupUi.create("会话设置", "Agent 执行过程", "应用于这部手机上的聊天");
    boolean full=showFullProcess();
    sheet.content.addView(popupUi.actionCard("summary · 摘要", "显示提问、诊断状态和最终回复", !full,
@@ -629,6 +629,7 @@ public class MainActivity extends Activity {
    sheet.dismiss();
    if(full==showFullProcess())return;
    prefs.edit().putBoolean("agentFullProcess",full).apply();
+   if(localAgentUi!=null)localAgentUi.refreshProcessView();
    if(!thread.isEmpty()){
      earlierSummary.clear();
      historyRequestId="";

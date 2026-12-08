@@ -44,6 +44,7 @@ final class LocalAgentUi {
     private final LocalAgentUsageUi usageUi;
     private final LocalAgentSkillsUi skills;
     private final LocalAgentMemoryUi memory;
+    private final LocalAgentAppsUi appsUi;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
     private final LocalAgentQueue queue;
@@ -91,6 +92,7 @@ final class LocalAgentUi {
         modelProfiles = new LocalAgentModelProfilesUi(activity, this::updateModelLabel, this::sheet, usageUi::open);
         skills = new LocalAgentSkillsUi(activity);
         memory = new LocalAgentMemoryUi(activity);
+        appsUi = new LocalAgentAppsUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
         queue = new LocalAgentQueue(activity);
@@ -108,7 +110,7 @@ final class LocalAgentUi {
             public List<String> skills(){return new ArrayList<>(selectedSkills);}
             public List<String> memories(){return new ArrayList<>(selectedMemory);}
             public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
-            public boolean localText(String text){return LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
+            public boolean localText(String text){return LocalAgentAppQuery.keyword(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
             public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
             public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
             public void notice(String text,boolean error){banner(text,error);}
@@ -254,9 +256,10 @@ final class LocalAgentUi {
         String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
         if (text.isEmpty() || (claim==null && imageRead != null)) return false;
         boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
+        String appKeyword = mayReadLocally ? LocalAgentAppQuery.keyword(text) : null;
         LocalAgentUsageLedger.Range usageRange = mayReadLocally ? LocalAgentUsageLedger.chatRange(text) : null;
-        PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null ? nativeKind(text) : null;
-        boolean localRead = kind != null || usageRange != null;
+        PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null && appKeyword == null ? nativeKind(text) : null;
+        boolean localRead = kind != null || usageRange != null || appKeyword != null;
         if (claim != null && claim.item.provider.equals("LOCAL") && !localRead) {
             banner("这项消息不再是可确定的本机查询，队列已暂停。", true); return false;
         }
@@ -283,6 +286,7 @@ final class LocalAgentUi {
             JSONObject user = message("user", text);
             if (attachment != null) attachment.attach(user);
             if(claim!=null)claim.attach(user);
+            if (appKeyword != null) user.put("content", "用户在本机查询了应用。");
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
@@ -299,16 +303,17 @@ final class LocalAgentUi {
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
-        banner(localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        banner(appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
         if (localRead) {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
                 try {
                     String result;
-                    if (usageRange != null) result = usageLedger.chatReport(usageRange);
+                    if (appKeyword != null) result = LocalAgentAppQuery.answer(activity.getApplicationContext(), appKeyword);
+                    else if (usageRange != null) result = usageLedger.chatReport(usageRange);
                     else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
                     else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
-                    request.put(message("assistant", result));
+                    request.put(message("assistant", appKeyword != null ? "已在本机显示这次应用查询的结果。" : result));
                     activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,""));
                 } catch (Exception error) {
                     activity.syncHandler.post(() -> {
@@ -377,7 +382,7 @@ final class LocalAgentUi {
         }else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
-        tools.closeCalendar();
+        tools.endTurn();
         running = false; call = null; sampling = null;
         JSONArray updated = withoutKnowledge(messages);
         boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
@@ -397,7 +402,7 @@ final class LocalAgentUi {
         if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision) {
-        tools.closeCalendar();
+        tools.endTurn();
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
                 && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
@@ -408,7 +413,7 @@ final class LocalAgentUi {
     }
     private void stopRun(boolean explicit) {
         queueUi.pause();
-        tools.closeCalendar();
+        tools.endTurn();
         if (!running) return;
         runId++; running = false;
         if (call != null) call.cancel();
@@ -479,9 +484,13 @@ final class LocalAgentUi {
 
     private void openTools() {
         DialogUi.Sheet sheet = sheet("本机能力", "设备工具", "状态查询可直接在手机完成；模型选择工具时，涉及权限或用户选择的步骤会由设备再次确认。");
+        sheet.content.addView(activity.popupUi.actionLink("Agent 执行过程", activity.showFullProcess() ? "full · 完整过程" : "summary · 摘要", () -> {
+            sheet.dismiss(); activity.openProcessSettings();
+        }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openSettings(); }));
+        sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览并分享文字", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
@@ -758,6 +767,7 @@ final class LocalAgentUi {
         editor.apply(); return true;
     }
     private void addRow(String role, String text) { transcript.put(row(role, text)); }
+    void refreshProcessView() { if (dialog != null && dialog.isShowing()) render(); }
     private void render() {
         if (rows == null) return;
         rows.removeAllViews();
@@ -816,7 +826,7 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); }

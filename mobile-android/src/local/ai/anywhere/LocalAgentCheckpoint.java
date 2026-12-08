@@ -241,7 +241,7 @@ final class LocalAgentCheckpoint {
         return history;
     }
 
-    static boolean readOnly(String name) { return name.equals("read_device_status") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders") || name.equals("choose_document_folder") || name.equals("list_folder_entries") || name.equals("read_folder_text") || name.equals("search_folder_text") || name.equals("select_system_calendar") || name.equals("read_calendar_events"); }
+    static boolean readOnly(String name) { return name.equals("read_device_status") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders") || name.equals("choose_document_folder") || name.equals("list_folder_entries") || name.equals("read_folder_text") || name.equals("search_folder_text") || name.equals("select_system_calendar") || name.equals("read_calendar_events") || name.equals("search_installed_apps"); }
     static boolean readOnly(String name, JSONObject arguments) { return readOnly(name) || (name.equals("use_clock_tab") && arguments.optString("action").equals("list")); }
     static String operation(String name, JSONObject arguments) throws JSONException { return name + ":" + canonical(arguments); }
     private static String canonical(Object value) throws JSONException {

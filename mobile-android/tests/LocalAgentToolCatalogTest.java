@@ -29,7 +29,8 @@ public final class LocalAgentToolCatalogTest {
         }
         require(names.containsAll(Arrays.asList("read_device_status","read_clock","set_alarm","set_timer",
                 "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text",
-                "select_system_calendar","read_calendar_events","create_calendar_event","reschedule_calendar_event")));
+                "select_system_calendar","read_calendar_events","create_calendar_event","reschedule_calendar_event",
+                "search_installed_apps","open_app_package","share_text_to_app")));
         for (int i = 0; i < definitions.length(); i++) {
             JSONObject fn = definitions.getJSONObject(i).getJSONObject("function");
             if (fn.getString("name").equals("create_calendar_event")) require(fn.getJSONObject("parameters").getJSONObject("properties").getJSONObject("all_day").getString("type").equals("boolean"));

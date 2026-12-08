@@ -1,5 +1,17 @@
 # Mika 能力迁移范围
 
+## 0.8.27 应用查找、启动与文字分享
+
+| Mika 工具 | AI Anywhere 的入口和覆盖范围 |
+|---|---|
+| `phone_list_apps` | 配好模型后，Agent 可以在本轮查询当前 Android 用户可见的桌面应用，按名称或包名筛选并翻页。首次查询在对话中说明传给模型的是应用名称和包名。离线命令 `/应用 关键词` 与「设备工具 → 手机应用」使用同一套查询。 |
+| `phone_launch_app` | 用户可按返回的精确包名确认打开。系统报告已接受打开请求后，Agent 可在本轮继续回复。原有按名称打开和系统选择入口也可用。 |
+| `phone_share_text` | 聊天和离线设备工具都能将一段文字交给指定应用。确认框显示目标包名和正文。能否发送、保存，以及接下来选哪个收件人，取决于接收应用中的实际操作。 |
+
+这三项对应 Mika 的 `core/cap/phone/AppTools.kt`。AI Anywhere 使用当前用户的公开启动入口及 Android 纯文字分享接口。工作资料或分身账户的选择、任务结束后关闭应用、任意界面的通用点击与输入，仍属于后续迁移范围。[Android 应用可见性](https://developer.android.com/training/package-visibility/declaring) · [Android 应用间分享](https://developer.android.com/training/sharing/send)
+
+Android 12 模拟器中的专项验收使用了单独安装的测试接收应用和本机 HTTPS 模型服务。177 项断言覆盖从聊天按名称查找、按包名打开、接收中文原文、取消、无文字接收入口时的回执，以及离线列表在重开聊天后仍可见。测试还切换了同一段对话的 summary/full，核对工具输出在两种模式下的可见性、草稿、模型请求次数和外部应用收到的操作次数。
+
 ## 0.8.26 系统日历与重复闹钟
 
 | Mika 对应能力 | 手机 Agent 入口 | Android 上的实现范围 |

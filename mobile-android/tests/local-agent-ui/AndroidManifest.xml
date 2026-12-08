@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.ai.anywhere.localagentqa">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
-    <application android:label="Local Agent isolated QA">
+    <application android:label="AI Anywhere QA 接收器">
+        <activity android:name="local.ai.anywhere.qa.HandoffFixtureActivity" android:exported="true" android:launchMode="singleTop">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+        </activity>
+        <provider android:name="local.ai.anywhere.qa.HandoffFixtureProvider" android:authorities="local.ai.anywhere.qa.handoff" android:exported="true"/>
         <provider android:name="local.ai.anywhere.qa.FolderProvider" android:authorities="local.ai.anywhere.qa.documents"
             android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
@@ -15,6 +20,7 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentOrganizerSmoke" android:targetPackage="local.ai.anywhere" android:label="Local organizer Intent isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentCalendarSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated CalendarProvider and Tools QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentCalendarChatSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated CalendarProvider model round trip QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentAppsSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated app discovery and share handoff QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentContextSmoke" android:targetPackage="local.ai.anywhere" android:label="Context compression and memory search isolated QA"/>

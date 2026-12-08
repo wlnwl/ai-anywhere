@@ -27,6 +27,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private Pending pending;
     private volatile DiagnosticTurn diagnostic;
     private volatile FolderTurn folderTurn = new FolderTurn();
+    private volatile AppTurn appTurn;
     private final LocalAgentCalendarUi calendarUi;
     // Give successive pickers distinct IDs so delayed responses cannot settle another request.
     private static int nextPickerId = 0x4000;
@@ -34,6 +35,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); }
     void beginTurn(String userMessage) {
         calendarUi.beginTurn();
+        appTurn = new AppTurn(activity);
         folderTurn = new FolderTurn();
         diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;
     }
@@ -77,6 +79,31 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
         Pending request = new Pending(name, cancellation);
         switch (name) {
+            case "search_installed_apps":
+            case "open_app_package":
+            case "share_text_to_app":
+                request.appTurn = appTurn;
+                if (request.appTurn == null || !activity.foreground) return "请回到手机 Agent 对话后重新发起。";
+                if (name.equals("search_installed_apps")) {
+                    request.appQuery = optionalText(args, "query", LocalAgentApps.MAX_QUERY_CHARS).trim();
+                    String page = LocalAgentToolCatalog.string(args, "page", 8);
+                    if (!page.matches("[1-9][0-9]{0,7}")) throw new IllegalArgumentException("应用列表页码从 1 开始。");
+                    request.appPage = Integer.parseInt(page);
+                    if (Boolean.FALSE.equals(request.appTurn.allowSearch)) return "本轮已取消应用查询。";
+                    if (Boolean.TRUE.equals(request.appTurn.allowSearch)) return searchApps(request);
+                    request.detail = "允许本轮 Agent 查询手机应用？\n\n查询条件：" + (request.appQuery.isEmpty() ? "全部可启动的应用" : request.appQuery)
+                            + "\n匹配到的名称和包名会发给当前模型。本次提问内可以继续查找和翻页。";
+                } else {
+                    try {
+                        String target = LocalAgentToolCatalog.string(args, "package", 255);
+                        request.appAction = name.equals("open_app_package") ? request.appTurn.apps.launch(target)
+                                : request.appTurn.apps.share(target, LocalAgentToolCatalog.string(args, "text", LocalAgentApps.MAX_SHARE_CHARS));
+                    } catch (IllegalArgumentException unavailable) {
+                        return "未执行应用操作。" + unavailable.getMessage();
+                    }
+                    request.detail = request.appAction.detail;
+                }
+                break;
             case "control_media_playback":
                 request.media = LocalAgentMedia.Command.valueOf(LocalAgentToolCatalog.string(args,"action",12).toUpperCase(Locale.ROOT));
                 request.detail = "向系统当前的媒体播放器发送「" + request.media.label + "」。";
@@ -239,6 +266,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         activity.runOnUiThread(() -> present(request));
         request.done.await();
         cancellation.throwIfCancelled();
+        if (name.equals("search_installed_apps")) {
+            if (!request.authorized) {
+                request.appTurn.allowSearch = false;
+                return "本轮已取消应用查询。";
+            }
+            return searchApps(request);
+        }
         if (request.query != null && request.authorized) {
             if (request.turn != diagnostic || request.turn.stopped) return "诊断已结束。";
             LocalShell.Execution execution = LocalShell.command(request.query.command, request.query.root, LocalShell.COMMAND_TIMEOUT_MS);
@@ -275,7 +309,18 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
     void onResume() { calendarUi.resume(); }
-    void closeCalendar() { calendarUi.close(); }
+    void endTurn() { calendarUi.close(); appTurn = null; }
+
+    private String searchApps(Pending request) throws Exception {
+        if (request.appTurn != appTurn || !activity.foreground) return "原提问已结束或已离开手机 Agent。";
+        request.cancel.throwIfCancelled();
+        String result;
+        try { result = request.appTurn.apps.search(request.appQuery, request.appPage); }
+        catch (IllegalArgumentException invalidQuery) { return invalidQuery.getMessage(); }
+        request.cancel.throwIfCancelled();
+        if (request.appTurn != appTurn || !activity.foreground) return "原提问已结束或已离开手机 Agent。";
+        return result;
+    }
 
     private String folderResult(LocalAgentFolder folder, String handle, int offset, boolean list,
                                 LocalAgentRunner.Cancellation cancellation) throws Exception {
@@ -307,9 +352,21 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
 
     private void launch(Pending request) {
-        if (request.cancel.isCancelled() || pending != request || !activity.foreground) { finish(request, false); return; }
+        if (request.cancel.isCancelled() || pending != request || !activity.foreground
+                || (request.appTurn != null && request.appTurn != appTurn)) { finish(request, false); return; }
         try {
             switch (request.name) {
+                case "search_installed_apps":
+                    request.appTurn.allowSearch = true;
+                    request.authorized = true;
+                    finish(request, true);
+                    break;
+                case "open_app_package":
+                case "share_text_to_app":
+                    activity.startActivity(request.appAction.intent);
+                    request.message = request.appAction.acceptedMessage;
+                    finish(request, true);
+                    break;
                 case "control_media_playback":
                     request.message = LocalAgentMedia.dispatch(activity, request.media);
                     finish(request, true);
@@ -463,12 +520,22 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private static final class DiagnosticTurn { volatile boolean stopped; }
     private static final class FolderTurn { volatile LocalAgentFolder folder; }
 
+    private static final class AppTurn {
+        final LocalAgentApps apps;
+        volatile Boolean allowSearch;
+        AppTurn(MainActivity activity) { apps = new LocalAgentApps(activity); }
+    }
+
     private static final class Pending {
         final String name;
         final LocalAgentRunner.Cancellation cancel;
         final CountDownLatch done = new CountDownLatch(1);
         int id = -1;
         LocalAgentMedia.Command media;
+        AppTurn appTurn;
+        LocalAgentApps.Prepared appAction;
+        String appQuery;
+        int appPage;
         Intent intent;
         DiagnosticTurn turn;
         DiagnosticPipeline query;
