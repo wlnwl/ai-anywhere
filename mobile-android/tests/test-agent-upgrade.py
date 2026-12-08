@@ -11,6 +11,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
+    parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on 0.8.24 before upgrading a fresh AVD")
     args = parser.parse_args()
 
     def adb(*words, timeout=120):
@@ -23,10 +24,9 @@ def main():
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"):
         raise SystemExit("Use an isolated Android emulator")
 
-    for apk in (args.apk, args.qa_apk):
+    def install(apk):
         if not apk.is_file():
             raise SystemExit(f"Missing APK: {apk}")
-    for apk in (args.apk, args.qa_apk):
         output = adb("install", "-r", apk)
         if "Success" not in output.splitlines():
             raise RuntimeError(output)
@@ -40,6 +40,13 @@ def main():
         if "INSTRUMENTATION_RESULT: ok=true" not in result.splitlines():
             raise RuntimeError(f"{component} {mode or ''} failed")
 
+    install(args.qa_apk)
+    if args.previous_apk:
+        install(args.previous_apk)
+        run("LocalAgentUiSmoke", "seed", "profileUpgrade")
+    install(args.apk)
+    if args.previous_apk:
+        run("LocalAgentUiSmoke", "verify", "profileUpgrade")
     run("LocalAgentUiSmoke")
     run("LocalAgentDeviceSmoke")
     run("LocalAgentMediaSmoke")

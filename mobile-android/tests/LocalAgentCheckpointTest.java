@@ -30,6 +30,14 @@ public final class LocalAgentCheckpointTest {
             check(loaded != null && loaded.stage.equals("TOOL_RUNNING") && loaded.completedTools == 0, "new process store sees durable before-tool marker");
             check(loaded.matches(CONFIG) && loaded.canResume(), "same model can manually resume");
             check(loaded.matches(new LocalAgentRunner.Config(CONFIG.endpoint, CONFIG.model, "rotated-key")), "credential rotation does not change task model identity");
+            JSONObject oldData = loaded.copy();
+            oldData.remove("profileId");
+            LocalAgentCheckpoint.Snapshot oldTask = new LocalAgentCheckpoint.Snapshot(oldData);
+            check(oldTask.matches(CONFIG.withProfile("legacy-model")), "pre-upgrade task can continue with the migrated credential");
+            check(!oldTask.matches(CONFIG.withProfile("another-account")), "old checkpoint cannot switch to a newly added account with the same route");
+            LocalAgentCheckpoint.Snapshot namedTask = store.begin("profile-test", "profile task", CONFIG.withProfile("work-account"));
+            check(namedTask.matches(CONFIG.withProfile("work-account")) && !namedTask.matches(CONFIG.withProfile("personal-account")),
+                    "same provider, address and model still require the original profile");
             check(!loaded.matches(new LocalAgentRunner.Config(CONFIG.endpoint, "other", CONFIG.apiKey)), "different model rejected");
             check(!loaded.matches(new LocalAgentRunner.Config("https://other.invalid", CONFIG.model, CONFIG.apiKey)), "different endpoint rejected");
             check(!loaded.matches(new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://fixture.invalid", CONFIG.model, CONFIG.apiKey)), "different provider rejected");

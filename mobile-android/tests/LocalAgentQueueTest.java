@@ -92,6 +92,12 @@ public final class LocalAgentQueueTest {
         LocalAgentQueue.Permit finalPermit = queue.start("chat"); LocalAgentQueue.Claim last = queue.claimNext(finalPermit, CONFIG); queue.complete(last);
         check(queue.claimNext(finalPermit, CONFIG) == null && !queue.isArmed(finalPermit), "empty queue ends permission without polling or automatic work");
         LocalAgentQueue.Item local = queue.enqueue("local", "/手机 内存", null, NONE, NONE);
+        LocalAgentQueue.Item named = queue.enqueue("profile-test", "named task", CONFIG.withProfile("work-account"), NONE, NONE);
+        check(named.matches(CONFIG.withProfile("work-account")) && !named.matches(CONFIG.withProfile("personal-account")),
+                "queued task stays with its original account when two profiles use the same route");
+        LocalAgentQueue.Item legacy = queue.enqueue("older-queue", "legacy task", CONFIG, NONE, NONE);
+        check(legacy.matches(CONFIG.withProfile("legacy-model")) && !legacy.matches(CONFIG.withProfile("work-account")),
+                "pre-profile queue entry remains usable only with migrated credentials");
         check(local.provider.equals("LOCAL") && local.matches(null) && local.matches(CONFIG), "deterministic local sampling needs no model identity");
 
         LocalAgentCheckpoint checkpoints = new LocalAgentCheckpoint(new File(directory, "checkpoints"), LocalAgentCheckpointTest.codec(key));

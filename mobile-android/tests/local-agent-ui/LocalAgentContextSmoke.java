@@ -71,6 +71,7 @@ public final class LocalAgentContextSmoke extends Instrumentation {
             chat=field(app,"localAgentUi");final Object local=chat;credentials=field(chat,"credentials");
             require(method(credentials,"load").invoke(credentials)==null,"must not replace another configured model");
             Object memoryUi=field(chat,"memory");library=field(memoryUi,"memory");
+            String fixtureModel = "context-fixture-" + java.util.UUID.randomUUID().toString().substring(0, 8);
             require(((List<?>)method(library,"list").invoke(library)).isEmpty(),"fixture starts with empty private memory library");
             chats=app.getSharedPreferences("local_agent_chats",0);previousSelection=chats.getString("selected","");
             SSLContext tls=tls();HttpsURLConnection.setDefaultSSLSocketFactory(tls.getSocketFactory());
@@ -78,7 +79,7 @@ public final class LocalAgentContextSmoke extends Instrumentation {
                 server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));server.setSoTimeout(400);
                 Class<?> type=app.getClassLoader().loadClass("local.ai.anywhere.LocalAgentRunner$Config");
                 Constructor<?> ctor=type.getDeclaredConstructor(String.class,String.class,String.class);ctor.setAccessible(true);
-                Object config=ctor.newInstance("https://127.0.0.1:"+server.getLocalPort(),"context-fixture",KEY);method(credentials,"save",type).invoke(credentials,config);
+                Object config=ctor.newInstance("https://127.0.0.1:"+server.getLocalPort(),fixtureModel,KEY);method(credentials,"save",type).invoke(credentials,config);
                 ui(()->{method(local,"open").invoke(local);return null;});click("新建");session=(String)field(chat,"sessionId");
                 if(!"history".equals(mode))verifyMemory(app,chat,memoryUi,library,server,report);
                 final boolean compact=!"memory".equals(mode);
@@ -106,6 +107,33 @@ public final class LocalAgentContextSmoke extends Instrumentation {
                 require(!stored.toString().contains("[较早上下文已压缩]"),"request-only compression marker absent from original local history");
                 if(!"history".equals(mode))for(String body:BODIES)require(!persisted.toString().contains(body),"decrypted private memory absent from saved chat");
                 require(awaitNode(ANSWER,false,false)!=null,"normal native conversation displays completed answer");
+                stage="model_usage_after_two_https_responses";
+                clickDescription("模型设置，",true);click("模型用量");
+                for(String range:new String[]{"今天","近 7 日","全部"}){
+                    clickDescription("用量范围："+range,false);
+                    awaitNode("OpenAI 兼容 · "+fixtureModel,false,false);
+                    Object usageUi=field(chat,"usageUi");
+                    String metrics=ui(()->{
+                        Dialog usageDialog=(Dialog)field(field(usageUi,"sheet"),"dialog");
+                        return modelMetrics(usageDialog.getWindow().getDecorView(),"OpenAI 兼容 · "+fixtureModel);
+                    });
+                    require(metrics.contains("请求 2 次") && metrics.contains("未返回 1"),"two HTTP responses and one missing usage through "+range);
+                    require(metrics.contains("输入 137 token") && metrics.contains("输出 19 token") && metrics.contains("其中缓存读取 7 token"),"provider token counts displayed per model");
+                }
+                click("关闭");
+                report.putBoolean("provider_reported_usage_verified",true);
+                stage="ask_usage_without_model";
+                method(credentials,"clear").invoke(credentials);
+                require(method(credentials,"load").invoke(credentials)==null,"usage question can run with no model configured");
+                setComposer(chat,"/用量 近7天");clickDescription("发送给手机 Agent",false);
+                long finishBy=SystemClock.elapsedRealtime()+8000;
+                while(ui(()->(Boolean)field(local,"running"))&&SystemClock.elapsedRealtime()<finishBy)SystemClock.sleep(60);
+                JSONArray afterUsage=(JSONArray)field(chat,"history");
+                JSONObject answer=afterUsage.getJSONObject(afterUsage.length()-1);
+                String summary=answer.getString("content");
+                require("assistant".equals(answer.getString("role")) && summary.contains("输入") && summary.contains("输出")
+                        && summary.contains("用量"),"account-free local usage response appended to chat");
+                report.putBoolean("offline_chat_usage_verified",true);
                 server.setSoTimeout(400);quiet(server,"completed context test");
                 report.putBoolean("local_history_preserved",true);report.putInt("local_history_messages",stored.length());report.putInt("original_history_chars",originalChars);
             }
@@ -179,9 +207,25 @@ public final class LocalAgentContextSmoke extends Instrumentation {
             require(!request.toString().contains("_localQueueReceipt"),"private receipt marker never enters provider request");
             if(round==1){require(calls.contains("qa_live_clock"),"actual newly executed tool pair survives second compressed request");JSONObject result=null;for(int i=0;i<messages.length();i++){JSONObject item=messages.getJSONObject(i);if("qa_live_clock".equals(item.optString("tool_call_id")))result=item;}require(result!=null&&!result.optString("content").isEmpty(),"actual device clock produces result");long clock=java.time.ZonedDateTime.parse(result.getString("content")).toInstant().toEpochMilli();require(Math.abs(System.currentTimeMillis()-clock)<60000,"new clock result matches actual device time");report.putInt("new_device_reads",1);}
             requests.incrementAndGet();JSONObject reply=round==0?toolMessage("qa_live_clock"):message("assistant",ANSWER);
-            byte[] body=new JSONObject().put("choices",new JSONArray().put(new JSONObject().put("finish_reason",round==0?"tool_calls":"stop").put("message",reply))).toString().getBytes(StandardCharsets.UTF_8);
+            JSONObject response=new JSONObject().put("choices",new JSONArray().put(new JSONObject().put("finish_reason",round==0?"tool_calls":"stop").put("message",reply)));
+            if(round==0) response.put("usage",new JSONObject().put("prompt_tokens",137).put("completion_tokens",19).put("total_tokens",156)
+                    .put("prompt_tokens_details",new JSONObject().put("cached_tokens",7)));
+            byte[] body=response.toString().getBytes(StandardCharsets.UTF_8);
             OutputStream out=socket.getOutputStream();out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "+body.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));out.write(body);out.flush();
         }
+    }
+    private static String modelMetrics(View root,String heading){
+        if(!(root instanceof ViewGroup))return "";
+        ViewGroup group=(ViewGroup)root;
+        for(int i=0;i<group.getChildCount();i++){
+            View child=group.getChildAt(i);
+            if(child instanceof android.widget.TextView && heading.contentEquals(((android.widget.TextView)child).getText())
+                    && i+1<group.getChildCount() && group.getChildAt(i+1) instanceof android.widget.TextView)
+                return ((android.widget.TextView)group.getChildAt(i+1)).getText().toString();
+            String found=modelMetrics(child,heading);
+            if(!found.isEmpty())return found;
+        }
+        return "";
     }
     private static JSONObject message(String role,String content)throws Exception{return new JSONObject().put("role",role).put("content",content);}
     private static JSONObject toolMessage(String id)throws Exception{return message("assistant","").put("tool_calls",new JSONArray().put(new JSONObject().put("id",id).put("type","function").put("function",new JSONObject().put("name","read_clock").put("arguments","{}"))));}

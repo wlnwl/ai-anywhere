@@ -17,8 +17,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.HorizontalScrollView;
 import android.widget.TextView;
@@ -41,6 +39,9 @@ final class LocalAgentUi {
     private final MainActivity activity;
     private final SharedPreferences store;
     private final LocalAgentCredentials credentials;
+    private final LocalAgentModelProfilesUi modelProfiles;
+    private final LocalAgentUsageLedger usageLedger;
+    private final LocalAgentUsageUi usageUi;
     private final LocalAgentSkillsUi skills;
     private final LocalAgentMemoryUi memory;
     private final LocalAgentTools tools;
@@ -85,6 +86,9 @@ final class LocalAgentUi {
         this.activity = activity;
         store = activity.getSharedPreferences("local_agent_chats", 0);
         credentials = new LocalAgentCredentials(activity);
+        usageLedger = new LocalAgentUsageLedger(activity.getNoBackupFilesDir());
+        usageUi = new LocalAgentUsageUi(activity, usageLedger);
+        modelProfiles = new LocalAgentModelProfilesUi(activity, this::updateModelLabel, this::sheet, usageUi::open);
         skills = new LocalAgentSkillsUi(activity);
         memory = new LocalAgentMemoryUi(activity);
         tools = new LocalAgentTools(activity);
@@ -104,7 +108,7 @@ final class LocalAgentUi {
             public List<String> skills(){return new ArrayList<>(selectedSkills);}
             public List<String> memories(){return new ArrayList<>(selectedMemory);}
             public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
-            public boolean localText(String text){return nativeKind(text)!=null;}
+            public boolean localText(String text){return LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
             public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
             public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
             public void notice(String text,boolean error){banner(text,error);}
@@ -149,6 +153,8 @@ final class LocalAgentUi {
         LinearLayout options = new LinearLayout(activity);
         options.setGravity(Gravity.CENTER_VERTICAL);
         modelButton = pill("模型设置", this::openModelSettings);
+        modelButton.setSingleLine();
+        modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         skillsButton = pill("技能与知识", this::openSkills);
         modelButton.setMaxWidth(dp(180));
         options.addView(modelButton, new LinearLayout.LayoutParams(-2, -2));
@@ -247,11 +253,15 @@ final class LocalAgentUi {
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
         String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
         if (text.isEmpty() || (claim==null && imageRead != null)) return false;
-        PhoneChatDiagnostics.Kind kind = attachment == null ? nativeKind(text) : null;
-        if(claim!=null && !claim.item.provider.equals("LOCAL"))kind=null;
-        if(claim!=null && claim.item.provider.equals("LOCAL") && kind==null){banner("这项消息不再是可确定的本机查询，队列已暂停。",true);return false;}
+        boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
+        LocalAgentUsageLedger.Range usageRange = mayReadLocally ? LocalAgentUsageLedger.chatRange(text) : null;
+        PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null ? nativeKind(text) : null;
+        boolean localRead = kind != null || usageRange != null;
+        if (claim != null && claim.item.provider.equals("LOCAL") && !localRead) {
+            banner("这项消息不再是可确定的本机查询，队列已暂停。", true); return false;
+        }
         LocalAgentRunner.Config config = null;
-        if (kind == null) {
+        if (!localRead) {
             try { config = credentials.load(); }
             catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); if(claim==null)openModelSettings(); return false; }
             if (config == null) { banner("这条消息需要模型。配置后再发送，草稿已保留。", false); if(claim==null)openModelSettings(); return false; }
@@ -262,11 +272,11 @@ final class LocalAgentUi {
             request = withoutKnowledge(attachment == null ? history : LocalAgentImage.forStorage(history));
             Set<String> turnSkills=claim==null?selectedSkills:new LinkedHashSet<>(claim.item.skillIds);
             Set<String> turnMemory=claim==null?selectedMemory:new LinkedHashSet<>(claim.item.memoryIds);
-            if (kind == null && !turnSkills.isEmpty()) {
+            if (!localRead && !turnSkills.isEmpty()) {
                 String context = skills.context(turnSkills);
                 if (!context.trim().isEmpty()) request.put(message("system", KNOWLEDGE_MARKER + context));
             }
-            if (kind == null && !turnMemory.isEmpty()) {
+            if (!localRead && !turnMemory.isEmpty()) {
                 String context = memory.context(turnMemory);
                 if (!context.trim().isEmpty()) request.put(message("system", MEMORY_MARKER + context));
             }
@@ -277,7 +287,7 @@ final class LocalAgentUi {
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
         final LocalAgentTaskCenter.Running sampleRun;
-        try { sampleRun = kind == null ? null : center.startSampling(sessionId, text); }
+        try { sampleRun = localRead ? center.startSampling(sessionId, text) : null; }
         catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return false; }
         tools.beginTurn(text);
         running = true;
@@ -289,13 +299,15 @@ final class LocalAgentUi {
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
-        banner(kind != null ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
-        if (kind != null) {
+        banner(localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        if (localRead) {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
                 try {
-                    String result = sampleKind == PhoneChatDiagnostics.Kind.MIKA ? activity.mikaControl.connectionStatus()
-                            : PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
+                    String result;
+                    if (usageRange != null) result = usageLedger.chatReport(usageRange);
+                    else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
+                    else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
                     request.put(message("assistant", result));
                     activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,""));
                 } catch (Exception error) {
@@ -317,6 +329,13 @@ final class LocalAgentUi {
 
     private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Attachment attachment, long submittedRevision,LocalAgentQueue.Claim claim,String receipt) {
         return new LocalAgentRunner.Listener() {
+                public void onUsage(LocalAgentRunner.Provider provider, String model, LocalAgentTokenUsage usage) {
+                    try {
+                        usageLedger.record(provider, model, usage);
+                    } catch (java.io.IOException failedWrite) {
+                        activity.syncHandler.post(() -> activity.notice("本次模型用量未能保存。"));
+                    }
+                }
                 public void onStatus(String text) { activity.syncHandler.post(() -> {
                     if (!current(activeRun, activeSession)) return;
                     banner(text, false);
@@ -423,7 +442,7 @@ final class LocalAgentUi {
         try { config = credentials.load(); }
         catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); return; }
         if (config == null) { banner("请配置原任务使用的模型后继续。", false); openModelSettings(); return; }
-        if (!recovery.matches(config)) { banner("继续需要原任务使用的接口、服务地址和模型。可以修改配置，或放弃这次任务。", true); return; }
+        if (!recovery.matches(config)) { banner("请在模型设置中切回原任务使用的配置，再继续任务。", true); return; }
         tools.beginTurn(recovery.userText);
         running = true; long activeRun = ++runId; String activeSession = sessionId;
         put(session, "pending", true); addRow("status", "继续上次任务，使用已保存的实际结果。");
@@ -505,63 +524,21 @@ final class LocalAgentUi {
 
     void openModelSettings() {
         if (running) { banner("请先停止当前任务，再修改模型。", false); return; }
-        LocalAgentRunner.Config saved = null;
-        try { saved = credentials.load(); } catch (Exception ignored) { /* The form offers replacing or clearing unreadable credentials. */ }
-        final LocalAgentRunner.Config existing = saved;
-        DialogUi.Sheet sheet = sheet("手机 Agent", "模型设置", "选择服务实际使用的接口协议。自由对话和选中的知识会发送到这里；API Key 使用 Android 密钥库加密保存。");
-        RadioGroup protocols = new RadioGroup(activity);
-        RadioButton openai = new RadioButton(activity); openai.setText("OpenAI 兼容"); openai.setTextColor(AppPalette.read(activity).text); openai.setId(View.generateViewId());
-        RadioButton responses = new RadioButton(activity); responses.setText("OpenAI Responses"); responses.setTextColor(AppPalette.read(activity).text); responses.setId(View.generateViewId());
-        RadioButton anthropic = new RadioButton(activity); anthropic.setText("Anthropic 原生"); anthropic.setTextColor(AppPalette.read(activity).text); anthropic.setId(View.generateViewId());
-        RadioButton gemini = new RadioButton(activity); gemini.setText("Gemini 原生"); gemini.setTextColor(AppPalette.read(activity).text); gemini.setId(View.generateViewId());
-        protocols.addView(openai); protocols.addView(responses); protocols.addView(anthropic); protocols.addView(gemini);
-        protocols.check(saved != null && saved.provider == LocalAgentRunner.Provider.GEMINI ? gemini.getId()
-                : saved != null && saved.provider == LocalAgentRunner.Provider.ANTHROPIC ? anthropic.getId()
-                : saved != null && saved.provider == LocalAgentRunner.Provider.OPENAI_RESPONSES ? responses.getId() : openai.getId());
-        sheet.content.addView(activity.popupUi.label("接口协议")); sheet.content.addView(protocols);
-        EditText endpoint = activity.popupUi.field("https://example.com/v1/chat/completions", saved == null ? "" : saved.endpoint, false);
-        protocols.setOnCheckedChangeListener((group, id) -> endpoint.setHint(id == gemini.getId()
-                ? "https://generativelanguage.googleapis.com" : id == anthropic.getId()
-                ? "https://api.anthropic.com/v1/messages" : id == responses.getId()
-                ? "https://api.openai.com/v1/responses" : "https://example.com/v1/chat/completions"));
-        EditText model = activity.popupUi.field("模型 ID", saved == null ? "" : saved.model, false);
-        EditText key = activity.popupUi.field(saved == null ? "API Key" : "留空保留已保存的 API Key", "", false);
-        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        sheet.content.addView(activity.popupUi.label("服务地址")); sheet.content.addView(endpoint);
-        sheet.content.addView(activity.popupUi.label("模型")); sheet.content.addView(model);
-        sheet.content.addView(activity.popupUi.label("API Key")); sheet.content.addView(key);
-        sheet.content.addView(activity.popupUi.actionLink("清除模型凭据", "保留本机聊天记录", () -> {
-            try { credentials.clear(); key.setText(""); sheet.dismiss(); updateModelLabel(); }
-            catch (Exception error) { sheet.setError("清除模型凭据失败，请重试。"); }
-        }));
-        sheet.setPrimary("保存模型", () -> {
-            String secret = key.getText().toString().trim();
-            if (secret.isEmpty() && existing != null) secret = existing.apiKey;
-            try {
-                LocalAgentRunner.Provider provider = protocols.getCheckedRadioButtonId() == gemini.getId() ? LocalAgentRunner.Provider.GEMINI
-                        : protocols.getCheckedRadioButtonId() == anthropic.getId() ? LocalAgentRunner.Provider.ANTHROPIC
-                        : protocols.getCheckedRadioButtonId() == responses.getId() ? LocalAgentRunner.Provider.OPENAI_RESPONSES : LocalAgentRunner.Provider.OPENAI_COMPATIBLE;
-                LocalAgentRunner.Config config = new LocalAgentRunner.Config(provider, endpoint.getText().toString().trim(), model.getText().toString().trim(), secret);
-                if (key.getText().toString().trim().isEmpty() && existing != null && (provider != existing.provider
-                        || !android.net.Uri.parse(config.endpoint).getAuthority().equalsIgnoreCase(android.net.Uri.parse(existing.endpoint).getAuthority()))) {
-                    sheet.setError("更换服务或协议后，请填写对应服务的 API Key。"); return;
-                }
-                credentials.save(config);
-                key.setText(""); sheet.dismiss(); updateModelLabel(); banner("模型已保存，可以继续发送草稿。", false);
-            } catch (IllegalArgumentException invalid) { sheet.setError(invalid.getMessage()); }
-            catch (Exception error) { sheet.setError("无法加密保存模型凭据，请重试。"); }
-        });
-        sheet.setSecondary("取消", sheet::dismiss); sheet.show();
+        modelProfiles.openActiveEditor();
     }
 
     private void updateModelLabel() {
         if (modelButton == null) return;
         try {
-            LocalAgentRunner.Config config = credentials.load();
-            modelButton.setText(config == null ? "配置模型" : "模型 · " + config.model);
-            if (!running) banner(config == null ? "可直接查询手机状态；自由对话请先配置模型。" : "手机直连模型 · 无需连接电脑", false);
-        } catch (Exception error) { modelButton.setText("重新配置模型"); banner("模型凭据暂不可读，请重新配置。", true); }
+            LocalAgentCredentials.Profile profile = credentials.snapshot().active();
+            modelButton.setText(profile == null ? "配置模型" : profile.name);
+            modelButton.setContentDescription(profile == null ? "配置模型" : "模型设置，" + profile.name + "，" + profile.config.model);
+            if (!running) banner(profile == null ? "可直接查询手机状态；自由对话请先配置模型。" : "当前模型 · " + profile.config.model, false);
+        } catch (Exception error) {
+            modelButton.setText("重新配置模型");
+            modelButton.setContentDescription("重新配置模型");
+            banner("模型凭据暂不可读，请重新配置。", true);
+        }
         updateControls();
     }
 
@@ -836,7 +813,7 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); }

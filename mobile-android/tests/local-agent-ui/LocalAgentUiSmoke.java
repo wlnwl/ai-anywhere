@@ -30,8 +30,14 @@ import org.json.JSONObject;
 public final class LocalAgentUiSmoke extends Instrumentation {
     private String stage = "emulator_guard";
     private String recoveryMode;
+    private String profileUpgrade;
     private int assertions;
-    @Override public void onCreate(Bundle args) { super.onCreate(args); recoveryMode = args == null ? null : args.getString("recovery"); start(); }
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        recoveryMode = args == null ? null : args.getString("recovery");
+        profileUpgrade = args == null ? null : args.getString("profileUpgrade");
+        start();
+    }
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
@@ -41,6 +47,13 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             require(!(Boolean) field(activity, "ready") && ((String) field(activity, "server")).isEmpty(), "fresh unconnected install required");
             Object local = field(activity, "localAgentUi");
             Object credentials = field(local, "credentials");
+            if (profileUpgrade != null) {
+                stage = "in_place_model_profile_upgrade_" + profileUpgrade;
+                verifyProfileUpgrade(activity, local, credentials);
+                report.putString("profileUpgrade", profileUpgrade);
+                report.putBoolean("ok", true); report.putInt("assertions", assertions);
+                finish(Activity.RESULT_OK, report); return;
+            }
             if (recoveryMode != null) {
                 verifyRecovery(activity, local, report);
                 report.putBoolean("ok", true); report.putInt("assertions", assertions); finish(Activity.RESULT_OK, report); return;
@@ -111,8 +124,9 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                     View decor = settings.getWindow().getDecorView();
                     View provider = find(decor, labels[choice]); require(provider != null, "explicit provider choice visible"); provider.performClick();
                     java.util.List<EditText> inputs = new java.util.ArrayList<>(); edits(decor, inputs);
-                    require(inputs.size() == 3, "native model configuration fields");
-                    inputs.get(0).setText(endpoints[choice]); inputs.get(1).setText("qa-model"); inputs.get(2).setText("qa-fake-key-never-sent");
+                    require(inputs.size() == 4, "named model configuration fields");
+                    inputs.get(0).setText("QA configuration");
+                    inputs.get(1).setText(endpoints[choice]); inputs.get(2).setText("qa-model"); inputs.get(3).setText("qa-fake-key-never-sent");
                     find(decor, "保存模型").performClick();
                     require(!settings.isShowing(), "native provider save succeeded"); return null;
                 });
@@ -121,12 +135,15 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 require("qa-fake-key-never-sent".equals(field(saved, "apiKey")), "Android Keystore decrypts saved test key");
                 require(field(saved, "endpoint").toString().startsWith(endpoints[i]), "endpoint normalized without redirecting provider");
             }
+            stage = "select_and_remove_named_profiles";
+            verifyProfileSwitch(reopened, credentials, endpoints[3]);
             ui(() -> {
                 method(reopened, "openModelSettings").invoke(reopened);
                 java.util.List<?> sheets = (java.util.List<?>) field(reopened, "sheets");
                 Dialog settings = (Dialog) field(sheets.get(sheets.size()-1), "dialog");
                 View clear = findPrefix(settings.getWindow().getDecorView(), "清除模型凭据");
-                require(clear != null, "clear credentials control visible"); clear.performClick(); return null;
+                require(clear != null, "clear credentials control visible"); clear.performClick();
+                confirmProfileRemoval(reopened); return null;
             });
             require(method(credentials, "load").invoke(credentials) == null, "test credentials removed through native action");
             stage = "visible_browser_entry_and_http_rejection";
@@ -167,6 +184,90 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         }
     }
     private static final String RECOVERY_KEY = "isolated-recovery-fixture-only";
+
+    private void verifyProfileUpgrade(Activity activity, Object local, Object credentials) throws Exception {
+        final String secret = "qa-upgrade-token-never-sent";
+        final String model = "qa-upgrade-model";
+        final String chat = "qa-profile-upgrade";
+        Class<?> type = activity.getClassLoader().loadClass("local.ai.anywhere.LocalAgentRunner$Config");
+        Object queue = field(local, "queue");
+        SharedPreferences prefs = activity.getSharedPreferences("local_agent_model", 0);
+        if ("seed".equals(profileUpgrade)) {
+            require("0.8.24".equals(activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName), "legacy fixture uses real 0.8.24 APK");
+            require(method(credentials, "load").invoke(credentials) == null, "fresh emulator credential slot");
+            Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, String.class);
+            constructor.setAccessible(true);
+            Object config = constructor.newInstance("https://profile-fixture.invalid", model, secret);
+            method(credentials, "save", type).invoke(credentials, config);
+            require(prefs.contains("configuration"), "old application created its original encrypted configuration");
+            method(queue, "enqueue", String.class, String.class, type, java.util.List.class, java.util.List.class)
+                    .invoke(queue, chat, "QA queued before upgrade", config, java.util.Collections.emptyList(), java.util.Collections.emptyList());
+            return;
+        }
+        require("verify".equals(profileUpgrade), "recognized upgrade operation");
+        Object saved = method(credentials, "load").invoke(credentials);
+        require(saved != null && model.equals(field(saved, "model")) && secret.equals(field(saved, "apiKey")), "upgrade reads legacy Android Keystore credentials");
+        require("legacy-model".equals(field(saved, "profileId")) && !prefs.contains("configuration"), "migrated profile active after in-place install");
+        Object item = ((java.util.List<?>) method(queue, "list", String.class).invoke(queue, chat)).get(0);
+        require((Boolean)method(item, "matches", type).invoke(item, saved), "queue written by 0.8.24 recognizes the migrated active profile");
+        Object other = method(saved, "withProfile", String.class).invoke(saved, "other-fixture");
+        require(!(Boolean)method(item, "matches", type).invoke(item, other), "same route in another profile cannot claim the legacy message");
+        require(!prefs.getAll().toString().contains(secret) && !prefs.getAll().toString().contains(model), "private Android preferences retain ciphertext only");
+        method(queue, "remove", item.getClass()).invoke(queue, item);
+        method(credentials, "clear").invoke(credentials);
+        require(method(credentials, "load").invoke(credentials) == null, "removed owned upgrade fixture");
+    }
+
+    private void confirmProfileRemoval(Object local) throws Exception {
+        View button = find(latest(local).getWindow().getDecorView(), "删除配置");
+        require(button != null && button.performClick(), "confirm deletion of only the selected fixture profile");
+    }
+
+    private void verifyProfileSwitch(Object local, Object credentials, String endpoint) throws Exception {
+        Object first = method(credentials, "load").invoke(credentials);
+        String firstId = (String)field(first, "profileId");
+        ui(() -> {
+            method(local, "openModelSettings").invoke(local);
+            tapAction(local, "管理模型配置");
+            tapAction(local, "添加模型配置");
+            find(latest(local).getWindow().getDecorView(), "Gemini 原生").performClick();
+            java.util.List<EditText> inputs = new java.util.ArrayList<>();
+            edits(latest(local).getWindow().getDecorView(), inputs);
+            inputs.get(0).setText("QA second");
+            inputs.get(1).setText(endpoint);
+            inputs.get(2).setText("qa-model");
+            inputs.get(3).setText("qa-other-account-key");
+            tapAction(local, "保存模型");
+            return null;
+        });
+        Object second = method(credentials, "load").invoke(credentials);
+        require(!firstId.equals(field(second, "profileId")) && "qa-other-account-key".equals(field(second, "apiKey")),
+                "new configuration selected with its own credential for the same model and service");
+        ui(() -> {
+            tapAction(local, "模型配置：QA configuration");
+            tapAction(local, "使用这个配置");
+            return null;
+        });
+        Object again = method(credentials, "load").invoke(credentials);
+        require(firstId.equals(field(again, "profileId")) && "qa-fake-key-never-sent".equals(field(again, "apiKey")),
+                "selecting first configuration brings back only that account's key");
+        ui(() -> {
+            tapAction(local, "模型配置：QA second");
+            tapAction(local, "删除这项配置");
+            confirmProfileRemoval(local);
+            tapAction(local, "关闭");
+            return null;
+        });
+        require(firstId.equals(field(method(credentials, "load").invoke(credentials), "profileId")),
+                "removal of inactive configuration leaves selected account usable");
+    }
+
+    private void tapAction(Object local, String label) throws Exception {
+        View decor = latest(local).getWindow().getDecorView();
+        View button = findPrefix(decor, label);
+        if (button == null) button = find(decor, label);
+        require(button != null && button.performClick(), "press native configuration action " + label);
+    }
     private void verifyMikaStatus(Activity activity, Object chat) throws Exception {
         Object saved = field(field(activity, "mikaControl"), "credentials");
         require(activity.getSharedPreferences("mika_app_control",0).getAll().isEmpty(), "only install fake credentials in empty QA settings");
@@ -474,8 +575,9 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             Dialog settings = latest(local); View decor = settings.getWindow().getDecorView();
             find(decor, "OpenAI 兼容").performClick();
             java.util.List<EditText> inputs = new java.util.ArrayList<>(); edits(decor, inputs);
-            inputs.get(0).setText("https://local-agent-ui-failure.invalid/v1");
-            inputs.get(1).setText("qa-no-service"); inputs.get(2).setText("qa-fake-key-never-sent");
+            inputs.get(0).setText("QA failure");
+            inputs.get(1).setText("https://local-agent-ui-failure.invalid/v1");
+            inputs.get(2).setText("qa-no-service"); inputs.get(3).setText("qa-fake-key-never-sent");
             find(decor, "保存模型").performClick();
             ((EditText) field(local, "input")).setText("请描述这张测试图片");
             ((View) field(local, "send")).performClick(); return null;
@@ -495,7 +597,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         require(field(local, "selectedImage") == null, "late failure does not insert old image into new draft");
         ui(() -> {
             method(local, "openModelSettings").invoke(local);
-            findPrefix(latest(local).getWindow().getDecorView(), "清除模型凭据").performClick(); return null;
+            findPrefix(latest(local).getWindow().getDecorView(), "清除模型凭据").performClick();
+            confirmProfileRemoval(local); return null;
         });
         require(method(field(local, "credentials"), "load").invoke(field(local, "credentials")) == null, "failure fixture credentials cleared");
     }

@@ -56,7 +56,7 @@ final class LocalAgentQueue {
     LocalAgentQueue(File directory, Codec codec) { this.directory = directory; this.scope = directory.getAbsolutePath(); this.codec = codec; }
 
     static final class Item {
-        final String sessionId, id, text, claimId, provider, endpoint, model, reason;
+        final String sessionId, id, text, claimId, provider, endpoint, model, profileId, reason;
         final State state;
         final long createdAt, startedAt;
         final List<String> skillIds, memoryIds;
@@ -65,6 +65,7 @@ final class LocalAgentQueue {
             this.scope = scope; this.sessionId = session; this.revision = revision;
             id = data.getString("id"); text = data.getString("text"); claimId = data.getString("claimId");
             provider = data.getString("provider"); endpoint = data.getString("endpoint"); model = data.getString("model");
+            profileId = data.optString("profileId");
             reason = data.optString("reason"); state = State.valueOf(data.getString("state"));
             createdAt = data.getLong("createdAt"); startedAt = data.optLong("startedAt");
             skillIds = readIds(data.getJSONArray("skillIds")); memoryIds = readIds(data.getJSONArray("memoryIds"));
@@ -77,7 +78,8 @@ final class LocalAgentQueue {
             } else if (!endpoint.isEmpty() || !model.isEmpty()) throw new JSONException("Invalid local identity");
         }
         boolean matches(LocalAgentRunner.Config config) {
-            return provider.equals("LOCAL") || (config != null && provider.equals(config.provider.name()) && endpoint.equals(config.endpoint) && model.equals(config.model));
+            return provider.equals("LOCAL") || (config != null && config.matchesSavedProfile(profileId)
+                    && provider.equals(config.provider.name()) && endpoint.equals(config.endpoint) && model.equals(config.model));
         }
     }
     static final class Permit {
@@ -125,6 +127,7 @@ final class LocalAgentQueue {
                 JSONObject data = new JSONObject().put("id", UUID.randomUUID().toString()).put("text", text)
                         .put("state", State.PENDING.name()).put("claimId", "").put("createdAt", System.currentTimeMillis()).put("startedAt", 0)
                         .put("provider", config == null ? "LOCAL" : config.provider.name()).put("endpoint", config == null ? "" : config.endpoint)
+                        .put("profileId", config == null ? "" : config.profileId)
                         .put("model", config == null ? "" : config.model).put("skillIds", skills).put("memoryIds", memories);
                 record.items.add(data); write(record);
                 return item(record, record.items.size() - 1);
@@ -171,7 +174,7 @@ final class LocalAgentQueue {
                 if (record.items.isEmpty()) { pause(permit); return null; }
                 ensurePending(record);
                 Item next = item(record, 0);
-                if (!next.matches(current)) throw new IOException("下一项需要入队时的供应商、地址和模型；队列已暂停，没有执行该项。");
+                if (!next.matches(current)) throw new IOException("队列已暂停。请切回入队时使用的模型配置，再开始队列。");
                 JSONObject data = record.items.get(0);
                 data.put("state", State.CLAIMED.name()).put("claimId", UUID.randomUUID().toString()).put("startedAt", System.currentTimeMillis());
                 write(record); // Must commit before the caller can see executable work.

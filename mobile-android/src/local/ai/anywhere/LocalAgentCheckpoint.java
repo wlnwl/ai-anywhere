@@ -68,7 +68,7 @@ final class LocalAgentCheckpoint {
             }
         }
         boolean matches(LocalAgentRunner.Config config) {
-            return config != null && config.provider.name().equals(data.optString("provider"))
+            return config != null && config.matchesSavedProfile(data.optString("profileId")) && config.provider.name().equals(data.optString("provider"))
                     && config.endpoint.equals(data.optString("endpoint")) && config.model.equals(data.optString("model"));
         }
         boolean canResume() { return stage.equals("COMPLETE") || (!mediaOmitted && rounds < LocalAgentRunner.MAX_ROUNDS); }
@@ -154,6 +154,7 @@ final class LocalAgentCheckpoint {
             try {
                 Snapshot next = new Snapshot(new JSONObject().put("version", 1).put("sessionId", sessionId).put("taskId", UUID.randomUUID().toString())
                         .put("userText", userText).put("provider", config.provider.name()).put("endpoint", config.endpoint).put("model", config.model)
+                        .put("profileId", config.profileId)
                         .put("stage", "READY").put("rounds", 0).put("executedTools", 0).put("completedTools", 0)
                         .put("updatedAt", System.currentTimeMillis()).put("messages", new JSONArray()));
                 LEASES.put(leaseKey(sessionId), next.lease);

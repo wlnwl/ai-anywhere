@@ -47,16 +47,22 @@ final class LocalAgentRunner {
     enum Provider { OPENAI_COMPATIBLE, ANTHROPIC, GEMINI, OPENAI_RESPONSES }
 
     static final class Config {
+        static final String LEGACY_PROFILE_ID = "legacy-model";
         final Provider provider;
         final String endpoint;
         final String model;
         final String apiKey;
+        final String profileId;
 
         Config(String endpoint, String model, String apiKey) {
             this(Provider.OPENAI_COMPATIBLE, endpoint, model, apiKey);
         }
 
         Config(Provider provider, String endpoint, String model, String apiKey) {
+            this(provider, endpoint, model, apiKey, "");
+        }
+
+        private Config(Provider provider, String endpoint, String model, String apiKey, String profileId) {
             if (provider == null) throw new IllegalArgumentException("请选择模型供应商协议。");
             if (endpoint == null || model == null || apiKey == null) throw new IllegalArgumentException("请填写模型地址、名称和 API Key。");
             String address = endpoint.trim();
@@ -97,6 +103,16 @@ final class LocalAgentRunner {
             this.endpoint = address;
             this.model = modelName;
             this.apiKey = secret;
+            this.profileId = profileId;
+        }
+
+        Config withProfile(String id) {
+            if (id == null || !id.isEmpty() && !id.matches("[A-Za-z0-9_-]{1,100}")) throw new IllegalArgumentException("模型配置编号无效。");
+            return new Config(provider, endpoint, model, apiKey, id);
+        }
+
+        boolean matchesSavedProfile(String savedId) {
+            return savedId == null || savedId.isEmpty() ? profileId.isEmpty() || profileId.equals(LEGACY_PROFILE_ID) : profileId.equals(savedId);
         }
 
         private static boolean controls(String value) {
@@ -121,6 +137,10 @@ final class LocalAgentRunner {
         void onStatus(String text);
         void onComplete(Result result);
         void onError(Failure failure);
+        /** Once per successful HTTP response, on the worker thread; contains no endpoint or credentials.
+         * A missing/invalid usage envelope is reported explicitly. Accounting failures do not affect chat.
+         */
+        default void onUsage(Provider provider, String model, LocalAgentTokenUsage usage) { }
     }
 
     enum Code { CANCELLED, TIMEOUT, HTTP, NETWORK, PROTOCOL, TOOL, LIMIT, CONFIG, VISION_UNSUPPORTED, CHECKPOINT }
@@ -312,7 +332,9 @@ final class LocalAgentRunner {
                         catch (InterruptedException cancelledWhileFinishing) { interrupted = true; }
                     }
                     finished = true;
-                    if (cancelled) failure = new Failure(timedOut ? Code.TIMEOUT : Code.CANCELLED,
+                    // A cancelled tool can still return a known result. If its durable receipt fails,
+                    // preserve that storage error rather than claiming an ordinary clean cancellation.
+                    if (cancelled && (failure == null || failure.code != Code.CHECKPOINT)) failure = new Failure(timedOut ? Code.TIMEOUT : Code.CANCELLED,
                             timedOut ? "本轮达到时间上限，已停止模型请求和工具。" : "本轮已取消。", 0);
                 }
                 if (interrupted) Thread.currentThread().interrupt();
@@ -528,14 +550,17 @@ final class LocalAgentRunner {
         // Native signed content blocks are replayed only to the same explicitly configured endpoint/model.
         if (config.provider == Provider.ANTHROPIC && response.has("_nativeContent")) {
             message.put("_localAnthropic", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("profileId", config.profileId)
                     .put("content", response.getJSONArray("_nativeContent")));
         }
         if (config.provider == Provider.GEMINI && response.has("_nativeContent")) {
             message.put("_localGemini", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("profileId", config.profileId)
                     .put("parts", response.getJSONArray("_nativeContent")));
         }
         if (config.provider == Provider.OPENAI_RESPONSES && response.has("_nativeContent")) {
             message.put("_localResponses", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("profileId", config.profileId)
                     .put("reasoning", response.getJSONArray("_nativeContent")));
         }
         return message;
@@ -581,7 +606,7 @@ final class LocalAgentRunner {
             } else {
                 JSONObject saved = message.optJSONObject("_localAnthropic");
                 if ("assistant".equals(role) && saved != null && config.endpoint.equals(saved.optString("endpoint"))
-                        && config.model.equals(saved.optString("model"))) {
+                        && config.model.equals(saved.optString("model")) && config.matchesSavedProfile(saved.optString("profileId"))) {
                     blocks = saved.getJSONArray("content");
                 } else {
                     String text = message.isNull("content") ? "" : message.optString("content", "");
@@ -640,7 +665,8 @@ final class LocalAgentRunner {
             } else if ("assistant".equals(role)) {
                 JSONArray calls = message.optJSONArray("tool_calls");
                 JSONObject saved = message.optJSONObject("_localGemini");
-                boolean same = saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"));
+                boolean same = saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"))
+                        && config.matchesSavedProfile(saved.optString("profileId"));
                 if (calls != null && calls.length() > 0 && !same) {
                     // Never invent a thought signature or send another provider's signed tool chain.
                     throw fail(Code.CONFIG, "该工具记录来自其他模型配置。使用 Gemini 继续操作前，请新建本机会话。");
@@ -761,7 +787,8 @@ final class LocalAgentRunner {
                 continue;
             }
             JSONObject saved = message.optJSONObject("_localResponses");
-            if ("assistant".equals(role) && saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"))) {
+            if ("assistant".equals(role) && saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"))
+                    && config.matchesSavedProfile(saved.optString("profileId"))) {
                 JSONArray reasoning = saved.getJSONArray("reasoning");
                 for (int r = 0; r < reasoning.length(); r++) input.put(reasoning.get(r));
             }
@@ -874,6 +901,8 @@ final class LocalAgentRunner {
         byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_REQUEST_BYTES) throw fail(Code.LIMIT, "本轮上下文过长，请新建会话。");
         HttpURLConnection connection = connections.open(new URL(config.endpoint));
+        boolean successfulHttp = false;
+        LocalAgentTokenUsage usage = LocalAgentTokenUsage.missing();
         try {
             call.attach(connection);
             connection.setConnectTimeout(Math.min(requestTimeoutMs, 15000));
@@ -892,6 +921,7 @@ final class LocalAgentRunner {
             connection.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream output = connection.getOutputStream()) { call.throwIfCancelled(); output.write(bytes); }
             int status = connection.getResponseCode();
+            successfulHttp = status >= 200 && status < 300;
             call.throwIfCancelled();
             if (status < 200 || status >= 300) {
                 String detail = status == 400 || status == 413 || status == 422 ? errorText(connection) : "";
@@ -920,6 +950,7 @@ final class LocalAgentRunner {
                 JSONTokener parser = new JSONTokener(new String(body.toByteArray(), StandardCharsets.UTF_8));
                 Object value = parser.nextValue();
                 if (!(value instanceof JSONObject) || parser.nextClean() != 0) throw fail(Code.PROTOCOL, "模型服务返回了无效的 JSON 响应。");
+                usage = LocalAgentTokenUsage.parse(config.provider, (JSONObject) value);
                 return (JSONObject) value;
             }
         } catch (RuntimeException transportFailure) {
@@ -929,6 +960,12 @@ final class LocalAgentRunner {
         } finally {
             synchronized (call) { if (call.connection == connection) call.connection = null; }
             connection.disconnect();
+            if (successfulHttp) {
+                // Only the HTTP boundary records usage. Normalization/tool execution/recovery cannot
+                // count it again, and a failure to persist usage must never interrupt the task.
+                try { call.listener.onUsage(config.provider, config.model, usage); }
+                catch (RuntimeException ignored) { }
+            }
         }
     }
 
