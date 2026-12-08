@@ -1,0 +1,24 @@
+.android-download-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-height: 32px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--appearance-muted, #98989d);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.android-download-link:hover, .android-download-link:focus-visible {
+  background: var(--appearance-control);
+  color: var(--appearance-text);
+}
+.login-card .android-download-link { display: flex; width: fit-content; margin: 8px auto 0; }
+.chat-nav-panel > .android-download-link { justify-content: flex-start; }
+@media (max-width: 760px) {
+  .android-download-link { min-height: 40px; }
+  .workspace-head-actions .android-download-link { padding-inline: 3px; }
+}

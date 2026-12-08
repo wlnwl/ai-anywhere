@@ -17,6 +17,7 @@ import { AppearanceToggle } from './appearance-toggle';
 import type { BridgeRequest } from './bridge-request-manager';
 import { SessionTextSearch } from './session-text-search';
 import { BrandMark } from './brand-mark';
+import { AndroidDownloadLink } from './android-download-link';
 
 type SessionSidebarProps = {
   historyRequest?: BridgeRequest;
@@ -166,6 +167,7 @@ export const SessionSidebar = memo(function SessionSidebar({
           {!projects.size && !ungrouped.length && <p className="empty-list">{query ? t('没有匹配的聊天', 'No matching chats') : t('暂无聊天记录', 'No chats yet')}</p>}
         </nav>}
       </div>
+      <AndroidDownloadLink />
       {appearanceOpen && <section id={appearanceId} className="chat-nav-theme-controls" aria-label={t('外观设置', 'Appearance')}>
         <AppearanceToggle /><ThemePaletteControls compactLabel />
       </section>}

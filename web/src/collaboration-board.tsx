@@ -28,6 +28,7 @@ import { CollaborationTasks, statusLabels } from './collaboration-tasks';
 import { t } from './i18n';
 import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
+import { AndroidDownloadLink } from './android-download-link';
 
 type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 type Commit = (action: string, payload: Record<string, unknown>, onError?: (message: string, code: string) => void) => Promise<CollabProject | undefined>;
@@ -226,6 +227,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
           onClick={() => { setCreating(value => !value); setWriteError(''); }}><span aria-hidden="true">{creating ? '×' : '+'}</span></button>
       </div>}
       <div className="workspace-head-actions">
+        <AndroidDownloadLink />
         <WorkspaceSuiteControl
           project={project}
           agents={catalog

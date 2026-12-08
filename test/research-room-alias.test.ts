@@ -64,9 +64,13 @@ test('research link resolves a unique project and preserves ordinary workspace a
     }
     await open('project=other&section=room', [research, unrelated]);
     assert.match(document.querySelector('.project-room')!.textContent!, /unrelated discussion/);
+    const download = document.querySelector('.workspace-head-actions a[href="/download.html"]');
+    assert.equal(download?.getAttribute('target'), '_blank');
+    assert.ok(download?.getAttribute('rel')?.split(' ').includes('noopener'));
     await open(alias, [unrelated, research], { accountId: 'wrong-account', origin: 'chrome-extension://' + 'a'.repeat(32), channel: 'a'.repeat(32) });
     assert.match(document.body.textContent!, /请登录资料项目所在的团队账号/);
     assert.equal(document.querySelector('.project-room'), null);
     assert.equal(document.querySelector('.collab-head'), null);
+    assert.equal(document.querySelector('a[href="/download.html"]'), null);
   } finally { await act(async () => root.unmount()); }
 });

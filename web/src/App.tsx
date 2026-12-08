@@ -89,6 +89,7 @@ import { useTimelineImages } from './timeline-images';
 import { loadHistoryPage } from './history-page-loader';
 import { useConversationExecution } from './conversation-execution';
 import { SessionSidebar } from './session-sidebar';
+import { AndroidDownloadLink } from './android-download-link';
 import { useDirectChannels } from './direct-channels';
 import { SessionRenameDialog } from './session-rename-dialog';
 import { SessionArchiveDialog } from './session-archive-dialog';
@@ -2607,7 +2608,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   if (teamAuth?.required && !authenticated && !pairingDialogOpen) {
     return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开登录页…', 'Opening sign-in…')} />}>
       <TeamLogin configured={teamAuth.configured} canBootstrap={teamAuth.canBootstrap ?? !teamAuth.directLogin}
-        request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} />
+        request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} showDownload={!researchPanel} />
     </Suspense>);
   }
 
@@ -2624,6 +2625,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             {connecting ? t('连接中…', 'Connecting…') : t('输入配对链接', 'Enter pairing link')}
           </button>
           <div className="login-status">{statusText}</div>
+          {!researchPanel && <AndroidDownloadLink />}
         </section>
         {pairingDialogOpen && (
           <Suspense fallback={null}>

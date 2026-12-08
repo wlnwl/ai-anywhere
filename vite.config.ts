@@ -29,6 +29,7 @@ export default defineConfig({
     },
   }],
   build: {
+    rollupOptions: { input: { index: resolve('web/index.html'), download: resolve('web/download.html') } },
     outDir: '../dist',
     emptyOutDir: true,
     sourcemap: false,

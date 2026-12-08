@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { dateLocale, t } from './i18n';
 import { AppearanceToggle } from './appearance-toggle';
 import { BrandMark } from './brand-mark';
+import { AndroidDownloadLink } from './android-download-link';
 import './team-account.css';
 
 export type TeamSession = { id: string; username: string; role: 'owner' | 'member' };
@@ -53,8 +54,8 @@ function PasswordInput({ creating, current = false }: { creating: boolean; curre
   </label>;
 }
 
-export function TeamLogin({ configured, canBootstrap, request, online, onSignedIn }: {
-  configured: boolean; canBootstrap: boolean; request: Request; online: boolean; onSignedIn: () => void;
+export function TeamLogin({ configured, canBootstrap, request, online, onSignedIn, showDownload }: {
+  configured: boolean; canBootstrap: boolean; request: Request; online: boolean; onSignedIn: () => void; showDownload: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -99,6 +100,7 @@ export function TeamLogin({ configured, canBootstrap, request, online, onSignedI
         {!secure ? t('请通过 HTTPS 地址登录。', 'Open the HTTPS address to sign in.')
           : !online ? t('正在重新连接中继…', 'Reconnecting to relay…') : error}
       </p>}
+      {showDownload && <AndroidDownloadLink />}
     </section>
   </main>;
 }

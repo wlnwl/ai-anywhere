@@ -1,0 +1,65 @@
+:root {
+  color-scheme: dark;
+  --bg: #101318;
+  --surface: #191e26;
+  --text: #f3f5f8;
+  --muted: #a6b1c0;
+  --line: #343c48;
+  --action: #a3c7ff;
+  --ink: #112943;
+  font: 16px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+:root[data-theme="day"] {
+  color-scheme: light;
+  --bg: #f5f7fa;
+  --surface: #fff;
+  --text: #17212c;
+  --muted: #4a596a;
+  --line: #d4dbe3;
+  --action: #1759a5;
+  --ink: #fff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+a { color: inherit; text-decoration: none; }
+a:focus-visible { outline: 3px solid var(--action); outline-offset: 5px; }
+.site-header, main { width: min(100% - 48px, 948px); margin: 0 auto; }
+.site-header {
+  min-height: 75px; padding-top: env(safe-area-inset-top);
+  display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line);
+}
+.brand, .web-link, .release-link, .download-button { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; }
+.brand { font-size: 17px; font-weight: 650; letter-spacing: -.035em; }
+.brand img { border-radius: 7px; }
+.web-link, .release-link { color: var(--muted); font-size: .9rem; }
+.web-link:hover, .release-link:hover { color: var(--text); text-decoration: underline; }
+main { padding: clamp(42px, 9vh, 96px) 0 max(48px, env(safe-area-inset-bottom)); }
+.release { display: flex; align-items: center; justify-content: space-between; gap: 48px; }
+.release-copy { min-width: 0; max-width: 560px; }
+.app-icon { display: block; border-radius: 18px; }
+h1 { margin: 22px 0 10px; font-size: clamp(2.2rem, 5.2vw, 3.55rem); letter-spacing: -.05em; line-height: 1.15; }
+.intro { margin: 0; max-width: 34em; color: var(--muted); font-size: 1.12rem; line-height: 1.65; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 26px; }
+.download-button { border-radius: 11px; padding: 11px 21px; color: var(--ink); background: var(--action); font-weight: 700; }
+.download-button:hover { filter: brightness(1.08); }
+.requirements { margin: 10px 0 0; font-size: .8125rem; color: var(--muted); }
+figure {
+  flex: none; margin: 0; padding: 17px; text-align: center;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 20px;
+}
+figure canvas { display: block; width: 176px; height: 176px; border-radius: 9px; }
+figcaption { color: var(--muted); margin-top: 11px; font-size: .875rem; }
+.install { margin-top: clamp(48px, 8vh, 78px); border-top: 1px solid var(--line); padding-top: 24px; }
+h2 { margin: 0 0 16px; font-size: 1.2rem; letter-spacing: -.025em; }
+dl { margin: 0; }
+dl div { display: grid; grid-template-columns: 8rem 1fr; gap: 15px; margin: 12px 0; }
+dt { font-weight: 630; }
+dd { margin: 0; color: var(--muted); }
+@media (max-width: 640px) {
+  .site-header, main { width: min(100% - 40px, 948px); }
+  .site-header { min-height: 62px; }
+  main { padding-top: 40px; }
+  .release { display: block; }
+  figure { display: none; }
+  dl div { grid-template-columns: 1fr; gap: 4px; margin: 18px 0; }
+}
