@@ -52,6 +52,7 @@ public class MainActivity extends Activity {
  private boolean currentManaged;
  private long contextTokens = -1, contextWindow = 0;
  private DialogUi.Sheet actionsSheet;
+ private AppUpdates appUpdates;
  private String displayedDeviceState = "";
  String agentId = "codex", agentLabel = "Codex", agentTierName = "";
  boolean accountControlAvailable = true, connectorAllowFullAccess = false;
@@ -73,6 +74,7 @@ public class MainActivity extends Activity {
    notificationTarget=notifications.readTarget(getIntent());
    palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
+   appUpdates = new AppUpdates(this);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
      if (!ready) throw new IllegalStateException("computer_not_connected");
      return call(action, payload);
@@ -546,6 +548,10 @@ public class MainActivity extends Activity {
      else openAgentInfo();
    });
    addActionRow(sheet, "通知", this::notificationSettings, "停止任务", this::stopTurn);
+   sheet.content.addView(popupUi.actionLink("检查应用更新", null, () -> {
+     sheet.dismiss();
+     appUpdates.check(true);
+   }));
    int usage = contextUsagePercent();
    addActionRow(sheet, usage < 0 ? "主题与遥测" : "主题与遥测 · " + usage + "%", this::openWorkbenchSuite, "快捷指令", this::openQuickPrompts);
    if (!teamUsername.isEmpty()) sheet.content.addView(popupUi.actionLink("退出团队账号", null, () -> {
@@ -2015,6 +2021,7 @@ public class MainActivity extends Activity {
 
  protected void onActivityResult(int req,int result,Intent data) {
    super.onActivityResult(req,result,data);
+   if(appUpdates.result(req,result))return;
    if(req==ImageComposer.PICK){images.result(result,data);return;}
    if(req!=88)return;
    if(result==RESULT_OK&&data!=null) {
@@ -2216,9 +2223,9 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
-protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();}
-protected void onDestroy(){if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
+protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
+protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
+protected void onDestroy(){appUpdates.close();if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
    desktopProjectsAvailable = false;

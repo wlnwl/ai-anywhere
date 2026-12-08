@@ -48,6 +48,7 @@ AI Anywhere 在**桌面网页、手机网页、Chrome 扩展与原生 Android（
 - **Chrome 浏览器控制扩展（实验性）**：侧栏伴随页面快照、截图、缩放、点击输入与新页签跟随（详见 [extension/README.zh-CN.md](extension/README.zh-CN.md) 与 [docs/browser-agent.zh-CN.md](docs/browser-agent.zh-CN.md)）。
 
 ### 原生 Android 客户端（`0.8.10`）
+- 在「更多操作 → 检查应用更新」可直接下载新版并启动系统安装。首次从旧版升级到 0.8.10 需安装一次[正式 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk)。
 - 采用独立包名 **`local.ai.anywhere`**（应用名 **AI Anywhere**），可与旧版 `Codex Anywhere`（`local.codex.anywhere`）同机并存安装、独立登录团队账号。
 - 原生胶囊输入栏、iOS 风格定向消息气泡、底部弹层体系（设备选择、会话抽屉与搜索、模型与思考强度、权限模式、交互审批、团队登录、扫码配对、Codex 账号与额度）、前台任务系统通知，以及支持可选 `su` 授权与电脑下发确认的 **手机 Shell**（`scripts/phone-shell.mjs`）。
 - [下载最新公开版 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [发布记录](https://github.com/wlnwl/ai-anywhere/releases) · [Android 配置与编译说明](mobile-android/README.md)。

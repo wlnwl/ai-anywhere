@@ -15,8 +15,10 @@ New-Item -ItemType Directory -Force res,out/classes,out/dex | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Android packaging failed.' }
 javac -encoding UTF-8 -source 8 -target 8 -classpath "$jar;libs/zxing-core-3.5.3.jar" -d out/classes src/local/ai/anywhere/*.java
 if ($LASTEXITCODE -ne 0) { throw 'Java compilation failed.' }
-$classes=(Get-ChildItem out/classes -Recurse -Filter *.class).FullName
-& "$bt\d8.bat" --lib $jar --output out/dex $classes libs/zxing-core-3.5.3.jar
+# Pass one archive to D8 so the Windows command line also works in deep checkouts.
+& "$env:JAVA_HOME\bin\jar.exe" --create --file out/classes.jar --no-manifest -C out/classes .
+if ($LASTEXITCODE -ne 0) { throw 'Could not package compiled Java classes.' }
+& "$bt\d8.bat" --lib $jar --output out/dex out/classes.jar libs/zxing-core-3.5.3.jar
 if ($LASTEXITCODE -ne 0) { throw 'DEX compilation failed.' }
 Copy-Item out/base.apk out/unsigned.apk -Force
 Push-Location out/dex

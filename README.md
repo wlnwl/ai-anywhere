@@ -49,6 +49,7 @@ AI Anywhere shares one unified design system across **Desktop Web**, **Mobile We
 - **Chrome Extension (Experimental)**: Side-panel companion for page snapshots, screenshots, zoom, click/fill/scroll, and tab-following browser control ([extension/README.md](extension/README.md) · [docs/browser-agent.md](docs/browser-agent.md)).
 
 ### Native Android Client (`0.8.10`)
+- Open **More → Check for app updates** to download the next Android release and start the system installer. To get this feature on 0.8.9 or earlier, install the [official APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) once.
 - Independent package ID **`local.ai.anywhere`** (`AI Anywhere`), coexisting cleanly alongside legacy `Codex Anywhere` (`local.codex.anywhere`) builds.
 - Native capsule composer, iOS-inspired directional message bubbles, bottom-sheet controls (devices, sessions, models/effort, permissions, interactive approvals, team login, QR pairing, Codex accounts/quotas), foreground task notifications, and an interactive **Phone Shell** (including optional `su` and approved PC-to-phone execution via `scripts/phone-shell.mjs`).
 - [Download the latest published Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Release notes](https://github.com/wlnwl/ai-anywhere/releases) · [Android setup and build instructions](mobile-android/README.md).
