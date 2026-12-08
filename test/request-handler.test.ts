@@ -68,6 +68,130 @@ function request(action, payload = {}) {
   return { action, payload, requestId: 'request-1', clientId: 'client-1' };
 }
 
+test('Android inbox reads visible tasks and outstanding approvals without claiming any conversation', async () => {
+  const lookups: unknown[][] = [];
+  const probes: string[] = [];
+  const sessions = ['one','two','three','done','unavailable','unrelated','idle'].map(id => ({ id, title: 'Chat ' + id, status: 'idle' }));
+  const deps = createDependencies({
+    codex: {
+      listSessions: async () => sessions,
+      activeTurns: new Map([['one', { threadId: 'one' }]]),
+      listApprovals: (...args: unknown[]) => { lookups.push(args); return { approvals: [{threadId:'one'}, {threadId:'unrelated'}] }; },
+      canOwnSession: (id: string) => id !== 'unrelated',
+    },
+    desktop: {
+      listThreads: async () => sessions.filter(row => row.id !== 'idle').map(row => ({id: row.id, status: 'active'})),
+      readThreadState: async ({threadId}: {threadId:string}) => {
+        probes.push(threadId);
+        if (threadId === 'unavailable') throw Error('offline');
+        return {status:threadId === 'done' ? 'completed' : 'active', waitingOnApproval:threadId === 'two'};
+      },
+    },
+  });
+  const handler = createRequestHandler(deps);
+  const ordinary = await handler(request('sessions.list'));
+  assert.equal(ordinary.data.taskInbox, undefined);
+  assert.equal(lookups.length, 0);
+  const response = await handler(request('sessions.list', {includeTaskInbox:true}));
+  assert.deepEqual(response.data.taskInbox, {complete:false, rows:[
+    {threadId:'one', title:'Chat one', state:'approval'},
+    {threadId:'two', title:'Chat two', state:'approval'},
+    {threadId:'three', title:'Chat three', state:'running'},
+    {threadId:'unavailable', title:'Chat unavailable', state:'running'},
+  ]});
+  assert.deepEqual(lookups, [[undefined]]);
+  assert.deepEqual(probes.sort(), ['done','three','two','unavailable']);
+});
+
+test('headless inbox keeps an older owned turn, drops resolved approvals and omits completed sessions', async () => {
+  const turn = {threadId:'older', clientId:'original-client'};
+  let approvals = [{threadId:'awaiting'}];
+  const deps = createDependencies({ mode:'headless', codex:{
+    listSessions:async () => [{id:'awaiting', title:'Question', status:'idle'}],
+    activeTurns:new Map([['older',turn]]),
+    listApprovals:(threadId?: string, owner?: string) => {
+      assert.equal(threadId, undefined); assert.equal(owner, undefined);
+      return {approvals};
+    },
+  } });
+  const handler = createRequestHandler(deps);
+  const read = async () => (await handler(request('sessions.list', {includeTaskInbox:true}))).data.taskInbox;
+  assert.deepEqual(await read(), {complete:true, rows:[
+    {threadId:'awaiting',title:'Question',state:'approval'}, {threadId:'older',title:'older',state:'running'},
+  ]});
+  deps.codex.activeTurns.clear();
+  approvals = [];
+  assert.deepEqual(await read(), {complete:true, rows:[]});
+  assert.equal(turn.clientId, 'original-client');
+});
+
+test('Desktop waiting flags take priority, and a cold native list does not hold the phone request open', async () => {
+  let publish: (threads: { id: string; status: string; waitingOnApproval?: boolean }[]) => void;
+  const handler = createRequestHandler(createDependencies({ codex: {
+    listSessions: async () => [
+      {id:'waiting', title:'Approval', status:'notLoaded'},
+      {id:'ended', title:'Done', status:'active', waitingOnApproval:true},
+    ],
+  }, desktop: { listThreads: () => new Promise(resolve => { publish = resolve; }) } }));
+  const read = async () => (await handler(request('sessions.list', {includeTaskInbox:true}))).data.taskInbox;
+  assert.equal((await read()).complete, false);
+  publish!([{id:'waiting',status:'waiting',waitingOnApproval:true}, {id:'ended',status:'idle'}]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await read(), {complete:true, rows:[{threadId:'waiting',title:'Approval',state:'approval'}]});
+});
+
+test('an older Desktop session outside the native recent list cannot certify an empty inbox', async () => {
+  const handler = createRequestHandler(createDependencies({ codex: {
+    listSessions: async () => [{id:'recent',status:'idle'}, {id:'older',status:'notLoaded'}],
+  }, desktop: { listThreads: async () => [{id:'recent',status:'idle'}] } }));
+  await handler(request('sessions.list'));
+  await new Promise(resolve => setImmediate(resolve));
+  const result = await handler(request('sessions.list', {includeTaskInbox:true}));
+  assert.deepEqual(result.data.taskInbox, {complete:false, rows:[]});
+});
+
+test('the mobile inbox follows native history to a pending approval outside the first 50 without opening other sessions', async () => {
+  const recent = Array.from({length:50}, (_, i) => ({id:'recent-' + i, status:'idle'}));
+  const cursors: (string | undefined)[] = [], probes: string[] = [];
+  const handler = createRequestHandler(createDependencies({codex:{
+    listSessions:async () => [...recent, {id:'older', title:'Older task',status:'notLoaded'}, {id:'private',status:'unknown'}],
+    canOwnSession:(id: string) => id !== 'private',
+  }, desktop:{
+    listThreads:async () => recent,
+    async listThreadHistory({cursor, callerThreadId, timeoutMs}) {
+      cursors.push(cursor); assert.equal(callerThreadId, 'older'); assert.ok(timeoutMs > 0 && timeoutMs <= 3000);
+      return cursor ? {threads:[{id:'private',status:'active'}, {id:'older',status:'active'}],nextCursor:'unused'}
+        : {threads:recent,nextCursor:'page-two'};
+    },
+    async readThreadState({threadId}) { probes.push(threadId); return {status:'active',waitingOnApproval:true}; },
+  }}));
+  await handler(request('sessions.list'));
+  assert.deepEqual(cursors, []);
+  const result = await handler(request('sessions.list', {includeTaskInbox:true}));
+  assert.deepEqual(result.data.taskInbox, {complete:true,rows:[{threadId:'older',title:'Older task',state:'approval'}]});
+  assert.deepEqual(cursors, [undefined,'page-two']); assert.deepEqual(probes, ['older']);
+});
+
+test('unsupported and bounded history pages leave missing tasks unverified', async () => {
+  for (const supported of [true, false]) {
+    let pages = 0;
+    const handler = createRequestHandler(createDependencies({codex:{
+      listSessions:async () => [{id:'older',status:'unknown'}],
+    },desktop:{
+      listThreads:async () => [],
+      async listThreadHistory() {
+        pages++;
+        if (!supported) throw new Error('unsupported');
+        return {threads:[{id:'older',status:'unknown'}],nextCursor:String(pages)};
+      },
+    }}));
+    await handler(request('sessions.list'));
+    const result = await handler(request('sessions.list', {includeTaskInbox:true}));
+    assert.deepEqual(result.data.taskInbox, {complete:false,rows:[]});
+    assert.equal(pages, supported ? 3 : 1);
+  }
+});
+
 test('the node advertises its configured permissions and applies the direct default only to new sessions', async () => {
   const modes: string[] = [];
   const deps = createDependencies({ mode: 'headless', allowFullAccess: true, codex: { async startTurn(input) {

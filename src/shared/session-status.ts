@@ -1,6 +1,6 @@
 export type SessionStatusSnapshot = {
   revision: number;
-  threads: { id: string; status: string }[];
+  threads: { id: string; status: string; waitingOnApproval?: boolean }[];
 };
 
 export const SESSION_STATUS_MAX_AGE_MS = 15_000;

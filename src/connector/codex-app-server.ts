@@ -288,6 +288,7 @@ export class CodexAppServer extends EventEmitter {
         cwd: threadCwd,
         updatedAt: thread.recencyAt || thread.updatedAt || thread.createdAt || null,
         status: thread.status?.type || 'unknown',
+        ...(thread.status?.activeFlags?.includes('waitingOnApproval') && { waitingOnApproval: true }),
         canAcceptDirectInput: thread.canAcceptDirectInput !== false,
         canStartNewSession: Boolean(threadCwd) && isAllowedWorkspace(this.allowedRoots, threadCwd),
       };

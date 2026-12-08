@@ -64,6 +64,9 @@ type DesktopGateway = {
   nativeInputMissing?(): Promise<boolean>;
   assertLegacySessionIdle?(threadId: string): Promise<void>;
   listThreads(options: Payload): Promise<DesktopThreadStatus[]>;
+  listThreadHistory?(options: { callerThreadId: string; cursor?: string; timeoutMs: number }): Promise<{
+    threads: DesktopThreadStatus[]; nextCursor: string | null;
+  }>;
   readThreadState(options: Payload): Promise<any>;
   sendMessage(options: Payload): Promise<any>;
   sendTextViaAppTool?(options: Payload): Promise<any>;
@@ -281,14 +284,17 @@ async function dispatchAction({
     const sessions = await codex.listSessions({ cwd: payload.cwd });
     const desktopStatuses = getDesktopStatuses();
     refreshDesktopThreads(sessions[0]?.id);
+    const listed = mergeDesktopSessionStatuses(
+      sessions.map(session => mode === 'desktop' && codex.ownsManagedSession?.(session?.id) === true
+        ? { ...session, executionRoute: 'appServer' } : session),
+      desktopStatuses?.threads || [],
+      [...codex.activeTurns.values()].map(turn => turn.threadId),
+    );
     return {
-      sessions: mergeDesktopSessionStatuses(
-        sessions.map(session => mode === 'desktop' && codex.ownsManagedSession?.(session?.id) === true
-          ? { ...session, executionRoute: 'appServer' } : session),
-        desktopStatuses?.threads || [],
-        [...codex.activeTurns.values()].map(turn => turn.threadId),
-      ),
+      sessions: listed,
       desktopStatuses,
+      ...(payload.includeTaskInbox === true && { taskInbox: await readTaskInbox(
+        listed, codex, mode === 'desktop' ? desktop : null, desktopStatuses) }),
     };
   }
   if (action === 'session.read') {
@@ -556,6 +562,88 @@ async function dispatchAction({
     return codex.respondApproval(payload.approvalId, payload.approved === true, payload.threadId);
   }
   throw new Error('unsupported_action');
+}
+
+async function readTaskInbox(sessions: Payload[], codex: CodexGateway, desktop: DesktopGateway | null | undefined, snapshot: SessionStatusSnapshot | null) {
+  // A thread-specific approval lookup can transfer event delivery to its caller.
+  // Listing across threads without a client id leaves the executing client in control.
+  const pending = await codex.listApprovals(undefined);
+  const approvals = new Set<string>(pending.approvals.map((approval: Payload) => approval.threadId));
+  const running = new Set([...codex.activeTurns.values()].map(turn => turn.threadId));
+  const activeStatus = (status: string) => ['active', 'running', 'inProgress', 'waiting'].includes(status);
+  const byId = new Map<string, Payload>(sessions.map(session => [session.id, session]));
+  const desktopIds = new Set(snapshot?.threads.map(thread => thread.id));
+  for (const entry of snapshot?.threads ?? []) {
+    if (!byId.has(entry.id) && codex.canOwnSession(entry.id)) byId.set(entry.id, entry);
+  }
+  for (const id of [...approvals, ...running]) {
+    if (id && !byId.has(id) && codex.canOwnSession(id)) byId.set(id, { id, title: id });
+  }
+  if (snapshot && desktop?.listThreadHistory) {
+    const missing = new Set([...byId.values()].filter(session => session.executionRoute !== 'appServer'
+      && (!session.status || ['unknown', 'notLoaded'].includes(session.status)) && !desktopIds.has(session.id)
+      && !approvals.has(session.id) && !running.has(session.id) && codex.canOwnSession(session.id)).map(session => String(session.id)));
+    const [callerThreadId] = missing;
+    let cursor: string | undefined;
+    // The phone directory covers up to 100 entries. Allow one extra page for differences in ordering.
+    const deadline = Date.now() + 3_000;
+    for (let page = 0; missing.size > 0 && page < 3; page++) {
+      const timeoutMs = deadline - Date.now();
+      if (timeoutMs < 250) break;
+      try {
+        const result = await desktop.listThreadHistory({ callerThreadId, cursor, timeoutMs });
+        for (const entry of result.threads) {
+          if (!missing.has(entry.id) || !(entry.waitingOnApproval || entry.status === 'waitingOnApproval'
+              || activeStatus(entry.status) || ['idle', 'completed', 'failed', 'error', 'notLoaded'].includes(entry.status))) continue;
+          byId.set(entry.id, { ...byId.get(entry.id), ...entry });
+          desktopIds.add(entry.id);
+          missing.delete(entry.id);
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break;
+        cursor = result.nextCursor;
+      } catch { break; } // Unsupported history or timeout leaves unverified entries partial.
+    }
+  }
+  let complete = !desktop || !!snapshot || sessions.length === 0;
+  const rows: { threadId: string; title: string; state: 'running' | 'approval' }[] = [];
+  const desktopCandidates: Payload[] = [];
+  for (const session of byId.values()) {
+    if (!codex.canOwnSession(session.id)) continue;
+    const base = { threadId: session.id as string, title: String(session.title || session.id) };
+    if (approvals.has(session.id) || session.waitingOnApproval === true || session.status === 'waitingOnApproval') {
+      rows.push({ ...base, state: 'approval' });
+    } else if (running.has(session.id)) {
+      rows.push({ ...base, state: 'running' });
+    } else if (activeStatus(session.status)) {
+      if (desktop && session.executionRoute !== 'appServer' && session.waitingOnApproval !== false) desktopCandidates.push(session);
+      else rows.push({ ...base, state: 'running' });
+    } else if (desktop && session.executionRoute !== 'appServer' && (!session.status || session.status === 'unknown'
+      || (session.status === 'notLoaded' && !desktopIds.has(session.id)))) {
+      // The native Desktop recent list is shorter than the app-server directory.
+      // An unobserved older Desktop session has no authoritative idle status.
+      complete = false;
+    }
+  }
+  // Read only currently active Desktop threads. Never open a conversation or
+  // acquire a native follower slot merely because a phone is viewing the list.
+  // Stay within the phone's 20s snapshot timeout even when several native
+  // reads stall. The list can still show those active rows as partly verified.
+  const batchSize = 4;
+  const timeoutMs = Math.min(3_000, Math.floor(10_000 / Math.max(1, Math.ceil(desktopCandidates.length / batchSize))));
+  for (let offset = 0; offset < desktopCandidates.length; offset += batchSize) {
+    const verified = await Promise.all(desktopCandidates.slice(offset, offset + batchSize).map(async session => {
+      const base = { threadId: String(session.id), title: String(session.title || session.id) };
+      try {
+        const state = await desktop!.readThreadState({ threadId: session.id, timeoutMs });
+        if (state.waitingOnApproval === true) return { ...base, state: 'approval' as const };
+        if (['idle', 'completed', 'failed', 'error', 'notLoaded'].includes(state.status)) return null;
+        if (!activeStatus(state.status)) complete = false;
+      } catch { complete = false; }
+      return { ...base, state: 'running' as const };
+    }));
+    for (const row of verified) if (row) rows.push(row);
+  }
+  return { rows, complete };
 }
 
 async function startTurn({

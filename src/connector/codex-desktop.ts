@@ -22,7 +22,7 @@ type DesktopMessage = {
   thinking?: unknown;
   imagePath?: string;
 };
-export type DesktopThreadStatus = { id: string; status: string };
+export type DesktopThreadStatus = { id: string; status: string; waitingOnApproval?: boolean };
 type ToolCall = { tool: string; arguments: JsonObject; callerThreadId: string; callId: string };
 type DesktopHostError = Error & { code?: string };
 
@@ -160,27 +160,42 @@ export class CodexDesktopClient {
     if (!caller) return [];
     // Background enrichment must tolerate a cold Desktop list without delaying
     // the session response. Capability probes still use the shorter deadline.
+    return (await this.listThreadPage(caller, { limit: Math.min(50, Math.max(1, Number(limit) || 50)) }, DEFAULT_TIMEOUT_MS)).threads;
+  }
+
+  listThreadHistory({ callerThreadId, cursor, timeoutMs }: {callerThreadId: string; cursor?: string; timeoutMs: number}) {
+    return this.listThreadPage(requireThreadId(callerThreadId), {
+      mode: 'history', source: 'codex', limit: 50, ...(cursor ? { cursor } : {}),
+    }, timeoutMs);
+  }
+
+  private async listThreadPage(caller: string, args: JsonObject, timeoutMs: number) {
     const result = await this.callTool({
       tool: 'list_threads',
-      arguments: { limit: Math.min(50, Math.max(1, Number(limit) || 50)) },
+      arguments: args,
       callerThreadId: caller,
       callId: `bridge-list-${randomUUID()}`,
-    }, { timeoutMs: DEFAULT_TIMEOUT_MS });
+    }, { timeoutMs });
     if (result?.success !== true) throw new Error('desktop_thread_list_failed');
     const payload = parseToolPayload(result);
+    // Older hosts may silently ignore history mode and return their recent list.
+    if (args.mode === 'history' && (!Array.isArray(payload.threads) || !Object.hasOwn(payload, 'nextCursor')
+        || (payload.nextCursor !== null && typeof payload.nextCursor !== 'string'))) throw new Error('desktop_thread_history_unavailable');
     const rows = [
       ...(Array.isArray(payload?.pinnedThreads) ? payload.pinnedThreads : []),
       ...(Array.isArray(payload?.threads) ? payload.threads : []),
     ];
-    return rows.filter((thread: JsonObject) => thread?.kind === 'codex' && thread?.id).map((thread: JsonObject) => ({
+    const threads: DesktopThreadStatus[] = rows.filter((thread: JsonObject) => thread?.kind === 'codex' && thread?.id).map((thread: JsonObject) => ({
       id: String(thread.id),
-      status: String(thread.status || 'unknown'),
+      status: String(thread.status?.type || thread.status || 'unknown'),
+      ...(Array.isArray(thread.status?.activeFlags) && { waitingOnApproval: thread.status.activeFlags.includes('waitingOnApproval') }),
     }));
+    return { threads, nextCursor: typeof payload.nextCursor === 'string' ? payload.nextCursor : null };
   }
 
-  async readThreadState({ threadId }: { threadId?: unknown }) {
+  async readThreadState({ threadId, timeoutMs }: { threadId?: unknown; timeoutMs?: number }) {
     const targetThreadId = requireThreadId(threadId);
-    const thread = await this.readThreadSnapshot(targetThreadId);
+    const thread = await this.readThreadSnapshot(targetThreadId, timeoutMs);
     const status = thread?.status;
     const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags.map(String) : [];
     return {
@@ -368,16 +383,18 @@ function parseToolPayload(result: JsonObject): JsonObject {
   throw new Error('desktop_thread_list_invalid');
 }
 
-export function mergeDesktopSessionStatuses<T extends { id: string; status?: string }>(
+export function mergeDesktopSessionStatuses<T extends { id: string; status?: string; waitingOnApproval?: boolean }>(
   sessions: T[], desktopThreads: DesktopThreadStatus[], locallyActiveThreadIds: string | Iterable<string> = [],
 ) {
-  const statuses = new Map((desktopThreads || []).map((thread) => [thread.id, thread.status]));
+  const statuses = new Map((desktopThreads || []).map((thread) => [thread.id, thread]));
   const active = new Set(typeof locallyActiveThreadIds === 'string' ? [locallyActiveThreadIds] : locallyActiveThreadIds);
   return (sessions || []).map((session) => {
     if (active.has(session.id)) return { ...session, status: 'active' };
-    return statuses.has(session.id)
-      ? { ...session, status: statuses.get(session.id) }
-      : session;
+    const desktop = statuses.get(session.id);
+    if (!desktop) return session;
+    const waitingOnApproval = desktop.waitingOnApproval ?? (session.waitingOnApproval === true &&
+      ['idle', 'completed', 'failed', 'error', 'notLoaded'].includes(desktop.status) ? false : session.waitingOnApproval);
+    return { ...session, status: desktop.status, ...(waitingOnApproval !== undefined && { waitingOnApproval }) };
   });
 }
 
