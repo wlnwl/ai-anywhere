@@ -1,8 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.ai.anywhere.localagentqa">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:label="Local Agent isolated QA">
+        <provider android:name="local.ai.anywhere.qa.FolderProvider" android:authorities="local.ai.anywhere.qa.documents"
+            android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
+        </provider>
         <service android:name="local.ai.anywhere.qa.MediaFixture" android:exported="true"/>
     </application>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentFolderSmoke" android:targetPackage="local.ai.anywhere" android:label="Android folder picker"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentDeviceSmoke" android:targetPackage="local.ai.anywhere" android:label="Local Agent diagnostic round trip"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMediaSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated Android media session"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentUiSmoke" android:targetPackage="local.ai.anywhere" android:label="Local Agent isolated QA"/>
@@ -10,4 +15,5 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentOrganizerSmoke" android:targetPackage="local.ai.anywhere" android:label="Local organizer Intent isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentContextSmoke" android:targetPackage="local.ai.anywhere" android:label="Context compression and memory search isolated QA"/>
 </manifest>

@@ -160,6 +160,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             finish(Activity.RESULT_OK, report);
         } catch (Throwable failure) {
             report.putBoolean("ok", false); report.putString("stage", stage);
+            if (failure instanceof CheckFailed) report.putString("check", failure.getMessage());
+            if (failure.getStackTrace().length > 0) report.putString("location", failure.getStackTrace()[0].toString());
             report.putString("error", failure.getClass().getSimpleName()); report.putInt("assertions", assertions);
             finish(Activity.RESULT_CANCELED, report);
         }
@@ -380,7 +382,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             require(manager != null, "memory manager reachable from current chat"); manager.performClick();
             find(latest(memoryUi).getWindow().getDecorView(), "添加记忆或资料").performClick();
             java.util.List<EditText> inputs = new java.util.ArrayList<>(); edits(latest(memoryUi).getWindow().getDecorView(), inputs);
-            require(inputs.size() == 2, "native memory title and content inputs");
+            require(inputs.size() == 3, "native memory title, content and optional search tags inputs");
             inputs.get(0).setText(title); inputs.get(1).setText(body);
             find(latest(memoryUi).getWindow().getDecorView(), "保存到本机").performClick();
             require(findPrefix(latest(memoryUi).getWindow().getDecorView(), "记忆 · " + title) != null, "memory saved through native editor");
@@ -512,10 +514,25 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             View entry = findPrefix(latest(local).getWindow().getDecorView(), "阅读 PDF");
             require(entry != null, "native PDF action visible"); entry.performClick(); return null;
         });
-        SystemClock.sleep(250);
-        require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK), "system PDF picker canceled through Back");
-        long deadline = SystemClock.uptimeMillis() + 4000;
-        while (!(Boolean) field(activity, "foreground") && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+        long openedBy = SystemClock.uptimeMillis() + 10000;
+        boolean pickerVisible = false;
+        do {
+            android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+            pickerVisible = root != null && String.valueOf(root.getPackageName()).endsWith(".documentsui");
+            if (!pickerVisible) SystemClock.sleep(50);
+        } while (!pickerVisible && SystemClock.uptimeMillis() < openedBy);
+        require(pickerVisible, "system PDF picker is the foreground window before pressing Back");
+        // DocumentsUI may remember a nested folder visited by an earlier picker. Back first climbs
+        // that provider's directory tree. Never send Back once the selected file picker has closed.
+        for (int step = 0; step < 12; step++) {
+            if (ui(() -> (Boolean) field(activity, "foreground"))) break;
+            android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+            if (root == null || !String.valueOf(root.getPackageName()).endsWith(".documentsui")) break;
+            require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK), "Android picker accepts Back");
+            SystemClock.sleep(300);
+        }
+        long deadline = SystemClock.uptimeMillis() + 8000;
+        while (!ui(() -> (Boolean) field(activity, "foreground")) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
         waitForIdleSync();
         require((Boolean) field(activity, "foreground"), "chat foreground after PDF picker cancel");
         require(draft.equals(((EditText) field(local, "input")).getText().toString()), "PDF picker cancel leaves draft unchanged");
@@ -587,7 +604,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         java.util.List<?> sheets = (java.util.List<?>) field(owner, "sheets");
         return (Dialog) field(sheets.get(sheets.size()-1), "dialog");
     }
-    private synchronized void require(boolean value, String why) { if (!value) throw new IllegalStateException(why); assertions++; }
+    private static final class CheckFailed extends IllegalStateException { CheckFailed(String why) { super(why); } }
+    private synchronized void require(boolean value, String why) { if (!value) throw new CheckFailed(why); assertions++; }
     private static Object field(Object object, String name) throws Exception { Field field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object); }
     private static Method method(Object object, String name, Class<?>... args) throws Exception { Method method = object.getClass().getDeclaredMethod(name, args); method.setAccessible(true); return method; }
     private <T> T ui(Callable<T> action) throws Exception {

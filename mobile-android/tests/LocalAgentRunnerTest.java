@@ -67,7 +67,180 @@ public final class LocalAgentRunnerTest {
         checkpointCancellation();
         checkpointDuplicateEffect();
         taskCenterLifecycle();
+        contextCompression();
+        contextAfterToolLoop();
+        contextOverflow();
         System.out.println("LocalAgentRunnerTest: " + assertions + " assertions passed (actual loopback HTTP, no device or external model)");
+    }
+
+    private static void contextCompression() throws Exception {
+        BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream(); ImageIO.write(image, "jpeg", encoded);
+        String imageData = java.util.Base64.getEncoder().encodeToString(encoded.toByteArray());
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            JSONArray history = LocalAgentContextTest.history(110, 5000);
+            JSONObject previousCall = tool("old_effect", "open_phone_screen", "{\"screen\":\"battery\"}");
+            JSONObject previous = new JSONObject().put("role", "assistant").put("content", repeat('o', 6000)).put("tool_calls", new JSONArray().put(previousCall));
+            if (config == ANTHROPIC) previous.put("_localAnthropic", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("content", new JSONArray().put(new JSONObject().put("type", "text").put("text", repeat('o', 6000)))
+                            .put(new JSONObject().put("type", "thinking").put("thinking", "opaque").put("signature", "old-signature"))
+                            .put(new JSONObject().put("type", "tool_use").put("id", "old_effect").put("name", "open_phone_screen").put("input", new JSONObject().put("screen", "battery")))));
+            if (config == GEMINI) previous.put("_localGemini", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("parts", new JSONArray().put(new JSONObject().put("text", repeat('o', 6000)))
+                            .put(new JSONObject().put("functionCall", new JSONObject().put("name", "open_phone_screen").put("args", new JSONObject().put("screen", "battery")).put("id", "old_effect")).put("thoughtSignature", "old-signature"))));
+            if (config == RESPONSES) previous.put("_localResponses", new JSONObject().put("endpoint", config.endpoint).put("model", config.model)
+                    .put("reasoning", new JSONArray().put(new JSONObject().put("type", "reasoning").put("encrypted_content", "old-signature"))));
+            JSONArray full = user("旧操作已结束").put(previous).put(new JSONObject().put("role", "tool").put("tool_call_id", "old_effect")
+                    .put("content", "用户已拒绝 " + repeat('r', 6000) + " 失败结束"));
+            for (int i = 0; i < history.length(); i++) full.put(history.get(i));
+            full.put(new JSONObject().put("role", "user").put("content", "CURRENT_QUESTION 看图片并读内存，不重做旧操作")
+                    .put("_localQueueReceipt", "local-only-receipt")
+                    .put("_localImage", new JSONObject().put("mimeType", "image/jpeg").put("width", 1).put("height", 1).put("data", imageData)));
+            String original = full.toString();
+            check(original.getBytes(StandardCharsets.UTF_8).length > 512 * 1024, "long source exceeds former 512 KiB admission limit");
+            java.io.File folder = java.nio.file.Files.createTempDirectory("agent-context-http-").toFile();
+            LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey()));
+            Tools tools = new Tools();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                String body = request.toString();
+                check(body.contains(LocalAgentContext.MARKER) && body.contains("CURRENT_QUESTION"), config.provider + " actual payload compressed with current question");
+                check(body.contains("PRIVATE_SYSTEM") && body.contains("旧操作已结束") && body.contains("question 109"), "all current system and user text retained");
+                check(body.replace("\\/", "/").contains(imageData), "actual selected JPEG retained alongside compressed text");
+                check(body.contains("old_effect") && body.contains("用户已拒绝") && body.contains("失败结束"), "earlier tool call/result and actual negative outcome retained");
+                check(!body.contains("_localQueueReceipt") && !body.contains("local-only-receipt"), "local queue metadata never becomes summary/model text");
+                if (config != CONFIG) check(body.contains("old-signature"), "native opaque signature retained in same provider");
+                if (index == 0) reply(exchange, providerTool(config, "new_read", "", "read_device_status"));
+                else {
+                    check(body.contains("2048 MiB"), "new tool result remains exact");
+                    reply(exchange, providerFinal(config, "压缩后完成"));
+                }
+            })) {
+                Capture capture = new Capture(); server.runner(config, tools, 4000, 15000).run(full, capture, store, "long_context", "CURRENT_QUESTION"); capture.await();
+                check(capture.error == null && capture.result != null && capture.result.text.equals("压缩后完成"), config.provider + " long context completes");
+                check(tools.names.equals(Arrays.asList("read_device_status")), "history side effect never replayed");
+                check(full.toString().equals(original), "caller history unchanged");
+                check(capture.result.messages.getJSONObject(1).getString("content").length() == 6000, "result contains full old assistant text");
+                check(!capture.result.messages.toString().contains(LocalAgentContext.MARKER), "compressed excerpts never replace full local history");
+                LocalAgentCheckpoint.Snapshot saved = store.load("long_context");
+                check(saved.stage.equals("COMPLETE") && saved.messages().length() > 200, "full >200-message history survives encrypted checkpoint");
+                check(saved.messages().getJSONObject(1).getString("content").length() == 6000, "checkpoint retains full old assistant text");
+                check(!saved.messages().toString().contains("PRIVATE_SYSTEM") && !saved.messages().toString().replace("\\/", "/").contains(imageData), "checkpoint still strips temporary memory and image payload");
+                check(capture.statuses.stream().anyMatch(s -> s.startsWith("已压缩")), "visible compression status delivered");
+            }
+        }
+    }
+
+    private static void contextAfterToolLoop() throws Exception {
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            JSONArray history = LocalAgentContextTest.history(20, 4000).put(new JSONObject().put("role", "user").put("content", "CURRENT_LOOP"));
+            Tools tools = new Tools() {
+                @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation cancellation) throws Exception {
+                    super.execute(name, arguments, cancellation); return "ACTUAL_NEW_RESULT " + repeat('z', 15000);
+                }
+            };
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                String body = request.toString();
+                if (index == 0) {
+                    check(!body.contains(LocalAgentContext.MARKER), "first request below trigger stays exact");
+                    reply(exchange, providerTool(config, "loop_read", repeat('n', 60000), "read_device_status"));
+                } else {
+                    check(body.contains(LocalAgentContext.MARKER) && body.contains("CURRENT_LOOP"), "tool loop crossing threshold is compressed before next request");
+                    check(body.contains(repeat('n', 60000)) && body.contains("ACTUAL_NEW_RESULT " + repeat('z', 15000)), "newest full assistant/tool sequence stays exact");
+                    reply(exchange, providerFinal(config, "循环后完成"));
+                }
+            })) {
+                Capture capture = new Capture(); server.runner(config, tools, 4000, 15000).run(history, capture); capture.await();
+                check(capture.result != null && tools.names.size() == 1 && server.requests.get() == 2, config.provider + " compression does not add model/tool rounds");
+                check(capture.result.messages.getJSONObject(2).getString("content").length() > 4000, "full history survives tool-loop compression");
+            }
+        }
+    }
+
+    private static void contextOverflow() throws Exception {
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            AtomicInteger firstBytes = new AtomicInteger();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                if (index == 0) {
+                    firstBytes.set(request.toString().length());
+                    String message = config == ANTHROPIC ? "prompt is too long: 10000 tokens" : config == GEMINI ? "The input token count (10000) exceeds the maximum number of tokens allowed (8000)." : "Maximum context length exceeded";
+                    send(exchange, 400, "application/json", new JSONObject().put("error", new JSONObject().put("code", config == CONFIG || config == RESPONSES ? "context_length_exceeded" : "invalid_request_error").put("message", message)).toString());
+                } else {
+                    check(index == 1 && request.toString().length() < firstBytes.get(), "overflow retry once with actually smaller request");
+                    check(request.toString().contains("CURRENT_OVERFLOW"), "retry keeps current question");
+                    reply(exchange, providerFinal(config, "更小上下文完成"));
+                }
+            })) {
+                Capture capture = new Capture(); Tools tools = new Tools();
+                server.runner(config, tools, 4000, 15000).run(LocalAgentContextTest.history(4, 8000).put(new JSONObject().put("role", "user").put("content", "CURRENT_OVERFLOW")), capture); capture.await();
+                check(capture.result != null && server.requests.get() == 2 && tools.names.isEmpty(), "explicit overflow safe retry works in " + config.provider);
+            }
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}"))) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(LocalAgentContextTest.history(4, 8000), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && server.requests.get() == 2, "second overflow stops; never loops");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json", "{\"error\":{\"message\":\"max_tokens is invalid\"}}"))) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(LocalAgentContextTest.history(4, 8000), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.HTTP && server.requests.get() == 1, "ordinary parameter error never context-retried");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { throw new AssertionError("pinned overflow must fail before HTTP"); })) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(user(repeat('问', 34000)), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && capture.error.message.contains("原记录没有删除") && server.requests.get() == 0, "pinned content capacity reports explicit non-destructive failure");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}"))) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(user("只有当前问题，没有可缩短的历史"), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && server.requests.get() == 1, "no retry unless an actually smaller request exists");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            if (index == 0) reply(exchange, toolReply(new JSONArray().put(tool("once", "open_phone_screen", "{}"))));
+            else if (index == 1) send(exchange, 400, "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}");
+            else {
+                check(index == 2 && request.toString().contains("用户确认打开电池设置"), "retry after completed effect preserves actual receipt");
+                reply(exchange, finalReply("不重复操作"));
+            }
+        })) {
+            Capture capture = new Capture(); Tools tools = new Tools(); server.runner(tools).run(LocalAgentContextTest.history(4, 8000), capture); capture.await();
+            check(capture.result != null && tools.names.equals(Arrays.asList("open_phone_screen")) && server.requests.get() == 3, "context retry never replays already executed effect");
+        }
+        AtomicReference<LocalAgentRunner.Call> active = new AtomicReference<>(); CountDownLatch assigned = new CountDownLatch(1);
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(assigned.await(2, TimeUnit.SECONDS), "cancel fixture call assigned");
+            send(exchange, 400, "application/json", "{\"error\":{\"code\":\"context_length_exceeded\"}}");
+        })) {
+            Capture capture = new Capture(); Tools tools = new Tools();
+            active.set(server.runner(tools).run(LocalAgentContextTest.history(4, 8000), new LocalAgentRunner.Listener() {
+                public void onStatus(String text) { capture.onStatus(text); if (text.contains("重试一次")) active.get().cancel(); }
+                public void onComplete(LocalAgentRunner.Result result) { capture.onComplete(result); }
+                public void onError(LocalAgentRunner.Failure failure) { capture.onError(failure); }
+            })); assigned.countDown(); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CANCELLED && server.requests.get() == 1 && tools.names.isEmpty(), "cancel between overflow and retry prevents follow-up HTTP/tools");
+        }
+    }
+
+    private static JSONObject providerTool(LocalAgentRunner.Config config, String id, String text, String name) throws Exception {
+        if (config == ANTHROPIC) {
+            JSONArray parts = new JSONArray(); if (!text.isEmpty()) parts.put(new JSONObject().put("type", "text").put("text", text));
+            parts.put(new JSONObject().put("type", "tool_use").put("id", id).put("name", name).put("input", new JSONObject()));
+            return nativeReply(parts, "tool_use");
+        }
+        if (config == GEMINI) {
+            JSONArray parts = new JSONArray(); if (!text.isEmpty()) parts.put(new JSONObject().put("text", text));
+            parts.put(new JSONObject().put("functionCall", new JSONObject().put("id", id).put("name", name).put("args", new JSONObject())).put("thoughtSignature", "new-signature"));
+            return geminiReply(parts, "STOP");
+        }
+        if (config == RESPONSES) {
+            JSONArray parts = new JSONArray(); if (!text.isEmpty()) parts.put(responseText(text));
+            return responsesReply(parts.put(responseCall(id, name, "{}")));
+        }
+        JSONObject result = toolReply(new JSONArray().put(tool(id, name, "{}")));
+        result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").put("content", text);
+        return result;
+    }
+    private static JSONObject providerFinal(LocalAgentRunner.Config config, String text) throws Exception {
+        if (config == ANTHROPIC) return nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", text)), "end_turn");
+        if (config == GEMINI) return geminiReply(new JSONArray().put(new JSONObject().put("text", text)), "STOP");
+        if (config == RESPONSES) return responsesReply(new JSONArray().put(responseText(text)));
+        return finalReply(text);
     }
 
     private static void checkpointRecovery() throws Exception {
@@ -119,7 +292,8 @@ public final class LocalAgentRunnerTest {
                     server.runner(other, tools, 2000, 10000).resume(saved, mismatch, restarted); mismatch.await();
                     check(mismatch.error.code == LocalAgentRunner.Code.CONFIG && server.requests.get() == 2, "provider endpoint mismatch refuses before HTTP or tools");
                     Capture resumed = new Capture(); server.runner(config, tools, 2000, 10000).resume(saved, resumed, restarted); resumed.await();
-                    check(resumed.error == null && resumed.result.text.equals("恢复完成") && tools.names.size() == 1, "manual recovery completes without replaying finished device action");
+                    check(resumed.error == null && resumed.result.text.equals("恢复完成") && tools.names.size() == 1, "manual recovery completes without replaying finished device action: "
+                            + (resumed.error == null ? "success" : resumed.error.code + " " + resumed.error.message));
                     LocalAgentCheckpoint.Snapshot complete = new LocalAgentCheckpoint(folder, codec).load(id);
                     check(complete.stage.equals("COMPLETE") && complete.canResume(), "final answer checkpoint exists before UI acknowledgement");
                     Capture restored = new Capture(); server.runner(config, tools, 2000, 10000).resume(complete, restored, new LocalAgentCheckpoint(folder, codec)); restored.await();

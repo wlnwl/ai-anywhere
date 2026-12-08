@@ -63,7 +63,7 @@ final class LocalAgentCheckpoint {
                     || !taskId.matches("[A-Za-z0-9_-]{1,100}") || userText.length() > 64000
                     || !(stage.equals("READY") || stage.equals("TOOL_RUNNING") || stage.equals("TOOL_DONE") || stage.equals("COMPLETE"))
                     || completedTools < 0 || executedTools < completedTools || executedTools > LocalAgentRunner.MAX_TOOLS
-                    || rounds < 0 || rounds > LocalAgentRunner.MAX_ROUNDS || data.getJSONArray("messages").length() > 200) {
+                    || rounds < 0 || rounds > LocalAgentRunner.MAX_ROUNDS || data.getJSONArray("messages").length() > LocalAgentContext.MAX_LOCAL_MESSAGES + 64) {
                 throw new JSONException("Invalid task checkpoint");
             }
         }
@@ -240,7 +240,7 @@ final class LocalAgentCheckpoint {
         return history;
     }
 
-    static boolean readOnly(String name) { return name.equals("read_device_status") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders"); }
+    static boolean readOnly(String name) { return name.equals("read_device_status") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders") || name.equals("choose_document_folder") || name.equals("list_folder_entries") || name.equals("read_folder_text") || name.equals("search_folder_text"); }
     static boolean readOnly(String name, JSONObject arguments) { return readOnly(name) || (name.equals("use_clock_tab") && arguments.optString("action").equals("list")); }
     static String operation(String name, JSONObject arguments) throws JSONException { return name + ":" + canonical(arguments); }
     private static String canonical(Object value) throws JSONException {

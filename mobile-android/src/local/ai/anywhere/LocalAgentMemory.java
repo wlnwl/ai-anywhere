@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -22,6 +23,7 @@ import java.util.UUID;
 /** Explicit user-written memory. Every stored field is encrypted; selection is owned by the chat. */
 final class LocalAgentMemory {
     static final int MAX_ITEMS = 64, MAX_TITLE = 80, MAX_CONTENT = 6000, MAX_SELECTION = 12, MAX_CONTEXT = 12000;
+    static final int MAX_KEYWORDS = 8, MAX_KEYWORD = 24;
     private static final int MAX_BYTES = 1_500_000;
     interface Codec {
         byte[] encrypt(byte[] plain) throws IOException, GeneralSecurityException;
@@ -35,10 +37,12 @@ final class LocalAgentMemory {
     }
     static final class Entry {
         final String id, title, content;
+        final List<String> keywords;
         final Kind kind;
         final long createdAt, updatedAt;
-        Entry(String id, Kind kind, String title, String content, long createdAt, long updatedAt) {
+        Entry(String id, Kind kind, String title, String content, List<String> keywords, long createdAt, long updatedAt) {
             this.id = id; this.kind = kind; this.title = title; this.content = content;
+            this.keywords = Collections.unmodifiableList(new ArrayList<>(keywords));
             this.createdAt = createdAt; this.updatedAt = updatedAt;
         }
     }
@@ -56,6 +60,10 @@ final class LocalAgentMemory {
         return Collections.unmodifiableList(entries);
     }
     synchronized Entry save(String id, Kind kind, String title, String content) throws IOException {
+        return save(id, kind, title, content, null);
+    }
+    /** A null keyword list preserves old tags for callers predating the search UI. */
+    synchronized Entry save(String id, Kind kind, String title, String content, List<String> keywords) throws IOException {
         if (kind == null) throw new IllegalArgumentException("请选择记忆或个人资料");
         title = text(title, MAX_TITLE, "标题"); content = text(content, MAX_CONTENT, "内容");
         Map<String, Entry> entries = read();
@@ -68,8 +76,40 @@ final class LocalAgentMemory {
             if (old == null) throw new IllegalArgumentException("这条内容已被忘记，请重新创建");
         }
         long now = System.currentTimeMillis();
-        Entry entry = new Entry(id, kind, title, content, old == null ? now : old.createdAt, now);
+        List<String> tags = keywords == null ? old == null ? Collections.emptyList() : old.keywords : checkedKeywords(keywords);
+        Entry entry = new Entry(id, kind, title, content, tags, old == null ? now : old.createdAt, now);
         entries.put(id, entry); write(entries); return entry;
+    }
+    /** Pure in-memory search. It builds no persisted index and never changes selection or ordering. */
+    static List<Entry> filter(List<Entry> entries, String query, Kind kind, Set<String> selected, boolean onlySelected) {
+        String normalized = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String[] terms = normalized.isEmpty() ? new String[0] : normalized.split("[\\s\\p{Z}]+");
+        List<Entry> matches = new ArrayList<>();
+        for (Entry entry : entries) {
+            if (kind != null && entry.kind != kind) continue;
+            if (onlySelected && (selected == null || !selected.contains(entry.id))) continue;
+            String searchable = (entry.title + "\n" + entry.content + "\n" + String.join("\n", entry.keywords)).toLowerCase(Locale.ROOT);
+            boolean found = true;
+            for (String term : terms) if (!searchable.contains(term)) { found = false; break; }
+            if (found) matches.add(entry);
+        }
+        return Collections.unmodifiableList(matches);
+    }
+    static List<String> parseKeywords(String value) {
+        String source = value == null ? "" : value.trim();
+        if (source.isEmpty()) return Collections.emptyList();
+        List<String> values = new ArrayList<>();
+        for (String word : source.split("[,，;；\\s\\p{Z}]+")) if (!word.isEmpty()) values.add(word);
+        return checkedKeywords(values);
+    }
+    private static List<String> checkedKeywords(List<String> values) {
+        Map<String, String> distinct = new LinkedHashMap<>();
+        for (String value : values) {
+            String keyword = text(value, MAX_KEYWORD, "每个检索标签");
+            distinct.putIfAbsent(keyword.toLowerCase(Locale.ROOT), keyword);
+        }
+        if (distinct.size() > MAX_KEYWORDS) throw new IllegalArgumentException("最多填写 " + MAX_KEYWORDS + " 个检索标签");
+        return Collections.unmodifiableList(new ArrayList<>(distinct.values()));
     }
     synchronized boolean forget(String id) throws IOException {
         requireId(id);
@@ -121,8 +161,13 @@ final class LocalAgentMemory {
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject row = rows.getJSONObject(i);
                 String id = row.getString("id"); requireId(id);
+                List<String> keywords = new ArrayList<>();
+                if (row.has("keywords")) {
+                    JSONArray tags = row.getJSONArray("keywords");
+                    for (int j = 0; j < tags.length(); j++) keywords.add(tags.getString(j));
+                }
                 Entry entry = new Entry(id, Kind.valueOf(row.getString("kind")), text(row.getString("title"), MAX_TITLE, "标题"),
-                        text(row.getString("content"), MAX_CONTENT, "内容"), row.getLong("createdAt"), row.getLong("updatedAt"));
+                        text(row.getString("content"), MAX_CONTENT, "内容"), checkedKeywords(keywords), row.getLong("createdAt"), row.getLong("updatedAt"));
                 if (entry.createdAt < 0 || entry.updatedAt < 0 || entries.put(id, entry) != null) throw new IOException("本机记忆含无效条目，原文件已保留");
             }
         } catch (JSONException | IllegalArgumentException error) { throw new IOException("本机记忆格式无法读取，原文件已保留", error); }
@@ -133,7 +178,7 @@ final class LocalAgentMemory {
         try {
             JSONArray rows = new JSONArray();
             for (Entry entry : entries.values()) rows.put(new JSONObject().put("id", entry.id).put("kind", entry.kind.name())
-                    .put("title", entry.title).put("content", entry.content).put("createdAt", entry.createdAt).put("updatedAt", entry.updatedAt));
+                    .put("title", entry.title).put("content", entry.content).put("keywords", new JSONArray(entry.keywords)).put("createdAt", entry.createdAt).put("updatedAt", entry.updatedAt));
             byte[] plain = new JSONObject().put("version", 1).put("items", rows).toString().getBytes(StandardCharsets.UTF_8);
             if (plain.length > MAX_BYTES - 128) throw new IllegalArgumentException("本机记忆内容过多，请缩短内容");
             encrypted = codec.encrypt(plain);

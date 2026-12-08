@@ -8,6 +8,9 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import org.json.JSONArray;
@@ -102,12 +105,74 @@ public final class LocalAgentMemoryTest {
             reject(() -> LocalAgentMemoryCipher.open(changedHeader, goodKey), GeneralSecurityException.class, "Wrong envelope version rejected");
             reject(() -> LocalAgentMemoryCipher.open(new byte[5], goodKey), GeneralSecurityException.class, "Truncated ciphertext rejected");
             reject(() -> LocalAgentMemoryCipher.open(null, goodKey), GeneralSecurityException.class, "Missing ciphertext rejected");
+            searchAndSelection(root.resolve("search"));
             System.out.println("LocalAgentMemoryTest passed (" + checks + " checks; real AES-GCM, fictional data)");
         } finally {
             try (java.util.stream.Stream<Path> paths = Files.walk(root)) {
                 for (Path path : (Iterable<Path>) paths.sorted(java.util.Comparator.reverseOrder())::iterator) Files.delete(path);
             }
         }
+    }
+    private static void searchAndSelection(Path root) throws Exception {
+        FakeKeystore codec = new FakeKeystore();
+        LocalAgentMemory memory = new LocalAgentMemory(root.toFile(), codec);
+        LocalAgentMemory.Entry food = memory.save(null, LocalAgentMemory.Kind.MEMORY, "午餐偏好", "虚构用户喜欢无辣清淡，常喝 Indigo Tea。",
+                LocalAgentMemory.parseKeywords("，餐饮,清淡 INDIGO;餐饮 indigo"));
+        LocalAgentMemory.Entry profile = memory.save(null, LocalAgentMemory.Kind.PROFILE, "虚构资料", "示例居住地位于河西。", LocalAgentMemory.parseKeywords("出行，常住地"));
+        LocalAgentMemory.Entry tasks = memory.save(null, LocalAgentMemory.Kind.MEMORY, "工作偏好", "虚构用户偏好先给结论。", Collections.emptyList());
+        List<LocalAgentMemory.Entry> entries = memory.list();
+        Set<String> selected = new LinkedHashSet<>(Arrays.asList(food.id, profile.id));
+        Set<String> selectedBefore = new LinkedHashSet<>(selected);
+        Path file = root.resolve("local-agent-memory/memory.bin");
+        byte[] encrypted = Files.readAllBytes(file);
+        check(food.keywords.equals(Arrays.asList("餐饮", "清淡", "INDIGO")), "Tags split comma/whitespace and de-duplicate case-insensitively");
+        check(LocalAgentMemory.parseKeywords(" , ； ").isEmpty(), "Optional empty tag delimiters mean no tags");
+        check(new LocalAgentMemory(root.toFile(), codec).list().stream().filter(e -> e.id.equals(food.id)).findFirst().get().keywords.equals(food.keywords), "Tags survive encrypted storage reload");
+        check(!new String(encrypted, StandardCharsets.UTF_8).contains("餐饮") && !new String(encrypted, StandardCharsets.UTF_8).contains("INDIGO"), "Tag plaintext is absent from stored file");
+        check(LocalAgentMemory.filter(entries, "", null, selected, false).equals(entries), "Empty search restores all in original recent-update order");
+        check(ids(LocalAgentMemory.filter(entries, "午餐", null, selected, false)).equals(Collections.singleton(food.id)), "Title substring search");
+        check(ids(LocalAgentMemory.filter(entries, "无辣", null, selected, false)).equals(Collections.singleton(food.id)), "Chinese body substring search");
+        check(ids(LocalAgentMemory.filter(entries, "iNdIgO tea", null, selected, false)).equals(Collections.singleton(food.id)), "Body search ignores English case and accepts multiple terms");
+        check(ids(LocalAgentMemory.filter(entries, "午餐 tea", null, selected, false)).equals(Collections.singleton(food.id)), "All whitespace terms may match across title and body");
+        check(ids(LocalAgentMemory.filter(entries, "餐饮 tea", null, selected, false)).equals(Collections.singleton(food.id)), "Local tags participate in search");
+        check(LocalAgentMemory.filter(entries, "餐饮 河西", null, selected, false).isEmpty(), "Terms must all match the same entry");
+        check(LocalAgentMemory.filter(entries, "no-such-fictional-record", null, selected, false).isEmpty(), "No matching entry does not fall back to every memory");
+        check(ids(LocalAgentMemory.filter(entries, "", LocalAgentMemory.Kind.PROFILE, selected, false)).equals(Collections.singleton(profile.id)), "Profile type filter");
+        check(ids(LocalAgentMemory.filter(entries, "", LocalAgentMemory.Kind.MEMORY, selected, false)).equals(new LinkedHashSet<>(Arrays.asList(food.id, tasks.id))), "Memory type filter");
+        check(ids(LocalAgentMemory.filter(entries, "", null, selected, true)).equals(selected), "Only-selected uses exact IDs across types");
+        check(ids(LocalAgentMemory.filter(entries, "常住地", LocalAgentMemory.Kind.PROFILE, selected, true)).equals(Collections.singleton(profile.id)), "Text, type and selected filters combine");
+        check(LocalAgentMemory.filter(entries, "", null, Collections.emptySet(), true).isEmpty(), "Selected-only with no choice is empty");
+        check(selected.equals(selectedBefore), "Changing search and filters never mutates current choice");
+        check(Arrays.equals(encrypted, Files.readAllBytes(file)), "Search does not rewrite private storage or create an index");
+        try (java.util.stream.Stream<Path> files = Files.list(file.getParent())) { check(files.count() == 1, "No plaintext index, search history or sidecar is written"); }
+        Locale previous = Locale.getDefault();
+        try { Locale.setDefault(new Locale("tr", "TR")); check(!LocalAgentMemory.filter(entries, "INDIGO", null, selected, false).isEmpty(), "Search lowercasing is stable across device locale"); }
+        finally { Locale.setDefault(previous); }
+        reject(() -> LocalAgentMemory.filter(entries, "", null, selected, false).clear(), UnsupportedOperationException.class, "Search results cannot mutate storage snapshot");
+        reject(() -> food.keywords.add("mutate"), UnsupportedOperationException.class, "Tag lists are immutable");
+        reject(() -> LocalAgentMemory.parseKeywords(repeat('签', 25)), IllegalArgumentException.class, "Per-tag limit");
+        reject(() -> LocalAgentMemory.parseKeywords("1 2 3 4 5 6 7 8 9"), IllegalArgumentException.class, "Tag-count limit");
+        reject(() -> LocalAgentMemory.parseKeywords("bad\0tag"), IllegalArgumentException.class, "Invalid tag character rejected");
+        LocalAgentMemory.Entry updated = memory.save(food.id, food.kind, "午餐新偏好", "虚构用户现在喜欢面条。");
+        check(updated.keywords.equals(food.keywords), "Legacy four-argument editor preserves existing tags");
+        check(LocalAgentMemory.filter(memory.list(), "tea", null, selected, false).isEmpty(), "Edited body no longer matches old text after refresh");
+        check(memory.context(selected).contains("喜欢面条") && !memory.context(selected).contains("Indigo Tea"), "Selected ID reads the edited current content at send time");
+        memory.save(food.id, food.kind, updated.title, updated.content, Collections.emptyList());
+        check(LocalAgentMemory.filter(memory.list(), "餐饮", null, selected, false).isEmpty(), "Explicitly clearing tags removes old tag search match");
+        memory.forget(profile.id);
+        check(ids(LocalAgentMemory.filter(memory.list(), "", null, selected, true)).equals(Collections.singleton(food.id)), "Deleted selected item is absent from refreshed selected results");
+        check(!memory.context(selected).contains("河西"), "A deleted ID never sends stale private content");
+        JSONObject legacy = new JSONObject(new String(codec.decrypt(Files.readAllBytes(file)), StandardCharsets.UTF_8));
+        JSONArray rows = legacy.getJSONArray("items");
+        for (int i = 0; i < rows.length(); i++) rows.getJSONObject(i).remove("keywords");
+        Files.write(file, codec.encrypt(legacy.toString().getBytes(StandardCharsets.UTF_8)));
+        check(memory.list().size() == 2 && memory.list().stream().allMatch(e -> e.keywords.isEmpty()), "Existing version-one encrypted files without tags remain readable");
+        check(!LocalAgentMemory.filter(memory.list(), "面条", null, selected, false).isEmpty(), "Legacy records are searchable without migration or rewrite");
+        memory.forgetAll();
+        check(LocalAgentMemory.filter(memory.list(), "", null, selected, true).isEmpty(), "Forget-all leaves no search or selected cache after refresh");
+    }
+    private static Set<String> ids(List<LocalAgentMemory.Entry> entries) {
+        Set<String> ids = new LinkedHashSet<>(); for (LocalAgentMemory.Entry entry : entries) ids.add(entry.id); return ids;
     }
     private static final class FakeKeystore implements LocalAgentMemory.Codec {
         SecretKey key; boolean failEncrypt; int cleared;

@@ -28,7 +28,7 @@ public final class LocalAgentToolCatalogTest {
             require(schema.getJSONObject("properties").length() == schema.getJSONArray("required").length());
         }
         require(names.containsAll(Arrays.asList("read_device_status","read_clock","set_alarm","set_timer",
-                "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document")));
+                "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text")));
         require(LocalAgentToolCatalog.alarmMinutes("00:00") == 0 && LocalAgentToolCatalog.alarmMinutes("23:59") == 1439);
         rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.alarmMinutes("24:00"));
         require(LocalAgentToolCatalog.timerSeconds("86400") == 86400);

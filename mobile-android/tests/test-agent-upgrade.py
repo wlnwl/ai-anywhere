@@ -43,6 +43,8 @@ def main():
     run("LocalAgentUiSmoke")
     run("LocalAgentDeviceSmoke")
     run("LocalAgentMediaSmoke")
+    run("LocalAgentFolderSmoke")
+    run("LocalAgentContextSmoke")
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
     run("LocalAgentTaskCenterSmoke")

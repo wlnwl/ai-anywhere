@@ -42,6 +42,10 @@ final class LocalAgentToolCatalog {
                     .put(tool("compose_email", "打开电子邮件草稿。收件人和发送由用户在邮件应用内决定。", "subject,body", null))
                     .put(tool("open_web_page", "在浏览器中打开用户确认的 HTTPS 网页。", "url", null))
                     .put(tool("pick_text_document", "让用户选择一个 UTF-8 纯文本文件，最多 16 KiB；所选文本会发给本轮模型。", null, null))
+                    .put(tool("choose_document_folder", "请用户通过系统选择本轮可读取的资料文件夹，返回首批子项。仅限当前提问的工具循环。", null, null))
+                    .put(tool("list_folder_entries", "列出已选资料文件夹或其子目录的条目。folder 使用刚返回的目录编号，offset 从字符串 0 开始或使用 next_offset。", "folder,offset", null))
+                    .put(tool("read_folder_text", "读取本轮已列出文件的 UTF-8 正文。file 使用返回的文件编号，offset 使用字符串 0 或上页 next_offset。", "file,offset", null))
+                    .put(tool("search_folder_text", "在本轮已选目录及子目录的 UTF-8 文本中搜索区分大小写的单行字面关键词（非正则，最长128字符）。folder为返回的目录编号；cursor以字符串0开始，再用next_cursor并保持目录/关键词不变。每页最多8个文件、每文件前64 KiB、20条带行号短片段。partial=true只代表局部覆盖，必须说明限制；可继续游标或用read_folder_text核对受限文件。", "folder,keyword,cursor", null))
                     .put(tool("save_text_document", "请用户选位置保存 UTF-8 文本；content 为正文，filename 为建议的纯文本文件名。", "filename,content", null));
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
     }

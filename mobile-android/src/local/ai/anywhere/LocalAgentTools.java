@@ -26,11 +26,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private final MainActivity activity;
     private Pending pending;
     private volatile DiagnosticTurn diagnostic;
+    private volatile FolderTurn folderTurn = new FolderTurn();
     // Give successive pickers distinct IDs so delayed responses cannot settle another request.
     private static int nextPickerId = 0x4000;
 
     LocalAgentTools(MainActivity activity) { this.activity = activity; }
     void beginTurn(String userMessage) {
+        folderTurn = new FolderTurn();
         diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;
     }
     public JSONArray definitions() {
@@ -43,6 +45,23 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
 
     public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
         cancellation.throwIfCancelled();
+        FolderTurn selectedTurn = folderTurn;
+        if ("search_folder_text".equals(name)) {
+            if (selectedTurn.folder == null) return "本轮还没有文件夹。请先用 choose_document_folder 让用户选取。";
+            String folder = LocalAgentToolCatalog.string(args, "folder", 64);
+            String keyword = LocalAgentToolCatalog.string(args, "keyword", 128);
+            String cursor = LocalAgentToolCatalog.string(args, "cursor", 64);
+            CancellationSignal query = new CancellationSignal(); cancellation.onCancel(query::cancel);
+            try { cancellation.throwIfCancelled(); return selectedTurn.folder.search(folder, keyword, cursor, query, cancellation); }
+            finally { cancellation.onCancel(null); }
+        }
+        if ("list_folder_entries".equals(name) || "read_folder_text".equals(name)) {
+            if (selectedTurn.folder == null) return "本轮还没有文件夹。请先用 choose_document_folder 让用户选取。";
+            boolean list = "list_folder_entries".equals(name);
+            String handle = LocalAgentToolCatalog.string(args, list ? "folder" : "file", 64);
+            int offset = LocalAgentFolder.offset(LocalAgentToolCatalog.string(args, "offset", 8));
+            return folderResult(selectedTurn.folder, handle, offset, list, cancellation);
+        }
         if ("read_clock".equals(name)) return java.time.ZonedDateTime.now().toString();
         if ("read_media_status".equals(name)) return LocalAgentMedia.status(activity);
         if ("read_device_status".equals(name)) {
@@ -122,6 +141,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                         .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
                         .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end);
                 request.detail = "打开日历草稿「" + title + "」。时间为 " + args.getString("start") + " 至 " + args.getString("end") + "。请在日历中核对并保存。";
+                break;
+            case "choose_document_folder":
+                request.intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                request.detail = "请选择本次提问可用的资料文件夹。Agent 可在这一轮列出里面的文件和子目录、搜索字面关键词，并把选读的 UTF-8 文本或匹配片段发给当前模型。";
                 break;
             case "pick_text_document":
                 request.intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/plain");
@@ -221,6 +244,12 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
         if (request.message != null) return request.message;
         if (request.uri == null) return "已取消，操作未完成。";
+        if ("choose_document_folder".equals(name)) {
+            if (folderTurn != selectedTurn) return "原提问已结束。";
+            LocalAgentFolder folder = new LocalAgentFolder(activity.getContentResolver(), request.uri);
+            selectedTurn.folder = folder;
+            return folderResult(folder, folder.root, 0, true, cancellation);
+        }
         CancellationSignal opening = new CancellationSignal();
         cancellation.onCancel(() -> {
             Thread stop = new Thread(opening::cancel, "local-agent-document-open-cancel"); stop.setDaemon(true); stop.start();
@@ -234,6 +263,18 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 DocumentIo.write(document.createOutputStream(), request.write, cancellation);
                 return "已保存用户选择的纯文本文档。";
             }
+        } finally { cancellation.onCancel(null); }
+    }
+
+    private String folderResult(LocalAgentFolder folder, String handle, int offset, boolean list,
+                                LocalAgentRunner.Cancellation cancellation) throws Exception {
+        CancellationSignal query = new CancellationSignal();
+        cancellation.onCancel(query::cancel);
+        try {
+            cancellation.throwIfCancelled();
+            return list ? folder.list(handle, offset, query) : folder.read(handle, offset, query, cancellation);
+        } catch (SecurityException | java.io.FileNotFoundException denied) {
+            return "无法访问所选文件，可能已移动或授权已失效。请重新选取文件夹。";
         } finally { cancellation.onCancel(null); }
     }
 
@@ -296,6 +337,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     finish(request, true);
                     break;
                 case "select_installed_app":
+                case "choose_document_folder":
                 case "pick_text_document":
                 case "save_text_document":
                     request.id = nextPickerId++;
@@ -401,13 +443,14 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 cancellation.throwIfCancelled();
             } finally { cancellation.onCancel(null); }
         }
-        private static void closeLater(Closeable stream) {
+        static void closeLater(Closeable stream) {
             Thread closer = new Thread(() -> { try { stream.close(); } catch (IOException ignored) {} }, "local-agent-document-close");
             closer.setDaemon(true); closer.start();
         }
     }
 
     private static final class DiagnosticTurn { volatile boolean stopped; }
+    private static final class FolderTurn { volatile LocalAgentFolder folder; }
 
     private static final class Pending {
         final String name;
