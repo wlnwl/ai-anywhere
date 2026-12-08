@@ -21,6 +21,7 @@ if ((Get-FileHash -LiteralPath $jsonJar -Algorithm SHA256).Hash -ne $jsonSha256)
 $sources = @(
     'src/local/ai/anywhere/LocalAgentRunner.java', 'src/local/ai/anywhere/LocalAgentCredentials.java',
     'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java',
+    'src/local/ai/anywhere/LocalAgentOrganizer.java', 'src/local/ai/anywhere/LocalAgentAlarmOptions.java',
     'src/local/ai/anywhere/LocalAgentCheckpoint.java',
     'src/local/ai/anywhere/LocalAgentTaskCenter.java',
     'src/local/ai/anywhere/LocalAgentQueue.java',

@@ -14,9 +14,10 @@ $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentUiHistoryTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentLifecycleTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentFolderSearchTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentUsageLedgerTest.java'
+$sources+=Join-Path $PSScriptRoot 'tests/LocalAgentCalendarTest.java'
 & "$JavaHome/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$JsonJar;$AndroidJar;$zxing" -d $output @sources
 if($LASTEXITCODE -ne 0){throw 'Local Agent UI compilation failed.'}
-foreach($test in @('LocalAgentUiHistoryTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest')) {
+foreach($test in @('LocalAgentUiHistoryTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest','LocalAgentCalendarTest')) {
     & "$JavaHome/bin/java.exe" -cp "$output;$JsonJar;$AndroidJar;$zxing" "local.ai.anywhere.$test"
     if($LASTEXITCODE -ne 0){throw "$test failed."}
 }

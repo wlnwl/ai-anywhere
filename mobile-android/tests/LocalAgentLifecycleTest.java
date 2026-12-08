@@ -19,8 +19,22 @@ public final class LocalAgentLifecycleTest {
     private static int checks;
     private static void check(boolean value,String why) { if(!value)throw new AssertionError(why); checks++; }
     public static void main(String[] args) throws Exception {
-        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation();
+        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries();
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
+    }
+    private static void calendarBoundaries() throws Exception {
+        check(LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", true)), "native JSON all-day boolean accepted");
+        check(!LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", false)), "native JSON timed boolean accepted");
+        check(LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", "true")), "strict legacy true text remains compatible");
+        check(!LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", "false")), "strict legacy false text remains compatible");
+        for (Object value : new Object[]{"TRUE", "1", 1, 0, "", org.json.JSONObject.NULL}) {
+            boolean rejected = false;
+            try { LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", value)); }
+            catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "ambiguous calendar all_day value rejected");
+        }
+        check(LocalAgentCheckpoint.readOnly("select_system_calendar") && LocalAgentCheckpoint.readOnly("read_calendar_events"), "calendar selection/read are recovery-safe reads");
+        check(!LocalAgentCheckpoint.readOnly("create_calendar_event") && !LocalAgentCheckpoint.readOnly("reschedule_calendar_event"), "calendar writes keep checkpoint duplicate-effect protection");
     }
     private static void documentNormalAndLimits() throws Exception {
         byte[] text="用户选择的文字\nnext line".getBytes(StandardCharsets.UTF_8);

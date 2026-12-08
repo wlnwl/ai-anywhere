@@ -27,11 +27,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private Pending pending;
     private volatile DiagnosticTurn diagnostic;
     private volatile FolderTurn folderTurn = new FolderTurn();
+    private final LocalAgentCalendarUi calendarUi;
     // Give successive pickers distinct IDs so delayed responses cannot settle another request.
     private static int nextPickerId = 0x4000;
 
-    LocalAgentTools(MainActivity activity) { this.activity = activity; }
+    LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); }
     void beginTurn(String userMessage) {
+        calendarUi.beginTurn();
         folderTurn = new FolderTurn();
         diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;
     }
@@ -45,6 +47,8 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
 
     public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
         cancellation.throwIfCancelled();
+        if (name.equals("select_system_calendar") || name.equals("read_calendar_events") || name.equals("create_calendar_event") || name.equals("reschedule_calendar_event"))
+            return calendarUi.execute(name, args, cancellation);
         FolderTurn selectedTurn = folderTurn;
         if ("search_folder_text".equals(name)) {
             if (selectedTurn.folder == null) return "本轮还没有文件夹。请先用 choose_document_folder 让用户选取。";
@@ -165,6 +169,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 request.intent=LocalAgentOrganizer.weekdayAlarm(weekdayTime,weekdayLabel);
                 request.detail="在系统时钟设置周一至周五 "+weekdayTime+" 的闹钟「"+weekdayLabel+"」";
                 break;
+            case "set_recurring_alarm":
+                request.intent = LocalAgentAlarmOptions.intent(args);
+                request.detail = LocalAgentAlarmOptions.describe(request.intent);
+                break;
             case "compose_all_day_event":
                 String eventTitle=LocalAgentToolCatalog.string(args,"title",200);
                 String first=LocalAgentToolCatalog.string(args,"first_day",10), last=LocalAgentToolCatalog.string(args,"last_day",10);
@@ -265,6 +273,9 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             }
         } finally { cancellation.onCancel(null); }
     }
+    boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
+    void onResume() { calendarUi.resume(); }
+    void closeCalendar() { calendarUi.close(); }
 
     private String folderResult(LocalAgentFolder folder, String handle, int offset, boolean list,
                                 LocalAgentRunner.Cancellation cancellation) throws Exception {

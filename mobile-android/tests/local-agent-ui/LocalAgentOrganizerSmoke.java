@@ -36,6 +36,24 @@ public final class LocalAgentOrganizerSmoke extends Instrumentation {
             Context target=getTargetContext();
             require("local.ai.anywhere".equals(target.getPackageName()),"expected target package");
             Class<?> organizer=target.getClassLoader().loadClass("local.ai.anywhere.LocalAgentOrganizer");
+            Class<?> options=target.getClassLoader().loadClass("local.ai.anywhere.LocalAgentAlarmOptions");
+            Method recurringIntent=method(options,"intent",org.json.JSONObject.class);
+            Method describe=method(options,"describe",Intent.class);
+            org.json.JSONObject custom=new org.json.JSONObject().put("time","19:45").put("label","QA 练习")
+                    .put("days",new org.json.JSONArray(Arrays.asList("SUN","TUE","THU"))).put("vibrate",false);
+            Intent recurring=(Intent)recurringIntent.invoke(null,custom);
+            require(recurring.getIntegerArrayListExtra(AlarmClock.EXTRA_DAYS).equals(Arrays.asList(Calendar.TUESDAY,Calendar.THURSDAY,Calendar.SUNDAY)),
+                    "arbitrary weekday selection in Android weekday numbering");
+            require(recurring.hasExtra(AlarmClock.EXTRA_VIBRATE) && !recurring.getBooleanExtra(AlarmClock.EXTRA_VIBRATE,true),"explicit vibration off");
+            String summary=(String)describe.invoke(null,recurring);
+            require(summary.contains("周二、周四、周日 19:45") && summary.contains("振动关闭"),"displayed confirmation matches scheduled days and vibration");
+            custom.put("vibrate",true); recurring=(Intent)recurringIntent.invoke(null,custom);
+            require(recurring.getBooleanExtra(AlarmClock.EXTRA_VIBRATE,false),"explicit vibration on");
+            rejected(recurringIntent,custom.put("vibrate","false"));
+            custom.put("vibrate",false);
+            for (String[] invalid : new String[][]{{},{"MON","MON"},{"MONDAY"},{"1"}})
+                rejected(recurringIntent,custom.put("days",new org.json.JSONArray(Arrays.asList(invalid))));
+            report.putBoolean("custom_weekdays_and_vibration_intent",true);
             Method alarm=method(organizer,"weekdayAlarm",String.class,String.class);
             Method draft=method(organizer,"eventDraft");
             Method allDay=method(organizer,"allDay",String.class,LocalDate.class,LocalDate.class,String.class,String.class);

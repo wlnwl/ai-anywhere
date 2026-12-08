@@ -377,6 +377,7 @@ final class LocalAgentUi {
         }else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
+        tools.closeCalendar();
         running = false; call = null; sampling = null;
         JSONArray updated = withoutKnowledge(messages);
         boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
@@ -396,6 +397,7 @@ final class LocalAgentUi {
         if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision) {
+        tools.closeCalendar();
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
                 && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
@@ -406,6 +408,7 @@ final class LocalAgentUi {
     }
     private void stopRun(boolean explicit) {
         queueUi.pause();
+        tools.closeCalendar();
         if (!running) return;
         runId++; running = false;
         if (call != null) call.cancel();
@@ -817,7 +820,10 @@ final class LocalAgentUi {
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); }
-    void resume() { if(dialog!=null)queueUi.refresh(); }
+    void resume() { tools.onResume(); if(dialog!=null)queueUi.refresh(); }
+    boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        return tools.onRequestPermissionsResult(request, permissions, results);
+    }
     boolean onActivityResult(int request, int result, Intent data) {
         if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
         if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);

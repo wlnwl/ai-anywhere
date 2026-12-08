@@ -1,5 +1,6 @@
 """Install the supplied APKs and run the Android Agent release checks on an isolated AVD."""
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -54,6 +55,20 @@ def main():
     run("LocalAgentContextSmoke")
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
+    calendar_permissions = ("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR")
+    package_state = adb("shell", "dumpsys", "package", "local.ai.anywhere")
+    already_granted = {
+        permission: bool(re.search(r"^\s*" + re.escape(permission) + r": granted=true\b", package_state, re.MULTILINE))
+        for permission in calendar_permissions
+    }
+    try:
+        run("LocalAgentCalendarSmoke")
+        run("LocalAgentCalendarChatSmoke")
+    finally:
+        # A permission revoke can terminate the target process, so restore only after instrumentation.
+        for permission in calendar_permissions:
+            if not already_granted[permission]:
+                adb("shell", "pm", "revoke", "--user", "0", "local.ai.anywhere", permission)
     run("LocalAgentTaskCenterSmoke")
     run("LocalAgentQueueSmoke")
     run("LocalAgentQueueSmoke", "seed", "queue")

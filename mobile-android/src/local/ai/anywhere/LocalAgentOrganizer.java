@@ -28,6 +28,10 @@ final class LocalAgentOrganizer {
         int minutes = LocalAgentToolCatalog.alarmMinutes(time);
         ArrayList<Integer> weekdays = new ArrayList<>(Arrays.asList(
                 Calendar.MONDAY, Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY, Calendar.FRIDAY));
+        return alarm(minutes, label, weekdays);
+    }
+
+    static Intent alarm(int minutes, String label, ArrayList<Integer> weekdays) {
         return new Intent(AlarmClock.ACTION_SET_ALARM)
                 .putExtra(AlarmClock.EXTRA_HOUR, minutes / 60)
                 .putExtra(AlarmClock.EXTRA_MINUTES, minutes % 60)

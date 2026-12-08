@@ -14,28 +14,16 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -84,7 +72,7 @@ public final class LocalAgentDeviceSmoke extends Instrumentation {
             credentials = field(chat,"credentials");
             check(method(credentials.getClass(),"load").invoke(credentials) == null);
             stage = "local_tls";
-            SSLContext tls = context();
+            SSLContext tls = ChatModelFixture.tls(getContext());
             try (ServerSocket server = tls.getServerSocketFactory().createServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
                 server.setSoTimeout(18000);
                 // Confined to this instrumentation process, pinned to its own generated test certificate.
@@ -154,36 +142,8 @@ public final class LocalAgentDeviceSmoke extends Instrumentation {
         }
         finish(report.getBoolean("ok") ? Activity.RESULT_OK : Activity.RESULT_CANCELED,report);
     }
-    private SSLContext context() throws Exception {
-        KeyStore store = KeyStore.getInstance("PKCS12");
-        char[] password = "fixture-only".toCharArray();
-        try (InputStream in = getContext().getAssets().open("loopback-test.p12")) { store.load(in,password); }
-        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()); keys.init(store,password);
-        final X509Certificate fixture = (X509Certificate)store.getCertificate("fixture");
-        X509TrustManager pinned = new X509TrustManager() {
-            public void checkClientTrusted(X509Certificate[] c,String a) throws java.security.cert.CertificateException { throw new java.security.cert.CertificateException(); }
-            public void checkServerTrusted(X509Certificate[] c,String a) throws java.security.cert.CertificateException {
-                if (c.length != 1 || !fixture.equals(c[0])) throw new java.security.cert.CertificateException();
-            }
-            public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[]{fixture}; }
-        };
-        SSLContext tls = SSLContext.getInstance("TLS"); tls.init(keys.getKeyManagers(),new TrustManager[]{pinned},null); return tls;
-    }
     private static void exchange(ServerSocket server,int round) throws Exception {
-        try (Socket socket = server.accept()) {
-            socket.setSoTimeout(7000);
-            InputStream in = new BufferedInputStream(socket.getInputStream());
-            check(line(in).equals("POST /v1/chat/completions HTTP/1.1"));
-            int size = -1; boolean auth = false;
-            for (String h; !(h=line(in)).isEmpty();) {
-                String[] p = h.split(":",2);
-                if ("content-length".equalsIgnoreCase(p[0])) size=Integer.parseInt(p[1].trim());
-                if ("authorization".equalsIgnoreCase(p[0])) auth=("Bearer "+TEST_KEY).equals(p[1].trim());
-            }
-            check(auth && size>0 && size<240000);
-            byte[] body = new byte[size];
-            new java.io.DataInputStream(in).readFully(body);
-            JSONObject data = new JSONObject(new String(body,StandardCharsets.UTF_8));
+        ChatModelFixture.exchange(server,TEST_KEY,data -> {
             JSONArray messages=data.getJSONArray("messages");
             JSONObject last=messages.getJSONObject(messages.length()-1);
             if (round == 0) check(data.getJSONArray("tools").toString().contains("read_diagnostic_query") && "user".equals(last.optString("role")));
@@ -198,17 +158,8 @@ public final class LocalAgentDeviceSmoke extends Instrumentation {
                 JSONObject fn = new JSONObject().put("name","read_diagnostic_query").put("arguments",new JSONObject().put("query",query).toString());
                 msg.put("tool_calls",new JSONArray().put(new JSONObject().put("id","probe"+round).put("type","function").put("function",fn)));
             }
-            byte[] result = new JSONObject().put("choices",new JSONArray().put(new JSONObject().put("message",msg)
-                    .put("finish_reason",round==2 ? "stop" : "tool_calls"))).toString().getBytes(StandardCharsets.UTF_8);
-            OutputStream out=socket.getOutputStream();
-            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "+result.length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-            out.write(result); out.flush();
-        }
-    }
-    private static String line(InputStream in) throws Exception {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        for (;;) { int c=in.read(); if(c<0) throw new EOFException(); if(c==10) break; if(c!=13) b.write(c); check(b.size()<8192); }
-        return b.toString("US-ASCII");
+            return msg;
+        });
     }
     interface Action { void run() throws Exception; }
     private void ui(Action step) throws Exception {

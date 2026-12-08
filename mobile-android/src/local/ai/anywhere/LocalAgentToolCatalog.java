@@ -27,8 +27,13 @@ final class LocalAgentToolCatalog {
                     .put(tool("select_installed_app", "让用户从系统列表选择要打开的应用。", null, null))
                     .put(tool("open_named_app", "按用户说的应用名称，在本用户可见的启动器项目中查找并打开。重名时由用户选择。", "name", null))
                     .put(tool("compose_calendar_event", "在系统日历打开事件草稿供用户保存。start/end 为包含时区的 ISO 日期时间。", "title,start,end", null))
+                    .put(tool("select_system_calendar", "请用户在本机选择本轮可查询的系统日历。只返回选中的日历，不发送其他日历列表。每轮选择失效后须再次由用户选择；写入逐次确认。", null, null))
+                    .put(tool("read_calendar_events", "查询本轮用户已选日历，不会逐页重复确认。start_date/end_date 为 YYYY-MM-DD，手机本地时区、首日包含末日不含、最多92日；cursor 首次空字符串，后续只用返回游标。", "start_date,end_date,cursor", null))
+                    .put(calendarCreate())
+                    .put(tool("reschedule_calendar_event", "对本轮查询产生的非周期事件编号 event 改期，保持原标题和全天属性。确认页展示原/新时间，用户批准后才写入并回读；start/end 为含时区日期时间，全天事件则为日期且end不含，time_zone明确IANA时区。结果不确定时不得自动重试写入。", "event,start,end,time_zone", null))
                     .put(tool("set_alarm", "用系统时钟设置闹钟；time 为本地 24 小时时间 HH:mm。", "time,label", null))
                     .put(tool("set_weekday_alarm", "设置每周一到周五的重复闹钟。time 为本地 HH:mm。指定单个日期请用 schedule_reminder。", "time,label", null))
+                    .put(LocalAgentAlarmOptions.definition())
                     .put(tool("compose_all_day_event", "系统日历全天事件草稿。first_day、last_day 为包含首尾的 YYYY-MM-DD；location、description 可传空字符串。", "title,first_day,last_day,location,description", null))
                     .put(tool("view_calendar_date", "让系统日历显示本地日期。date 为 YYYY-MM-DD。", "date", null))
                     .put(tool("use_clock_tab", "在可见的系统时钟中切换标签，或只读取当前显示的闹钟时间及开关状态。", "action", new String[]{"alarms","clock","timer","stopwatch","list"}))
@@ -48,6 +53,11 @@ final class LocalAgentToolCatalog {
                     .put(tool("search_folder_text", "在本轮已选目录及子目录的 UTF-8 文本中搜索区分大小写的单行字面关键词（非正则，最长128字符）。folder为返回的目录编号；cursor以字符串0开始，再用next_cursor并保持目录/关键词不变。每页最多8个文件、每文件前64 KiB、20条带行号短片段。partial=true只代表局部覆盖，必须说明限制；可继续游标或用read_folder_text核对受限文件。", "folder,keyword,cursor", null))
                     .put(tool("save_text_document", "请用户选位置保存 UTF-8 文本；content 为正文，filename 为建议的纯文本文件名。", "filename,content", null));
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+    private static JSONObject calendarCreate() throws JSONException {
+        JSONObject definition = tool("create_calendar_event", "在本轮用户已选可写日历创建事件，显示具体内容并逐次确认后写入和回读。all_day 为boolean；false时start/end为含offset的ISO日期时间，offset须与IANA time_zone一致；true时为YYYY-MM-DD且end不含。没有周期/邀请/删除功能；结果不确定时不得自动重试。", "title,start,end,time_zone,all_day", null);
+        definition.getJSONObject("function").getJSONObject("parameters").getJSONObject("properties").put("all_day", new JSONObject().put("type", "boolean"));
+        return definition;
     }
 
     private static JSONObject tool(String name, String description, String fields, String[] options) throws JSONException {

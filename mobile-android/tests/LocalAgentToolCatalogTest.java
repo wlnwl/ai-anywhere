@@ -28,7 +28,12 @@ public final class LocalAgentToolCatalogTest {
             require(schema.getJSONObject("properties").length() == schema.getJSONArray("required").length());
         }
         require(names.containsAll(Arrays.asList("read_device_status","read_clock","set_alarm","set_timer",
-                "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text")));
+                "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text",
+                "select_system_calendar","read_calendar_events","create_calendar_event","reschedule_calendar_event")));
+        for (int i = 0; i < definitions.length(); i++) {
+            JSONObject fn = definitions.getJSONObject(i).getJSONObject("function");
+            if (fn.getString("name").equals("create_calendar_event")) require(fn.getJSONObject("parameters").getJSONObject("properties").getJSONObject("all_day").getString("type").equals("boolean"));
+        }
         require(LocalAgentToolCatalog.alarmMinutes("00:00") == 0 && LocalAgentToolCatalog.alarmMinutes("23:59") == 1439);
         rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.alarmMinutes("24:00"));
         require(LocalAgentToolCatalog.timerSeconds("86400") == 86400);

@@ -1456,6 +1456,7 @@ public class MainActivity extends Activity {
 
  @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
    super.onRequestPermissionsResult(request,permissions,results);
+   if (localAgentUi != null && localAgentUi.onRequestPermissionsResult(request, permissions, results)) return;
    if(request==LocalAgentReminderUi.NOTIFICATION_REQUEST && !isFinishing()){new LocalAgentReminderUi(this).open();return;}
    if(notifications.onPermissionResult(request,results))updateNotificationWatch();
  }

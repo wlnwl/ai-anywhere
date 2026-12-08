@@ -1,5 +1,16 @@
 # Mika 能力迁移范围
 
+## 0.8.26 系统日历与重复闹钟
+
+| Mika 对应能力 | 手机 Agent 入口 | Android 上的实现范围 |
+|---|---|---|
+| 系统日历（`SystemActionTools.kt` 的日历事件草稿） | 在聊天中问「我下周有哪些日程？」或要求添加、改期 | 保留原有系统草稿，新增本机 Calendar Provider 读写。用户为本轮选择一个日历，Agent 分页读取限期内的普通、全天及重复事件。创建或改期前在聊天中核对，可写日历中的普通事件支持改期，保存结果以系统读回为准。 |
+| 设置重复闹钟（`SystemActionTools.kt` 的重复日期和振动） | 在聊天中指定星期、时间、名称和振动 | 通过系统时钟的标准请求传递所选星期和振动选项。此工具的回执记录请求能否交给时钟，实际响铃取决于接收应用。 |
+
+日历工具见 [LocalAgentCalendar.java](src/local/ai/anywhere/LocalAgentCalendar.java) 和 [LocalAgentCalendarUi.java](src/local/ai/anywhere/LocalAgentCalendarUi.java)。一次查询最多覆盖 92 个自然日。工具向模型返回所选日历中匹配的事件标题和起止时间，首次读取和写入分别使用 Android 日历权限。改期前会检查原事件是否已变更。系统字段的定义见 [Android Calendar Provider](https://developer.android.com/identity/providers/calendar-provider)。
+
+在 Android 12 模拟器上创建了两个测试日历。日历操作的 47 项检查覆盖系统授权、选择与取消、定时和全天事件改期、保存后的独立回读、重复事件以及别处修改事件后的处理。另一次从聊天输入框发起的测试经过三次本机 HTTPS 模型请求，回复含所选日历的标题，另一个日历的标题未出现在模型请求中。测试结束后移除了测试日历并还原权限。闹钟测试检查了交给系统的星期和振动参数。
+
 ## 0.8.25 模型配置和用量
 
 | Mika 对应能力 | AI Anywhere 的使用入口 | 已迁入的范围 |
