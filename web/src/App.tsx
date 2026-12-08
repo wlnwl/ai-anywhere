@@ -204,10 +204,12 @@ const SessionRenameDialog = lazy(() => import('./session-rename-dialog').then(m 
 const SessionArchiveDialog = lazy(() => import('./session-archive-dialog').then(m => ({ default: m.SessionArchiveDialog })));
 const SessionDeleteDialog = lazy(() => import('./session-delete-dialog').then(m => ({ default: m.SessionDeleteDialog })));
 const MessageEditDialog = lazy(() => import('./message-edit-dialog').then(m => ({ default: m.MessageEditDialog })));
-const CollaborationBoard = lazy(async () => {
+export async function loadCollaborationBoard() {
   const [, board] = await Promise.all([import('./styles/_collaboration.scss'), import('./collaboration-board')]);
   return board;
-});
+}
+const LazyCollaborationBoard = lazy(loadCollaborationBoard);
+type BoardModule = Awaited<ReturnType<typeof loadCollaborationBoard>>;
 const TeamSettings = lazy(() => import('./team-settings').then(({ TeamSettings }) => ({ default: TeamSettings })));
 
 function loadSessionAttention(environmentId = DEFAULT_ENVIRONMENT_ID): SessionAttentionState {
@@ -228,9 +230,12 @@ function storeSessionAttention(environmentId: string, value: SessionAttentionSta
 }
 
 
-export default function App({ initialPairingInput = null, workspacePage = false, researchPanel }: {
-  initialPairingInput?: string | null; workspacePage?: boolean; researchPanel?: { origin: string; channel: string } | null
+export default function App({ initialPairingInput = null, workspacePage = false, initialBoard, researchPanel }: {
+  initialPairingInput?: string | null; workspacePage?: boolean; initialBoard?: Promise<BoardModule | null>;
+  researchPanel?: { origin: string; channel: string } | null
 } = {}) {
+  const [boardModule, setBoardModule] = useState<BoardModule | null>();
+  useEffect(() => { if (initialBoard) void initialBoard.then(setBoardModule); }, [initialBoard]);
   const [pairingCredential, setPairingCredential] = useState<BrowserPairingCredential | null>(null);
   const [pairingInput, setPairingInput] = useState(initialPairingInput || '');
   const [pairingError, setPairingError] = useState('');
@@ -2670,7 +2675,12 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       <h1>{t('当前中继未启用协作工作台', 'Team workspace is unavailable on this relay')}</h1>
       <a href="/">{t('返回直聊', 'Back to chats')}</a>
     </section></main>);
-    return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
+    const opening = <StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />;
+    if (initialBoard && boardModule === undefined) return withPageMenu(opening);
+    if (boardModule === null) return withPageMenu(<StartupScreen
+      status={t('工作台加载失败，请重新连接。', 'Workspace failed to load. Reconnect to try again.')} onRetry={() => window.location.reload()} />);
+    const CollaborationBoard = boardModule?.default ?? LazyCollaborationBoard;
+    return withPageMenu(<Suspense fallback={opening}>
       <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestWorkspace} revision={collaborationRevision} relayOnline={relayOnline}
         researchPanel={researchPanel ? { ...researchPanel, accountId: teamAuth?.account?.id ?? '' } : undefined}
         view={collaborationView} setView={view => {

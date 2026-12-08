@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import App from './App';
+import App, { loadCollaborationBoard } from './App';
+import { hasApprovedBrowserDevice } from './device-identity';
 import { sidePanelTarget } from '../../src/shared/sidepanel';
 import { t } from './i18n';
 import { takePairingInput } from './pairing-input';
@@ -24,11 +25,13 @@ void removeObsoleteWorkers().catch(() => undefined);
 let pairingStorage: Storage | undefined;
 try { pairingStorage = sessionStorage; } catch { /* blocked store */ }
 const initialPairingInput = takePairingInput(location, history, pairingStorage);
+const initialBoard = workspacePage && !researchPanel && initialPairingInput === null && hasApprovedBrowserDevice()
+  ? loadCollaborationBoard().catch(() => null) : undefined;
 
 if (workspacePage) document.title = 'AI Anywhere · ' + t('协作工作台', 'Team workspace');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App initialPairingInput={initialPairingInput} workspacePage={workspacePage} researchPanel={researchPanel} />
+    <App initialPairingInput={initialPairingInput} workspacePage={workspacePage} initialBoard={initialBoard} researchPanel={researchPanel} />
   </StrictMode>,
 );
 
