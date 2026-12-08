@@ -49,14 +49,51 @@ test('quota reads return only usage windows for the active account', async () =>
   assert.deepEqual(calls, [{ method: 'account/rateLimits/read', params: {} }]);
 });
 
-test('quota reads spanning a native account change do not expose an old snapshot', async () => {
-  const { service, handle, notify } = setup();
+test('quota startup account notification discards the old snapshot and reads the current one once', async () => {
+  const { service, handle, notify, calls } = setup();
+  const reading = deferred<object>();
+  handle(async () => calls.length === 1 ? reading.promise : { rateLimits: { primary: { usedPercent: 79 } } });
+  const pending = service.dispatch('account.rateLimits.read', {}, 'phone-a');
+  notify('account/updated', {});
+  reading.resolve({ rateLimits: { primary: { usedPercent: 35 } } });
+  const result = await pending;
+  assert.equal(result.rateLimits.primary.usedPercent, 79);
+  assert.equal(calls.length, 2);
+});
+
+test('quota retry rejects continued native account changes after two reads', async () => {
+  const { service, handle, notify, calls } = setup();
+  handle(async () => {
+    notify('account/updated', {});
+    return { rateLimits: { primary: { usedPercent: 35 } } };
+  });
+  await assert.rejects(service.dispatch('account.rateLimits.read', {}, 'phone-a'), /account_rate_limits_unavailable/);
+  assert.equal(calls.length, 2);
+});
+
+test('closing during a quota read prevents the account-change retry', async () => {
+  const { service, handle, notify, calls } = setup();
   const reading = deferred<object>();
   handle(() => reading.promise);
   const pending = service.dispatch('account.rateLimits.read', {}, 'phone-a');
   notify('account/updated', {});
+  service.close();
   reading.resolve({ rateLimits: { primary: { usedPercent: 35 } } });
   await assert.rejects(pending, /account_rate_limits_unavailable/);
+  assert.equal(calls.length, 1);
+});
+
+test('pending login during a quota read prevents the account-change retry', async () => {
+  const { service, handle, notify, calls } = setup();
+  const reading = deferred<object>();
+  handle(async method => method === 'account/rateLimits/read' ? reading.promise : prompt());
+  const pending = service.dispatch('account.rateLimits.read', {}, 'phone-a');
+  await service.dispatch('account.login.start', {}, 'phone-a');
+  notify('account/updated', {});
+  reading.resolve({ rateLimits: { primary: { usedPercent: 35 } } });
+  await assert.rejects(pending, /account_rate_limits_unavailable/);
+  assert.equal(calls.filter(call => call.method === 'account/rateLimits/read').length, 1);
+  service.close();
 });
 
 test('quota protocol and login failures have fixed reasons without native details', async () => {

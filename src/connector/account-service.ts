@@ -137,7 +137,7 @@ export class AccountService {
     }
   }
 
-  private async readRateLimits() {
+  private async readRateLimits(retryAfterAccountChange = true): Promise<unknown> {
     const changingAccount = () => this.mutating || this.login?.status === 'pending';
     if (changingAccount()) throw new Error('account_operation_in_progress');
     const revision = this.accountRevision;
@@ -151,7 +151,13 @@ export class AccountService {
       if (/method not found|unknown method|not supported/i.test(message)) throw new Error('account_rate_limits_unsupported');
       throw new Error('account_rate_limits_unavailable');
     }
-    if (this.closed || revision !== this.accountRevision || changingAccount()) {
+    if (this.closed || changingAccount()) {
+      throw new Error('account_rate_limits_unavailable');
+    }
+    if (revision !== this.accountRevision) {
+      // Native startup can announce account/updated while the first read is pending.
+      // Discard that snapshot and fetch once against the new account revision.
+      if (retryAfterAccountChange) return this.readRateLimits(false);
       throw new Error('account_rate_limits_unavailable');
     }
     if (!result || typeof result !== 'object') throw new Error('account_rate_limits_unavailable');
