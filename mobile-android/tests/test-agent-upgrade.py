@@ -31,8 +31,8 @@ def main():
         if "Success" not in output.splitlines():
             raise RuntimeError(output)
 
-    def run(component, mode=None):
-        options = ["-e", "recovery", mode] if mode else []
+    def run(component, mode=None, option="recovery"):
+        options = ["-e", option, mode] if mode else []
         print(f"Running {component} {mode or ''}", flush=True)
         result = adb("shell", "am", "instrument", "-w", "-r", *options,
                      f"local.ai.anywhere.localagentqa/local.ai.anywhere.qa.{component}", timeout=185)
@@ -42,9 +42,14 @@ def main():
 
     run("LocalAgentUiSmoke")
     run("LocalAgentDeviceSmoke")
+    run("LocalAgentMediaSmoke")
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
     run("LocalAgentTaskCenterSmoke")
+    run("LocalAgentQueueSmoke")
+    run("LocalAgentQueueSmoke", "seed", "queue")
+    adb("shell", "am", "force-stop", "local.ai.anywhere")
+    run("LocalAgentQueueSmoke", "verify", "queue")
     for choice in ("verify", "discard"):
         run("LocalAgentUiSmoke", "seed")
         adb("shell", "am", "force-stop", "local.ai.anywhere")

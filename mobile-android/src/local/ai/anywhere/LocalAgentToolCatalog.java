@@ -21,6 +21,8 @@ final class LocalAgentToolCatalog {
         try {
             return new JSONArray()
                     .put(tool("read_device_status", "读取本手机的一项即时设备状态。读数计入本轮模型对话。", "topic", STATUS))
+                    .put(tool("read_media_status", "读取本机媒体音频是否活跃以及当前媒体音量。", null, null))
+                    .put(tool("control_media_playback", "让 Android 向当前播放器发送播放、暂停、下一首或上一首按键。回执只确认按键已分派。", "action", new String[]{"play","pause","next","previous"}))
                     .put(tool("open_phone_screen", "经用户确认打开系统页面；只表示页面已打开。", "screen", SCREENS))
                     .put(tool("select_installed_app", "让用户从系统列表选择要打开的应用。", null, null))
                     .put(tool("open_named_app", "按用户说的应用名称，在本用户可见的启动器项目中查找并打开。重名时由用户选择。", "name", null))

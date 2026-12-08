@@ -44,6 +44,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
         cancellation.throwIfCancelled();
         if ("read_clock".equals(name)) return java.time.ZonedDateTime.now().toString();
+        if ("read_media_status".equals(name)) return LocalAgentMedia.status(activity);
         if ("read_device_status".equals(name)) {
             String topic = LocalAgentToolCatalog.string(args, "topic", 16);
             if (!Arrays.asList(LocalAgentToolCatalog.STATUS).contains(topic)) throw new IllegalArgumentException("未知手机读数");
@@ -53,6 +54,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
         Pending request = new Pending(name, cancellation);
         switch (name) {
+            case "control_media_playback":
+                request.media = LocalAgentMedia.Command.valueOf(LocalAgentToolCatalog.string(args,"action",12).toUpperCase(Locale.ROOT));
+                request.detail = "向系统当前的媒体播放器发送「" + request.media.label + "」。";
+                break;
             case "schedule_recurring_reminder":
             case "update_reminder":
                 request.reminderAction=LocalAgentReminderActions.prepare(activity,name,args);
@@ -253,6 +258,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (request.cancel.isCancelled() || pending != request || !activity.foreground) { finish(request, false); return; }
         try {
             switch (request.name) {
+                case "control_media_playback":
+                    request.message = LocalAgentMedia.dispatch(activity, request.media);
+                    finish(request, true);
+                    break;
                 case "schedule_recurring_reminder":
                 case "update_reminder":
                     try { request.message=request.reminderAction.execute(activity); }
@@ -405,6 +414,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         final LocalAgentRunner.Cancellation cancel;
         final CountDownLatch done = new CountDownLatch(1);
         int id = -1;
+        LocalAgentMedia.Command media;
         Intent intent;
         DiagnosticTurn turn;
         DiagnosticPipeline query;

@@ -13,14 +13,18 @@ import java.util.UUID;
 
 /** Read-only task inventory plus process-local identities. Nothing in a listing starts or resumes work. */
 final class LocalAgentTaskCenter {
-    enum State { RUNNING, NEEDS_REVIEW, RESUMABLE, COMPLETE, UNAVAILABLE, ORPHAN }
+    enum State { RUNNING, NEEDS_REVIEW, RESUMABLE, COMPLETE, UNAVAILABLE, ORPHAN, QUEUED }
     private static final Map<String, Map<String, Running>> ACTIVE = new HashMap<>();
     private final LocalAgentCheckpoint checkpoints;
     private final String scope;
+    private final LocalAgentQueue queue;
 
     LocalAgentTaskCenter(LocalAgentCheckpoint checkpoints) {
+        this(checkpoints, null);
+    }
+    LocalAgentTaskCenter(LocalAgentCheckpoint checkpoints, LocalAgentQueue queue) {
         if (checkpoints == null) throw new IllegalArgumentException("需要本机任务存储。");
-        this.checkpoints = checkpoints; this.scope = checkpoints.scopeKey();
+        this.checkpoints = checkpoints; this.scope = checkpoints.scopeKey(); this.queue = queue;
     }
 
     static final class Running {
@@ -38,17 +42,19 @@ final class LocalAgentTaskCenter {
         final String sessionId, title, taskId, runId, status, detail;
         final long updatedAt;
         final int completedTools;
+        final int pendingCount, blockedCount;
         final State state;
         private final boolean hasChat, hasCheckpoint;
         private final String scope, version;
-        private Entry(String scope, String version, String id, String title, LocalAgentCheckpoint.Snapshot snapshot, String error, Running active, boolean hasChat) {
+        private Entry(String scope, String version, String id, String title, LocalAgentCheckpoint.Snapshot snapshot, String error, Running active, boolean hasChat, LocalAgentQueue.Summary queued) {
             this.scope = scope; this.version = version;
             this.sessionId = id; this.title = title; this.hasChat = hasChat;
             this.hasCheckpoint = snapshot != null || error != null;
             this.taskId = snapshot == null ? "" : snapshot.taskId;
             this.runId = active == null ? "" : active.runId;
-            this.updatedAt = snapshot != null ? snapshot.updatedAt : active != null ? active.startedAt : 0;
+            this.updatedAt = Math.max(snapshot != null ? snapshot.updatedAt : active != null ? active.startedAt : 0, queued == null ? 0 : queued.updatedAt);
             this.completedTools = snapshot == null ? 0 : snapshot.completedTools;
+            this.pendingCount = queued == null ? 0 : queued.pending; this.blockedCount = queued == null ? 0 : queued.blocked;
             if (active != null) {
                 state = State.RUNNING; status = "处理中"; detail = active.status;
             } else if (!hasChat) {
@@ -56,6 +62,11 @@ final class LocalAgentTaskCenter {
                 detail = "恢复记录仍在本机，但原对话已不存在。不会新建对话或自动执行；可以明确放弃此记录。";
             } else if (error != null) {
                 state = State.UNAVAILABLE; status = "无法读取"; detail = error;
+            } else if (snapshot == null && queued != null) {
+                state = queued.error != null ? State.UNAVAILABLE : State.QUEUED;
+                status = queued.error != null ? "队列无法读取" : queued.blocked > 0 ? "队列需要核对" : "队列等待开始";
+                detail = queued.error != null ? queued.error : "待执行 " + queued.pending + " 项。"
+                        + (queued.blocked > 0 ? "另有 " + queued.blocked + " 项已开始但尚未确认完成，请先核对；不会重新执行。" : "请打开原对话，在前台手动开始队列。");
             } else if (snapshot.stage.equals("COMPLETE")) {
                 state = State.COMPLETE; status = "结果待保存"; detail = snapshot.notice();
             } else if (!snapshot.canResume()) {
@@ -74,6 +85,8 @@ final class LocalAgentTaskCenter {
     List<Entry> list(Map<String, String> chatTitles) throws IOException {
         if (chatTitles == null) throw new IllegalArgumentException("需要本机会话清单。");
         Set<String> ids = new LinkedHashSet<>(checkpoints.sessionIds());
+        Map<String, LocalAgentQueue.Summary> queued = new HashMap<>();
+        if (queue != null) for (LocalAgentQueue.Summary row : queue.summaries()) { queued.put(row.sessionId, row); ids.add(row.sessionId); }
         synchronized (ACTIVE) {
             Map<String, Running> active = ACTIVE.get(scope);
             if (active != null) ids.addAll(active.keySet());
@@ -89,12 +102,13 @@ final class LocalAgentTaskCenter {
             Running active;
             synchronized (ACTIVE) { active = current(id); }
             // A first-network failure with no tool execution is still an ordinary retryable draft.
-            if (snapshot == null && error == null && active == null) continue;
-            String fallback = snapshot != null ? snapshot.userText : active != null ? active.userText : "无法读取的任务";
+            LocalAgentQueue.Summary waiting = queued.get(id);
+            if (snapshot == null && error == null && active == null && waiting == null) continue;
+            String fallback = snapshot != null ? snapshot.userText : active != null ? active.userText : waiting != null ? waiting.nextText : "无法读取的任务";
             String title = chatTitles.containsKey(id) ? chatTitles.get(id) : fallback;
             title = title == null || title.trim().isEmpty() ? "本机任务" : title.trim();
             if (title.length() > 80) title = title.substring(0, 80) + "…";
-            entries.add(new Entry(scope, version, id, title, snapshot, error, active, chatTitles.containsKey(id)));
+            entries.add(new Entry(scope, version, id, title, snapshot, error, active, chatTitles.containsKey(id), waiting));
         }
         entries.sort(Comparator.comparingInt((Entry row) -> row.state == State.RUNNING ? 0 : 1)
                 .thenComparing(Comparator.comparingLong((Entry row) -> row.updatedAt).reversed())

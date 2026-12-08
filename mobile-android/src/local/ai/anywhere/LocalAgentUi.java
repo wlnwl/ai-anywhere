@@ -20,6 +20,7 @@ import android.widget.ImageView;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.HorizontalScrollView;
 import android.widget.TextView;
 import java.util.LinkedHashSet;
 import java.util.ArrayList;
@@ -44,6 +45,8 @@ final class LocalAgentUi {
     private final LocalAgentMemoryUi memory;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
+    private final LocalAgentQueue queue;
+    private final LocalAgentQueueUi queueUi;
     private final LocalAgentTaskCenter center;
     private DialogUi.Sheet taskCenterSheet;
     private DialogUi.Sheet readingTaskQuestion;
@@ -60,7 +63,7 @@ final class LocalAgentUi {
     private LinearLayout recoveryPanel;
     private TextView recoveryText;
     private Button continueTask, copyTask, abandonTask;
-    private Button send, stop, modelButton, skillsButton, memoryButton;
+    private Button send, stop, modelButton, skillsButton, memoryButton, queueButton;
     private LinearLayout imageRow;
     private ImageView imagePreview;
     private TextView imageLabel;
@@ -69,6 +72,7 @@ final class LocalAgentUi {
     private String imagePickerSession;
     private JSONObject session;
     private String sessionId = "";
+    private String deletingSession = "";
     private JSONArray history = new JSONArray(), transcript = new JSONArray();
     private final Set<String> selectedSkills = new LinkedHashSet<>();
     private final Set<String> selectedMemory = new LinkedHashSet<>();
@@ -85,7 +89,27 @@ final class LocalAgentUi {
         memory = new LocalAgentMemoryUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
-        center = new LocalAgentTaskCenter(checkpoints);
+        queue = new LocalAgentQueue(activity);
+        center = new LocalAgentTaskCenter(checkpoints, queue);
+        queueUi = new LocalAgentQueueUi(activity, queue, new LocalAgentQueueUi.Host() {
+            public String sessionId(){return sessionId;}
+            public Object chatIdentity(){return dialog;}
+            public boolean visible(){return dialog!=null && dialog.isShowing() && activity.foreground && !sessionId.equals(deletingSession);}
+            public boolean running(){return running;}
+            public boolean blocked(){return sessionId.equals(deletingSession) || recovery!=null || recoveryReadFailed || center.isRunning(sessionId);}
+            public boolean hasAttachment(){return selectedImage!=null || imageRead!=null;}
+            public String draft(){return input==null?"":input.getText().toString();}
+            public long draftRevision(){return draftRevision;}
+            public void clearDraft(long revision){if(input!=null && draftRevision==revision)input.setText("");}
+            public List<String> skills(){return new ArrayList<>(selectedSkills);}
+            public List<String> memories(){return new ArrayList<>(selectedMemory);}
+            public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
+            public boolean localText(String text){return nativeKind(text)!=null;}
+            public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
+            public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
+            public void notice(String text,boolean error){banner(text,error);}
+            public void changed(){updateControls();}
+        });
     }
 
     void open() {
@@ -126,9 +150,13 @@ final class LocalAgentUi {
         options.setGravity(Gravity.CENTER_VERTICAL);
         modelButton = pill("模型设置", this::openModelSettings);
         skillsButton = pill("技能与知识", this::openSkills);
-        options.addView(modelButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        options.addView(pill("设备工具", this::openTools), new LinearLayout.LayoutParams(0, -2, 1f));
-        panel.addView(options);
+        modelButton.setMaxWidth(dp(180));
+        options.addView(modelButton, new LinearLayout.LayoutParams(-2, -2));
+        options.addView(pill("设备工具", this::openTools), new LinearLayout.LayoutParams(-2, -2));
+        queueButton=pill("队列",queueUi::open); queueButton.setContentDescription("打开本机消息队列");
+        options.addView(queueButton,new LinearLayout.LayoutParams(-2,-2));
+        HorizontalScrollView optionsScroll=new HorizontalScrollView(activity); optionsScroll.setHorizontalScrollBarEnabled(false); optionsScroll.setFillViewport(true);
+        optionsScroll.addView(options,new HorizontalScrollView.LayoutParams(-2,-2));panel.addView(optionsScroll);
         LinearLayout knowledge = new LinearLayout(activity);
         memoryButton = pill("记忆与资料", this::openMemory);
         knowledge.addView(skillsButton, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -204,51 +232,61 @@ final class LocalAgentUi {
         updateModelLabel();
         dialog.show();
         panel.requestFocus();
+        queueUi.refresh();
     }
 
     private void send() {
-        if (running || input == null) return;
-        if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return; }
-        if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return; }
-        String draft = input.getText().toString().trim();
-        LocalAgentImage.Attachment attachment = selectedImage;
+        if(input==null)return;
+        if(queueUi.queueing()){queueUi.enqueueDraft();return;}
+        startMessage(input.getText().toString().trim(),selectedImage,null);
+    }
+    private static PhoneChatDiagnostics.Kind nativeKind(String text) { return !ChatDiagnosticSession.matches(text) ? PhoneChatDiagnostics.match(text) : null; }
+    private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+        if (running || input == null || sessionId.equals(deletingSession)) return false;
+        if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return false; }
+        if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
         String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
-        if (text.isEmpty() || imageRead != null) return;
-        PhoneChatDiagnostics.Kind kind = attachment == null && !ChatDiagnosticSession.matches(text) ? PhoneChatDiagnostics.match(text) : null;
+        if (text.isEmpty() || (claim==null && imageRead != null)) return false;
+        PhoneChatDiagnostics.Kind kind = attachment == null ? nativeKind(text) : null;
+        if(claim!=null && !claim.item.provider.equals("LOCAL"))kind=null;
+        if(claim!=null && claim.item.provider.equals("LOCAL") && kind==null){banner("这项消息不再是可确定的本机查询，队列已暂停。",true);return false;}
         LocalAgentRunner.Config config = null;
         if (kind == null) {
             try { config = credentials.load(); }
-            catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); openModelSettings(); return; }
-            if (config == null) { banner("这条消息需要模型。配置后再发送，草稿已保留。", false); openModelSettings(); return; }
+            catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); if(claim==null)openModelSettings(); return false; }
+            if (config == null) { banner("这条消息需要模型。配置后再发送，草稿已保留。", false); if(claim==null)openModelSettings(); return false; }
+            if(claim!=null && !claim.item.matches(config)){banner("模型配置已改变，队列已暂停；没有发送到其他服务。",true);return false;}
         }
         final JSONArray request;
         try {
             request = withoutKnowledge(attachment == null ? history : LocalAgentImage.forStorage(history));
-            if (kind == null && !selectedSkills.isEmpty()) {
-                String context = skills.context(selectedSkills);
+            Set<String> turnSkills=claim==null?selectedSkills:new LinkedHashSet<>(claim.item.skillIds);
+            Set<String> turnMemory=claim==null?selectedMemory:new LinkedHashSet<>(claim.item.memoryIds);
+            if (kind == null && !turnSkills.isEmpty()) {
+                String context = skills.context(turnSkills);
                 if (!context.trim().isEmpty()) request.put(message("system", KNOWLEDGE_MARKER + context));
             }
-            if (kind == null && !selectedMemory.isEmpty()) {
-                String context = memory.context(selectedMemory);
+            if (kind == null && !turnMemory.isEmpty()) {
+                String context = memory.context(turnMemory);
                 if (!context.trim().isEmpty()) request.put(message("system", MEMORY_MARKER + context));
             }
             JSONObject user = message("user", text);
             if (attachment != null) attachment.attach(user);
+            if(claim!=null)claim.attach(user);
             request.put(user);
-        } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return; }
-        catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return; }
+        } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
+        catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
         final LocalAgentTaskCenter.Running sampleRun;
         try { sampleRun = kind == null ? null : center.startSampling(sessionId, text); }
-        catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return; }
+        catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return false; }
         tools.beginTurn(text);
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
         addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，图片不保存到聊天记录】"));
         if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
-        input.setText("");
-        clearImage();
-        long submittedRevision = draftRevision;
+        if(claim==null){input.setText("");clearImage();}
+        long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
         banner(kind != null ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
@@ -259,9 +297,12 @@ final class LocalAgentUi {
                     String result = sampleKind == PhoneChatDiagnostics.Kind.MIKA ? activity.mikaControl.connectionStatus()
                             : PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
                     request.put(message("assistant", result));
-                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result, request); });
+                    activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,""));
                 } catch (Exception error) {
-                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed("本机采样未完成，请重试。", draft, null, submittedRevision); });
+                    activity.syncHandler.post(() -> {
+                        if (current(activeRun, activeSession)) { failed("本机采样未完成，请重试。", draft, null, submittedRevision); queueUi.failed(claim,LocalAgentQueue.Reason.FAILED); }
+                        else if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);
+                    });
                 } finally {
                     center.finish(sampleRun);
                     activity.syncHandler.post(() -> refreshAfterStop(activeRun, activeSession));
@@ -269,11 +310,12 @@ final class LocalAgentUi {
             }, "local-agent-sample");
             sampling.start();
         } else {
-            call = new LocalAgentRunner(config, tools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision), checkpoints, activeSession, text);
+            call = new LocalAgentRunner(config, tools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision,claim,""), checkpoints, activeSession, text);
         }
+        return true;
     }
 
-    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Attachment attachment, long submittedRevision) {
+    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Attachment attachment, long submittedRevision,LocalAgentQueue.Claim claim,String receipt) {
         return new LocalAgentRunner.Listener() {
                 public void onStatus(String text) { activity.syncHandler.post(() -> {
                     if (!current(activeRun, activeSession)) return;
@@ -281,18 +323,41 @@ final class LocalAgentUi {
                     JSONObject last = transcript.optJSONObject(transcript.length() - 1);
                     if (last == null || !"event".equals(last.optString("role")) || !text.equals(last.optString("text"))) { addRow("event", text); save(); render(); }
                 }); }
-                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, result.messages); else refreshAfterStop(activeRun, activeSession); }); }
-                public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed(failure.message, draft, attachment, submittedRevision); else refreshAfterStop(activeRun, activeSession); }); }
+                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result.text,result.messages,claim,receipt)); }
+                public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> {
+                    if (current(activeRun, activeSession)) { failed(failure.message, draft, attachment, submittedRevision); queueUi.failed(claim,failure.code==LocalAgentRunner.Code.CANCELLED?LocalAgentQueue.Reason.CANCELLED:LocalAgentQueue.Reason.FAILED); }
+                    else {refreshAfterStop(activeRun, activeSession);if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);}
+                }); }
             };
     }
     private void refreshAfterStop(long activeRun, String activeSession) {
         if (!running && dialog != null && activeSession.equals(sessionId) && (runId == activeRun || runId == activeRun + 1)) {
-            refreshRecovery(); updateControls();
+            refreshRecovery(); updateControls(); queueUi.advance();
         }
     }
 
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
-    private void completed(String answer, JSONArray messages) {
+    private void finishResult(long activeRun,String activeSession,String answer,JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
+        if(current(activeRun,activeSession)){completed(answer,messages,claim,receipt);return;}
+        if(claim==null && receipt.isEmpty()){refreshAfterStop(activeRun,activeSession);return;}
+        // A genuine final result may arrive after closing the chat. Save only its original chat,
+        // keeping the currently selected chat and its latest draft untouched.
+        JSONObject original=object(store.getString("chat:"+activeSession,"{}"));
+        if(!activeSession.equals(original.optString("id"))){if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);return;}
+        JSONArray updated=LocalAgentImage.forStorage(withoutKnowledge(messages));
+        JSONArray previous=original.optJSONArray("history"), log=original.optJSONArray("transcript");
+        if(previous==null)previous=new JSONArray();if(log==null)log=new JSONArray();
+        if(!previous.toString().equals(updated.toString()))log.put(row("assistant",answer));
+        put(original,"history",updated);put(original,"transcript",log);put(original,"pending",false);
+        addQueueReceipt(original,claim==null?receipt:claim.receipt);
+        boolean recorded=store.edit().putString("chat:"+activeSession,original.toString()).commit();
+        if(recorded){
+            try{checkpoints.discard(activeSession);}catch(java.io.IOException ignored){/* COMPLETE can be received locally again. */}
+            if(activeSession.equals(sessionId) && !running){session=original;history=updated;transcript=log;refreshRecovery();render();updateControls();}
+            queueUi.completed(claim,activeSession);
+        }else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
+    }
+    private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
         running = false; call = null; sampling = null;
         JSONArray updated = withoutKnowledge(messages);
         boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
@@ -302,12 +367,14 @@ final class LocalAgentUi {
         }
         history = updated;
         if (!alreadySaved) addRow("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
+        addQueueReceipt(session,claim==null?receipt:claim.receipt);
         put(session, "pending", false); boolean recorded = save(true);
         if (recorded) {
             try { checkpoints.discard(sessionId); recovery = null; recoveryReadFailed = false; }
             catch (java.io.IOException error) { refreshRecovery(); }
         } else refreshRecovery();
         render(); updateControls(); banner(recorded ? "已完成 · 记录保存在这部手机" : "结果已显示，但聊天保存失败。恢复记录已保留。", !recorded);
+        if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision) {
         refreshRecovery();
@@ -319,6 +386,7 @@ final class LocalAgentUi {
         save(); render(); updateControls(); banner(recovery != null || recoveryReadFailed ? "任务已中断，请检查恢复记录。" : "这次任务没有完成，草稿已保留。", true);
     }
     private void stopRun(boolean explicit) {
+        queueUi.pause();
         if (!running) return;
         runId++; running = false;
         if (call != null) call.cancel();
@@ -335,12 +403,19 @@ final class LocalAgentUi {
         catch (java.io.IOException error) { recovery = null; recoveryReadFailed = true; }
     }
     private void continueTask() {
-        if (running || dialog == null || !activity.foreground) return;
+        if (running || dialog == null || !activity.foreground || sessionId.equals(deletingSession)) return;
         if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再检查。", false); return; }
         refreshRecovery(); updateControls();
         if (recovery == null || !recovery.canResume()) return;
+        LocalAgentCheckpoint.Snapshot expected=recovery;
+        queueUi.recoveryReceipt(expected,receipt -> continueTaskReady(expected.taskId,receipt));
+    }
+    private void continueTaskReady(String taskId,String queueReceipt) {
+        if(running || dialog==null || !activity.foreground || center.isRunning(sessionId) || sessionId.equals(deletingSession))return;
+        refreshRecovery();updateControls();
+        if(recovery==null || !taskId.equals(recovery.taskId) || !recovery.canResume())return;
         if ("COMPLETE".equals(recovery.stage)) {
-            try { completed(recovery.finalText(), recovery.messages()); }
+            try { completed(recovery.finalText(), recovery.messages(),null,queueReceipt); }
             catch (JSONException error) { banner("已完成结果无法读取，请保留恢复记录后重试。", true); }
             return;
         }
@@ -354,7 +429,7 @@ final class LocalAgentUi {
         put(session, "pending", true); addRow("status", "继续上次任务，使用已保存的实际结果。");
         save(); render(); updateControls(); banner("正在恢复上次任务…", false);
         call = new LocalAgentRunner(config, tools).resume(recovery,
-                listener(activeRun, activeSession, "", null, -1), checkpoints);
+                listener(activeRun, activeSession, "", null, -1,null,queueReceipt), checkpoints);
     }
     private void copyTask() {
         if (recovery == null || input == null || running) return;
@@ -385,6 +460,7 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openSettings(); }));
+        sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
         }));
@@ -510,6 +586,7 @@ final class LocalAgentUi {
         taskCenterSheet = list;
         list.setPrimary("刷新", this::openTaskCenter); list.setSecondary("关闭", list::dismiss); list.show();
         readTasks(list, entries -> {
+            list.content.addView(activity.popupUi.actionLink("当前对话队列","查看、调整或开始当前对话的待办消息",() -> {list.dismiss();queueUi.open();}));
             if (entries.isEmpty()) list.content.addView(activity.popupUi.label("暂无正在处理或待恢复的任务。"));
             for (LocalAgentTaskCenter.Entry entry : entries) {
                 String updated = entry.updatedAt > 0 ? " · " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(new java.util.Date(entry.updatedAt)) : "";
@@ -548,7 +625,7 @@ final class LocalAgentUi {
             detail.content.addView(activity.popupUi.label(entry.title + "\n" + entry.status + "\n\n" + entry.detail));
             if (entry.canOpenChat()) detail.content.addView(activity.popupUi.actionLink(entry.state == LocalAgentTaskCenter.State.RUNNING ? "返回处理中的对话" : "打开原对话",
                     "保留当前文字草稿，只切换到任务所属对话", () -> switchToTask(entry, detail)));
-            if (entry.state != LocalAgentTaskCenter.State.RUNNING && entry.state != LocalAgentTaskCenter.State.UNAVAILABLE && entry.state != LocalAgentTaskCenter.State.ORPHAN) {
+            if (entry.state != LocalAgentTaskCenter.State.RUNNING && entry.state != LocalAgentTaskCenter.State.UNAVAILABLE && entry.state != LocalAgentTaskCenter.State.ORPHAN && entry.state != LocalAgentTaskCenter.State.QUEUED) {
                 detail.content.addView(activity.popupUi.actionLink("复用为新草稿", "在新对话中填入原问题，不会自动发送或删除原任务", () -> reuseTask(entry, detail)));
             }
             if (entry.canDiscard()) detail.content.addView(activity.popupUi.actionLink("放弃任务", "只清除这项任务的恢复记录，已完成的操作不会撤销", () -> discardTask(entry, detail)));
@@ -645,7 +722,7 @@ final class LocalAgentUi {
         }
         sheet.content.addView(activity.popupUi.actionLink("删除当前对话", "只删除这部手机上的当前记录", () -> {
             sheet.dismiss();
-            DialogUi.Sheet confirm = sheet("本机对话", "删除当前对话？", "这会删除当前聊天记录和草稿，模型凭据与技能不会改变。");
+            DialogUi.Sheet confirm = sheet("本机对话", "删除当前对话？", "这会删除当前聊天记录、草稿和待办队列，模型凭据与技能不会改变。已完成的实际操作不会撤销。");
             confirm.setPrimary("删除", () -> { confirm.dismiss(); deleteCurrent(); });
             confirm.setSecondary("取消", confirm::dismiss); confirm.show();
         }));
@@ -653,12 +730,23 @@ final class LocalAgentUi {
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
     }
     private void deleteCurrent() {
-        try { center.discard(sessionId); }
-        catch (java.io.IOException error) { banner("无法清除这项任务的恢复记录，请稍后再删除对话。", true); return; }
-        JSONArray old = array(store.getString("index", "[]")), next = new JSONArray();
-        for (int i = 0; i < old.length(); i++) if (!sessionId.equals(old.optString(i))) next.put(old.optString(i));
-        store.edit().remove("chat:" + sessionId).putString("index", next.toString()).remove("selected").apply();
-        dismissChat(); load(""); showChat();
+        if(!deletingSession.isEmpty())return;
+        if(running || center.isRunning(sessionId)){banner("任务仍在处理或停止收尾，请稍后再删除对话。",false);return;}
+        final String removedId=sessionId;
+        deletingSession=removedId;updateControls();banner("正在删除当前聊天和待办队列…",false);
+        queueUi.deleteSession(removedId,center,removed -> {
+            deletingSession="";
+            if(!removed){if(removedId.equals(sessionId)){refreshRecovery();updateControls();banner("任务记录仍在处理或无法清除，对话已保留，请稍后再试。",true);}return;}
+            JSONArray old=array(store.getString("index","[]")),next=new JSONArray();
+            for(int i=0;i<old.length();i++)if(!removedId.equals(old.optString(i)))next.put(old.optString(i));
+            SharedPreferences.Editor editor=store.edit().remove("chat:"+removedId).putString("index",next.toString());
+            if(removedId.equals(store.getString("selected","")))editor.remove("selected");
+            if(!editor.commit()){if(removedId.equals(sessionId)){refreshRecovery();updateControls();banner("对话删除尚未保存，请重试。",true);}return;}
+            if(removedId.equals(sessionId)){
+                boolean showing=dialog!=null && dialog.isShowing();
+                dismissChat();load("");if(showing)showChat();
+            }
+        });
     }
     private void load(String id) {
         session = object(store.getString("chat:" + id, "{}"));
@@ -716,9 +804,14 @@ final class LocalAgentUi {
     private void updateControls() {
         if (send == null || input == null) return;
         boolean active = center.isRunning(sessionId);
-        boolean enabled = !running && !active && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        boolean adding=queueUi.queueing();
+        boolean enabled = adding ? imageRead==null && selectedImage==null && !input.getText().toString().trim().isEmpty()
+                : !running && !active && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        enabled=enabled && !sessionId.equals(deletingSession);
         send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
-        send.setContentDescription("发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
+        send.setContentDescription(adding?"加入待办队列":"发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
+        queueButton.setText(queueUi.label());
+        queueButton.setEnabled(!sessionId.equals(deletingSession));
         skillsButton.setText(selectedSkills.isEmpty() ? "技能与知识" : "技能与知识 · " + selectedSkills.size());
         memoryButton.setText(selectedMemory.isEmpty() ? "记忆与资料" : "记忆与资料 · " + selectedMemory.size());
         recoveryPanel.setVisibility(!running && (active || recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
@@ -743,9 +836,11 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
+    void pause() { queueUi.pause(); }
+    void resume() { if(dialog!=null)queueUi.refresh(); }
     boolean onActivityResult(int request, int result, Intent data) {
         if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
         if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);
@@ -820,6 +915,14 @@ final class LocalAgentUi {
             result.put(object(item.toString()));
         }
         return result;
+    }
+    private static Set<String> queueReceipts(JSONObject record) {
+        Set<String> result=new LinkedHashSet<>();JSONArray saved=record.optJSONArray("queueReceipts");
+        if(saved!=null)for(int i=0;i<saved.length();i++)result.add(saved.optString(i));return result;
+    }
+    private static void addQueueReceipt(JSONObject record,String receipt) {
+        if(receipt==null||receipt.isEmpty())return;Set<String> ids=queueReceipts(record);ids.add(receipt);
+        JSONArray saved=new JSONArray();for(String id:ids)saved.put(id);put(record,"queueReceipts",saved);
     }
     private static JSONObject message(String role, String content) { JSONObject result = new JSONObject(); put(result, "role", role); put(result, "content", content); return result; }
     private static JSONObject row(String role, String content) { JSONObject result = message(role, content); put(result, "text", content); return result; }

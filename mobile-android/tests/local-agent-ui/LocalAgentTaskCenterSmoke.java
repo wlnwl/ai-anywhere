@@ -106,6 +106,8 @@ public final class LocalAgentTaskCenterSmoke extends Instrumentation {
                 awaitNode("放弃这项任务？",false,false);
                 require(fileB.exists(),"opening discard confirmation does not delete recovery");
                 click("放弃任务");
+                awaitState(()->!fileB.exists(),"confirmed background discard finishes");
+                awaitNode("刷新",false,false);
                 require(!fileB.exists()&&fileA.isFile(),"confirmed discard removes B checkpoint only");
                 require(c.equals(field(chat,"sessionId"))&&QB.equals(draft(chat)),"discard B keeps C selected and its unsent draft");
                 require(chats.contains("chat:"+b)&&"保留 B 的新草稿".equals(savedDraft(chats,b)),"discard retains B conversation and draft");
