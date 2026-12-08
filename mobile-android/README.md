@@ -1,4 +1,14 @@
-# AI Anywhere Android 0.8.13
+# AI Anywhere 安卓版
+
+## 手机上直接用 Agent
+
+从首页打开「手机 Agent」。问「这台手机还剩多少内存」可以直接拿到带采样时间的 Android 系统读数。聊天、草稿和选用的资料保存在本机。这个入口可以在连接电脑和登录团队之前使用。
+
+要让模型根据上一步的结果继续查，点「配置模型」，选择服务支持的协议，填写 HTTPS 地址、模型名称和 API Key，再发送「/排查 手机最近卡顿」。手机可采集内存、存储、CPU 压力、电池和温度等数据，模型按当前问题决定下一项。涉及 Root 的只读查询沿用「手机诊断授权」。模型连接需要网络，API Key 保存在 Android 密钥库保护的配置中。
+
+「设备工具」提供本机提醒、网页阅读、设备读数等入口。在聊天中也能让模型打开日历事件草稿、设置倒计时或整理你选中的文本文件。应用会显示需要确认的内容，例如将哪份文件发送给所选模型。浏览器支持先预览网页文字，再加入聊天草稿。「技能与知识」中的条目可按对话选用。
+
+配置界面支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Gemini。要问图，可以选一张手机图片，或打开 PDF 后选中一页加入草稿，核对预览再发送。个人记忆可以单独管理，只有为当前对话选中的条目会随下一条消息交给模型。
 
 ## 安装与团队登录
 
@@ -62,6 +72,8 @@
 ### 通过 Mika 操作手机应用
 
 在 Mika 开启「设置 → 连接电脑」中的任务服务，将令牌填入 AI Anywhere 的「更多操作 → 手机诊断授权 → 连接 Mika 操作应用」。填 Mika 显示的端口，安装 Mika Dev 时选中开发版。AI Anywhere 只连接本机的 `127.0.0.1`，令牌使用 Android 密钥库加密保存在本机。
+
+点「验证已保存的连接」可用已保存的令牌读取接口版本。显示「已连接 Mika · 接口 v1」即通过验证。Mika Dev 的 USB 本机连接与本次开机绑定，重启手机后要重新开启并配对。
 
 在手机当前对话输入 `/Mika 打开时钟并查看闹钟`。AI Anywhere 提交这项任务并显示进度；需要在手机确认或接管时，点「打开 Mika 查看或处理」。可以取消任务，结束后可将任务状态发回聊天。详细结果可在 Mika 中查看。
 
@@ -137,7 +149,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。网页 GitHub 预设或主题解析有改动时，运行 `npm run android:themes` 同步 APK 内置主题资源。
 
-产物为 `out/AIAnywhere-0.8.13.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-<versionName>.apk`，版本号取自 AndroidManifest.xml。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

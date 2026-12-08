@@ -29,7 +29,7 @@ final class MikaAppControl {
 
     void openSettings() {
         DialogUi.Sheet sheet = activity.popupUi.create("手机应用操作", "连接 Mika",
-                "在 Mika 的「电脑连接」中启用局域网连接，把它显示的访问令牌粘贴到这里。AI Anywhere 仍只连接这部手机的 127.0.0.1。");
+                "在 Mika 的「电脑连接」中启用本机连接，把访问令牌粘贴到这里。AI Anywhere 使用这部手机的 127.0.0.1 连接 Mika。");
         sheet.content.addView(activity.popupUi.label("访问令牌使用 Android 密钥库加密保存。它允许创建和管理 Mika 任务；可随时在这里清除，或在 Mika 中重新生成。"));
         EditText port = activity.popupUi.field("端口", String.valueOf(credentials.port()), false);
         port.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -43,6 +43,32 @@ final class MikaAppControl {
         sheet.content.addView(port);
         sheet.content.addView(token);
         sheet.content.addView(development);
+        TextView connectionStatus = activity.popupUi.label("");
+        boolean[] checking = {false};
+        sheet.content.addView(activity.popupUi.actionLink("验证已保存的连接", "用保存的令牌查询本机接口版本", () -> {
+            if (checking[0]) return;
+            checking[0] = true;
+            connectionStatus.setText("正在验证已保存的连接…");
+            new Thread(() -> {
+                String result;
+                try {
+                    String saved = credentials.token();
+                    if (saved.isEmpty()) result = "请先保存连接令牌。";
+                    else {
+                        JSONObject metadata = new JSONObject(new MikaTaskApi(credentials.port(), saved).metadata());
+                        boolean supported = metadata.optInt("api_version") == 1 && metadata.optJSONArray("capabilities") != null;
+                        result = supported ? "已连接 Mika · 接口 v1" : "已收到响应，Mika 接口版本不兼容。";
+                    }
+                } catch (MikaTaskApi.ApiException error) { result = error.getMessage(); }
+                catch (Exception error) { result = "无法验证连接，请检查 Mika 本机服务和已保存的端口。"; }
+                final String status = result;
+                handler.post(() -> {
+                    checking[0] = false;
+                    if (sheet.dialog.isShowing()) connectionStatus.setText(status);
+                });
+            }, "mika-connection-check").start();
+        }));
+        sheet.content.addView(connectionStatus);
         sheet.content.addView(activity.popupUi.label("在当前对话输入 /Mika 打开时钟并查看闹钟。任务交给 Mika 执行，需要确认时在 Mika 内处理；这里只回传任务状态。不要用它读取私人聊天、凭据或受保护内容。"));
         sheet.content.addView(activity.popupUi.actionLink("打开 Mika", "启用连接、查看权限和处理任务", () -> openMika(development.isChecked(), "")));
         sheet.content.addView(activity.popupUi.actionLink("清除连接令牌", "请求停止当前任务，并删除此应用保存的凭据", () -> {

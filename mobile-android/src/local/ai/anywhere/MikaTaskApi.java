@@ -28,6 +28,7 @@ final class MikaTaskApi {
     }
 
     String status(String id) throws IOException { return request("GET", "/tasks/" + taskId(id), null); }
+    String metadata() throws IOException { return request("GET", "", null); }
     String cancel(String id) throws IOException { return request("POST", "/tasks/" + taskId(id) + "/cancel", "{}"); }
 
     static void validateGoal(String goal) {

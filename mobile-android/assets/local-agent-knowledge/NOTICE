@@ -1,0 +1,26 @@
+Mika
+Copyright 2026 wangzan101
+
+This APK includes selected textual knowledge and skill materials from Mika:
+https://github.com/wangzan101/Mika
+
+Upstream resource revision: 6b903941fca6ac5fe11b4deb40a1d5f72e219ea4
+Inspected local Mika revision: 4db040053cd3937e9f99bf7ac604cf482d98c58a (0.1.35)
+License: Apache License, Version 2.0. The complete license accompanies this
+notice in LICENSE. MIKA-NOTICE preserves the upstream NOTICE verbatim.
+
+AI Anywhere modifications (2026-12-09):
+- Android settings: retained general navigation facts; omitted device
+  identifiers and sensitive settings categories; clarified that opening a
+  page is different from changing a setting.
+- Text summarization: replaced Mika-specific browser/sandbox tool names and
+  paths with user-supplied text; included concise output-form guidance.
+- PDF verification: extracted non-executable text/page verification advice;
+  omitted bundled-script, Python, password argument and file-operation steps.
+- Google Calendar overview and transcript output formats are copied verbatim.
+
+Per-item upstream paths, SHA-256 values, revision, and modifications are in
+catalog.json and are displayed in the in-app reference viewer. These files
+are optional read-only reference text, not bundled executable tools.
+No Mika third-party binary, sandbox, remote script or private user data is
+included in this collection. Attribution does not imply endorsement.

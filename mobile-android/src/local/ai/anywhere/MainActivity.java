@@ -1,6 +1,7 @@
 package local.ai.anywhere;
 import android.app.*;import android.os.*;import android.content.*;import android.webkit.*;import android.widget.*;import android.view.*;import org.json.*;import java.util.*;import java.io.*;
 public class MainActivity extends Activity {
+ final LocalAgentInputs agentInputs = new LocalAgentInputs(this);
 
  final Handler syncHandler=new Handler(android.os.Looper.getMainLooper());
  final SendLedger sends=new SendLedger();
@@ -22,6 +23,7 @@ public class MainActivity extends Activity {
  DialogUi.Sheet phoneQuerySheet;
  ChatDiagnosticSession diagnosticSession;
  MikaAppControl mikaControl;
+ LocalAgentUi localAgentUi;
  volatile DiagnosticScreenshot diagnosticScreenshot;
  private String computerDiagnosticScope = "", computerDiagnosticMessage = "", computerDiagnosticRequest = "";
  private String computerDiagnosticThread = "";
@@ -52,7 +54,7 @@ public class MainActivity extends Activity {
  private SessionPages sessionPages = new SessionPages();
  private TextView appTitle, deviceLabel;
  private LinearLayout deviceControl;
- private Button sessionsButton, moreButton;
+ private Button sessionsButton, moreButton, localAgentButton;
  private LinearLayout composer;
  private FrameLayout canvas;
  private Button welcomeAction;
@@ -81,11 +83,13 @@ public class MainActivity extends Activity {
  @Override public void onCreate(Bundle b) {
    super.onCreate(b);
    notifications=new TaskNotifications(this);
+   LocalAgentReminders.restore(this);
    notificationTarget=notifications.readTarget(getIntent());
    palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
    diagnosticSession = new ChatDiagnosticSession(this);
    mikaControl = new MikaAppControl(this);
+   localAgentUi = new LocalAgentUi(this);
    appUpdates = new AppUpdates(this);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
      if (!ready) throw new IllegalStateException("computer_not_connected");
@@ -182,6 +186,10 @@ public class MainActivity extends Activity {
    LinearLayout statusBar = new LinearLayout(this);
    statusBar.setGravity(Gravity.CENTER_VERTICAL);
    statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+   localAgentButton = button("手机 Agent", () -> localAgentUi.open());
+   localAgentButton.setSingleLine();
+   localAgentButton.setContentDescription("打开手机 Agent，无需连接电脑");
+   statusBar.addView(localAgentButton, new LinearLayout.LayoutParams(-2, -2));
    taskButton = button("任务", () -> taskInbox.open());
    taskButton.setSingleLine();
    taskButton.setPaddingRelative(dp(12), 0, dp(12), 0);
@@ -312,6 +320,16 @@ public class MainActivity extends Activity {
 
    initializeRelayEngine();
    if (!server.isEmpty()) loadRelayEngine(null);
+   if (b == null) openSharedAgentDraft(getIntent());
+ }
+
+ private void openSharedAgentDraft(Intent intent) {
+   if(intent!=null && LocalAgentReminders.OPEN.equals(intent.getAction())){new LocalAgentReminderUi(this).open();return;}
+   String shared = LocalAgentInputs.sharedText(intent);
+   if (shared != null) {
+     if (shared.length() > 32000) { notice("分享的文本超过 32000 字，请选择较短的部分。"); return; }
+     localAgentUi.openWithDraft(shared);
+   }
  }
 
  private void initializeRelayEngine() {
@@ -508,6 +526,8 @@ public class MainActivity extends Activity {
    status.setBackground(statusBackground);
    taskButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 16));
    taskButton.setTextColor(choice.selectedMuted);
+   localAgentButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 16));
+   localAgentButton.setTextColor(choice.text);
    approvalStatus.setTextColor(choice.accent);
    imageButton.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 12));
    imageButton.setTextColor(choice.muted); images.label.setTextColor(choice.text);
@@ -1429,12 +1449,14 @@ public class MainActivity extends Activity {
 
  @Override protected void onNewIntent(Intent intent){
    super.onNewIntent(intent);setIntent(intent);
+   openSharedAgentDraft(intent);
    TaskNotifications.Target target=notifications.readTarget(intent);
    if(target!=null){notificationTarget=target;tryNotificationTarget();}
  }
 
  @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
    super.onRequestPermissionsResult(request,permissions,results);
+   if(request==LocalAgentReminderUi.NOTIFICATION_REQUEST && !isFinishing()){new LocalAgentReminderUi(this).open();return;}
    if(notifications.onPermissionResult(request,results))updateNotificationWatch();
  }
 
@@ -2322,7 +2344,9 @@ public class MainActivity extends Activity {
  }
 
  protected void onActivityResult(int req,int result,Intent data) {
+   if (localAgentUi != null && localAgentUi.onActivityResult(req, result, data)) return;
    super.onActivityResult(req,result,data);
+   if(agentInputs.result(req,result,data))return;
    if(appUpdates.result(req,result))return;
    if(req==ImageComposer.PICK){images.result(result,data);return;}
    if(req!=88)return;
@@ -2528,6 +2552,7 @@ public class MainActivity extends Activity {
 protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
 protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
 protected void onDestroy(){
+ if(localAgentUi!=null)localAgentUi.close();
  if(mikaControl!=null)mikaControl.close();
  if(diagnosticSession!=null)diagnosticSession.clear();
  if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();

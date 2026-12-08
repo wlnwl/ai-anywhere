@@ -1,0 +1,100 @@
+# Mika 能力迁移范围
+
+本清单对照本机 `Mika-root` 源码 **`4db040053cd3937e9f99bf7ac604cf482d98c58a`**，其 `app/build.gradle.kts` 标记 **0.1.35 / versionCode 36**。这是包含本地改动的源码基线，不代表上游最新版本。AI Anywhere 对照基线为 **0.8.19 / `0a674ac278659e81d6a003840c9024a38a091398`**，另列本轮新增源码；“已内置”只指代码归 AI Anywhere 自己执行，不等于所有 Mika 能力已迁移或已通过真机验收。
+
+本轮目标是在手机直接调用用户配置的模型，并通过明确列出的本机工具处理当前对话。原来的电脑会话和 `/Mika` 外部入口继续是不同路径。
+
+本轮最终 APK 的 SHA-256 为 **`3daf0868a48c15368151d1c5dcf336e3fe7bc034fa0cc35db0b364f10120720b`**。对该产物完成 109 项原生 Android UI/组件验收，包括真实 Keystore、自选图片、两页 PDF 中的扫描页转为图片草稿、失败时保留原草稿，以及新包的 HTTPS 诊断回读和通知到达。这里的模型响应由受控本机 HTTPS 服务提供，不代表已逐一连接所有线上供应商。
+
+下表 Mika 的 `core/...` 指 `core/src/main/kotlin/com/wangzan101/mika/core/...`，`app/...` 指 `app/src/main/java/com/wangzan101/mika/...`；资源路径按表内完整路径读取。
+
+| 领域 | Mika 实际实现依据 | AI Anywhere 当前归属与范围 | 验证状态 |
+|---|---|---|---|
+| 手机本地模型对话与工具循环 | `core/agent/AgentLoop.kt`、`core/run/RunContracts.kt`、`app/task/TaskRun.kt` | **本轮内置** `LocalAgentRunner`、`LocalAgentUi`、`LocalAgentCredentials`：OpenAI Chat Completions/兼容、OpenAI Responses、Anthropic、Gemini 四种协议配置，独立凭据、有限轮次的当前对话工具调用；不是 Mika 完整任务中心的复制 | 协议测试和隔离 Android 验收通过；本机 HTTPS 测试服务收到 3 次真实请求，完成设备内存/型号两项真实工具回读。测试服务没有代替所有在线模型供应商的兼容性验收 |
+| 设备状态读取 | `core/cap/phone/PhoneCapability.kt`、`app/cap/phone/PhoneServices.kt` | **已内置** `PhoneChatDiagnostics`；本轮 `LocalAgentTools`/`LocalAgentToolCatalog` 提供明确的设备、内存、存储、电池、温度、性能主题 | 本轮 HTTPS 模型协议到工具再回传链已实测内存和型号；其他主题有模块检查，读数仍取决于系统可用信息 |
+| 系统页面、应用选择与日历草稿 | `core/cap/phone/PhoneAutomationTools.kt`、`PhoneAutomationEngine.kt` | **本轮内置的有限入口**：系统页面、用户选择或按名称打开应用、系统日历草稿、闹钟/倒计时、地图与拨号/邮件草稿。打开页面/草稿不等于代用户完成保存、拨出或发送 | 参数和 Intent 路径已纳入测试；第三方应用与各手机 ROM 的处理结果仍需相应环境验证 |
+| 文本文件读取和保存 | `core/cap/sandbox/SandboxTools.kt`、`app/cap/sandbox/AndroidSandbox.kt` | **本轮内置的有限入口** `LocalAgentTools`：用户通过系统选择 UTF-8 文本/保存位置，读取最多 16 KiB；未迁移通用文件系统或 Linux 沙箱 | 边界测试通过；系统文件提供器兼容性不由此概括 |
+| 自选图片与 PDF 页面阅读 | `core/src/main/resources/skills/documents/SKILL.md`、phone 截图与内容观察路径 | **本轮独立内置** `LocalAgentImage`、`LocalAgentPdf`/`LocalAgentPdfUi`：用户选图，或本地渲染 PDF 后明确选一页，先进入同一图片草稿，再由用户发送给视觉模型；不发送源 PDF | PDF 59 项 JVM 边界检查与主机 Poppler 渲染通过；最终 APK 的 109 项隔离 Android 验收包含真实 PdfRenderer 两页/扫描页预览、选页加入草稿和失败保留原图 |
+| 用户自建技能与参考知识 | `core/skills/PersonalSkills.kt`、`app/skills/PersonalSkillFiles.kt`、`core/knowledge/KnowledgeStore.kt` | **本轮内置** `LocalAgentSkills`/`LocalAgentSkillsUi`：新增、编辑、删除、查看、当前对话主动选择；应用私有持久化；无自动选用 | 42 项 JVM 存储/边界测试通过，独立 Android UI Java 编译通过；完整触屏流程待验证 |
+| Mika 的内置 APP/SITE/SKILL 资料 | `core/src/main/resources/knowledge/{apps,sites}`、`core/src/main/resources/skills`，`docs/dev/knowledge-format.md` | **部分内置**：下列 5 份非执行文字资料可查看、选用，和用户条目区别显示；没有复制按包名/域名自动匹配或自动注入，其余资料仍在 Mika | 42 项用户库检查、46 项从最终 APK 真实条目加载/选用/许可验证通过；不是仅验证开发目录中的替代资料 |
+| 自动学习、技能试用、修订归档 | `core/skills/SkillDrafter.kt`、`SkillOutcomes.kt`、`app/knowledge/AppKnowledgeFiles.kt` | **仍在 Mika**：用户主动写入与自动沉淀是不同功能；本轮不从聊天自动保存知识、不运行技能脚本 | 未迁移 |
+| 长期记忆与个人资料 | `core/memory/MemoryItem.kt`、`app/memory/MemoryRuntime.kt`、`EncryptedMemoryFile.kt` | **本轮内置手动部分** `LocalAgentMemory`/`LocalAgentMemoryCipher`/`LocalAgentMemoryUi`：用户明确保存、查看、编辑、忘记和当前对话选用，独立 Keystore 加密；Mika 自动提取/历史学习没有迁移，不读取 Mika 私有数据 | 45 项真实 AES-GCM/JVM 检查通过；最终 APK 的 109 项隔离 Android 验收包含真实 Android Keystore 和记忆选用，未读取真实用户资料 |
+| 只读 Shell 诊断与截图 | Mika 的 `core/shell/*`、`app/shell/HelperHandoffProvider.kt`；截图/读屏由 phone 能力处理 | **AI Anywhere 已有独立实现** `DiagnosticPipeline`、`ChatDiagnosticSession`、`DiagnosticCapture`、`DiagnosticScreenshot`、`LocalShellUi`；本轮 `LocalAgentTools` 仅在用户明确排查消息时向手机 Agent 提供结构化 `read_diagnostic_query`，经同一白名单重建命令。Root 仍使用既有确认/已保存授权，技能不授予权限；完整截图诊断仍属原有独立流程 | 既有模块此前已有验证，本轮结构化诊断路径另有模块检查；没有授予手机 Agent 任意 Shell 或无限制读屏能力 |
+| 任意 App 读屏、点击、输入、滑动 | `app/a11y/MikaAccessibilityService.kt`、`app/cap/phone/a11y/*`、`core/cap/phone/PhoneAutomationEngine.kt` | **仍主要依赖外部 Mika**；AI Anywhere 本轮有限系统入口不等于通用手机自动化 | 未迁移；需要单独设计权限和真实交互验收 |
+| 外部 Mika 任务提交、状态、回答、取消 | `core/remote/RemoteTaskApi.kt`、`core/mcp/McpTaskTools.kt` | **仍是外部连接** `MikaAppControl`、`MikaTaskApi`、`MikaCredentials`；明确 `/Mika` 入口、独立任务和令牌 | 已有协议/模拟 HTTP 验证；外部 Mika 可用性仍取决于其应用与连接 |
+| 内置浏览器与网站会话 | `app/browser/UserBrowser.kt`、`app/ui/BrowserScreen.kt`、`core/cap/web/*` | **本轮内置浏览部分** `LocalAgentBrowser`：前台 HTTPS WebView、搜索、书签、最近记录，用户确认后把网页文字带入草稿；无原生 JavaScript 桥。Mika 登录态迁移、DevTools 控制、网页自动操作和接管仍未迁移 | 浏览器来源/草稿边界纳入隔离测试；站点登录和各站点业务操作未作通用验收 |
+| PRoot/Linux 环境、技能脚本和安装包 | `core/cap/sandbox/*`、`app/cap/sandbox/RuntimePreparer.kt`、`SkillsSync.kt` | **仍在 Mika**；本轮技能正文是参考文本，无可执行脚本附件、下载器、包安装器 | 未迁移 |
+| 本机提醒、任务队列与计划触发 | `app/task/TaskRegistry.kt`、`TaskService.kt`、`FileRunStateStore.kt`、`TriggerRuntime.kt`，`core/trigger/*` | **本轮独立内置一次性通知提醒** `LocalAgentReminders`/`LocalAgentReminderUi`：明确保存、查看、取消，使用系统通知。Mika 任务队列、子任务、后台模型恢复与无人值守 Agent 触发仍未迁移 | 设置、取消、到期通知以及 force-stop 后重新打开应用再收到通知已实证；不声称强制停止期间仍可收到通知，省电策略下准点性和各 ROM 重启恢复仍需对应环境验证 |
+| 经验回放、上下文压缩 | `core/replay/Replayer.kt`、`core/agent/RouteReplay.kt`、`docs/dev/architecture.md` §7/§9 | **仍在 Mika**；本轮会话长度/轮数限制不是经验回放或压缩能力 | 未迁移 |
+| 语音输入与外部 MCP 客户端 | `app/voice/*`、`core/assembly/McpClientProvider.kt`、`app/settings/McpServerStore.kt` | **本轮内置系统语音草稿入口** `LocalAgentInputs`，结果回到可编辑草稿，不自动发送；未迁移 Mika 语音服务或手机内置外部 MCP 客户端，Windows 诊断 MCP 仍是另一条路径 | 返回值/取消逻辑有检查；实际识别能力依赖已安装的系统语音服务。外部 MCP 客户端未迁移 |
+
+## 本机技能库的实际边界
+
+- 保存位置：`Context.getFilesDir()/local-agent-library/items.json`，原子替换写入。应用已关闭 Android 自动备份；此处没有新增同步、共享文件提供器或存储权限，也不声称额外加密。
+- 条目分为“技能（做事方法）”和“知识（参考事实）”，包括标题、简介、正文和时间信息。最多 48 条；每条正文 16,000 字符；每次最多选 8 条，提交给模型的合计上下文最多 24,000 字符。超限明确报错，不静默截断资料。
+- `LocalAgentSkillsUi.openManager()` 仅管理内容；`openPicker(selected, callback)` 只有点击“用于当前对话”才返回新选择。选择不发消息；取消不改变调用方的选择。
+- `context(ids)` 读取这些 ID 的当前保存版本，返回带来源说明的 JSON 参考文本。空选择返回空文本，已删除用户条目不再附带。`builtin:mika:...` 是打包的只读资料 ID，用户自建内容使用 UUID。内容只随用户下一次主动发送给当前配置的模型，不自动送到电脑会话、普通直聊、外部 Mika 或其他会话。
+- 数据层没有模型、Shell、网络或权限接口；JSON 文本中的命令和围栏不会被技能库解释或执行。技能内容不替代实际工具白名单、确认弹窗或 Root 授权。
+- 编辑/删除不撤回过去已发给模型的文本。当前对话由调用方保存选中 ID；每次发送重新读取内容并替换旧的技能上下文，避免删除后仍从旧会话快照附加。
+- 格式损坏或不支持的版本会报错并保留原文件，不当作空库覆盖。本轮没有导入/导出、全文搜索、自动知识提取、历史版本恢复或 Mika 数据迁移功能。
+
+## 手动长期记忆与个人资料
+
+参考 Mika 的 `MemoryItem.kt`、`EncryptedMemoryFile.kt`、`MemoryRuntime.kt` 所区分的条目与持久化职责，本轮采用独立实现，仅处理用户在管理面板亲手输入的内容；不运行记忆提取模型，不监听聊天或其他应用，不导入现有 Mika 数据。
+
+- 管理入口为“记忆与资料”，可选择“长期记忆”或“个人资料”，手动新增、查看、编辑、忘记单条或忘记全部。每条有标题、正文、创建/修改时间，所有字段一起加密。
+- 私有文件为 `Context.getFilesDir()/local-agent-memory/memory.bin`，临时文件也只写密文，再经 `fsync` 和原子替换保存；没有明文文件回退。独立密钥别名为 `ai-anywhere.local-agent-private-memory.v1`，与模型配置、外部 Mika 凭据和技能库分离。采用 AES-GCM、随机 12 字节 IV、128 位认证标签与固定用途 AAD。
+- 最多 64 条，每条正文最多 6,000 字符；每个对话主动选用至多 12 条，合计上下文最多 12,000 字符。空选择不生成上下文，已忘记的 ID 不再带入。
+- 选择不发送消息。仅下一次用户主动向手机 Agent 发送普通模型消息时，所选内容才解密并发给当前配置的模型服务；本机即时状态查询不会因此额外发送私人资料。
+- 选中的 ID 按独立本机会话保存；解密后的记忆上下文只用于当前请求，`LocalAgentUi.withoutKnowledge()` 在接收结果和持久化前剔除其 system 快照，避免在明文聊天 JSON 里保存一份记忆库副本。不能保证模型的正常回复不会引用用户已经主动发送的资料。
+- 单条“忘记”更新加密库；“忘记全部”只删除此库的固定密文文件、临时文件和独立密钥，不清除模型配置、技能或聊天。弹窗明确说明：无法撤回已发送给模型的内容，也不会自动删除旧聊天里已经产生的相关回复。
+- 密钥不可用、认证失败、密文损坏或格式不支持时，读取/保存报错并保留原文件，不默默新建密钥覆盖旧库。用户可以主动“忘记全部”后重新开始。删除不是对闪存物理安全擦除的承诺。
+
+`tests/LocalAgentMemoryTest.java` 使用虚构资料、临时目录和测试密钥提供器运行实际 AES-GCM，验证无明文落盘、重启读取、仅显式选用、编辑/忘记、新旧密钥隔离、随机 IV、篡改/截断拒绝、加密失败保留原数据和内容限制；不读取真实用户资料。运行入口：
+
+```powershell
+./tests/test-local-agent-memory.ps1 -JavaHome <JDK路径> -JsonJar <org.json运行时JAR路径> -AndroidJar <android.jar路径>
+```
+
+这组 JVM 测试覆盖加密格式和存储语义。另有隔离 Android 综合验收覆盖实际 Android Keystore 保存/读取与明确选用；JVM 测试本身不替代设备检查。不同设备锁状态、厂商 Keystore 实现与真实私人资料的业务使用不在该虚构资料测试范围内。
+
+## PDF 本地选页阅读
+
+`LocalAgentPdfUi` 通过 Android 系统文件选择器接收用户主动选择的 `content:` URI，`LocalAgentPdf` 将源文件限量复制到应用私有缓存，再用 Android `PdfRenderer` 在本机渲染。即使页面没有可提取文字，图片型扫描页也可作为视觉输入。
+
+- 文件最多 20 MiB、1–200 页；单页尺寸必须有效，输出最长边 1,600 像素且不超过 200 万像素，JPEG 最多 2 MiB。一次只渲染一页，渲染任务串行。
+- 页面预览提供上一页、下一页和页码跳转；点击“将此页加入草稿”才把当前页面的 JPEG 交给同一视觉草稿入口，关闭 PDF 缓存与预览。选择页不会自动调用模型；仍由用户点击发送。没有源 PDF、源 URI、完整多页文件或嵌入附件上传接口。
+- 取消选择不改变草稿；关闭阅读器会取消待处理任务、删除本次缓存并丢弃晚到结果。正在运行的系统原生渲染不能保证立即中断，但它返回后不会向已关闭的会话交付图片。
+- 权限拒绝、需要密码、坏 PDF、超限和内存不足都会显示错误；本轮不提供密码破解、PDF 合并/编辑、文字层提取或多页批量发送。异常进程终止可能遗留应用私有缓存，后续由 Android 缓存管理清理，不是永久文档库。
+
+运行 `./tests/test-local-agent-pdf.ps1 -JavaHome <JDK路径>` 可重跑 59 项纯 JVM 限制检查，并在测试输出目录生成 `fixtures/text-and-scan.pdf` 与 `broken.pdf`。前者是可重复生成的真实两页 PDF：第一页为文字，第二页仅有位图。已用本机 Poppler 确认两页、页面尺寸并实际渲染第二页；该主机检查不替代 Android `PdfRenderer` 验收。
+
+Android 选页验收已由 `tests/local-agent-ui` 的隔离 Smoke 流程在上述最终 APK 完成，计入 109 项：自产两页 PDF、系统 `content:` URI、实际 `PdfRenderer`、第二页纯位图预览、明确加入草稿、取消/坏文件不覆盖原图片，以及源缓存清理；没有向模型发送源 PDF。
+
+## 已打包的 Mika 资料与许可
+
+Mika 根目录的 `LICENSE` 为 **Apache-2.0**，`NOTICE` 为 `Mika / Copyright 2026 wangzan101`。所选资料没有单独许可覆盖声明；未引入其第三方二进制或脚本依赖。依该许可证的再分发条件，APK 的 `assets/local-agent-knowledge/` 包含原始 `LICENSE`、逐字保留的 `MIKA-NOTICE`、补充修改说明的 `NOTICE`，以及逐条记录原路径、完整修订、原文件 SHA-256 和改动说明的 `catalog.json`。资料预览可看这些来源信息，管理面板可读完整许可。
+
+资源来自上游提交 **`6b903941fca6ac5fe11b4deb40a1d5f72e219ea4`**；已用 Git 对照确认下列文件及 LICENSE/NOTICE 到本机 Mika 检查基线没有改动。
+
+| APK 可选资料 | 上游真实文件 | 处理 |
+|---|---|---|
+| Android 设置常识 | `core/src/main/resources/knowledge/apps/android-settings/APP.md` | 改编：保留导航和状态核对事实，删去设备标识与敏感设置枚举，文件头标明修改 |
+| Google Calendar 概况 | `core/src/main/resources/knowledge/sites/calendar.google.com/SITE.md` | 原文逐字复制，保留原有简短范围，不补造复杂日历知识 |
+| 把内容整理成文字 | `core/src/main/resources/skills/content-transcribe/SKILL.md` | 改编：仅使用用户提供的文字；删去 Mika 浏览器/沙箱工具和路径，文件头标明修改 |
+| 文字稿的结果格式 | `core/src/main/resources/skills/content-transcribe/references/transcript-output-formats.md` | 原文逐字复制 |
+| PDF 文字与页码核对 | `core/src/main/resources/skills/documents/SKILL.md` | 改编：仅保留非执行核对方法，删去脚本、Python、密码参数和文件操作步骤，明确不提供 PDF 解析/合并工具 |
+
+内置条目为只读资料，不能通过用户库的编辑/删除接口覆盖；取消选用即可不再附加。没有预先勾选。该 Mika 基线未找到时钟或文件管理器的独立 APP.md，本轮没有冒充上游资料另行编造。
+
+## 本轮验证
+
+`tests/LocalAgentSkillsTest.java` 使用临时目录验证新增/修改/删除、实例重建、仅显式选用、删除后不复用、特殊文本按数据序列化、大小与数量限制，以及损坏数据保留。运行入口：
+
+```powershell
+./tests/test-local-agent-skills.ps1 -JavaHome <JDK路径> -JsonJar <org.json运行时JAR路径>
+```
+
+同一入口还运行 `LocalAgentBundledSkillsTest`，读取真实 5 个资源，分别选入上下文并检查只读边界、来源、LICENSE/NOTICE 原字节哈希。可加 `-KnowledgeAssets <APK路径>` 从 APK 的实际 ZIP 条目读取，而非测试自造资料。资源包/最终 APK 的 ZIP 读取证明资料已打包且库可加载选用，不等同于设备上的触屏验收。
+
+本清单记录源码、主机测试和隔离 Android 验收范围；这些证据不代表已执行真实用户任务，亦不等于 Mika 所有外部能力已内置。

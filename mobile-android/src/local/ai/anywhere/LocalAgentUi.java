@@ -1,0 +1,563 @@
+package local.ai.anywhere;
+
+import android.app.Dialog;
+import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.graphics.BitmapFactory;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ImageView;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** A phone-owned conversation. No relay, computer selection, or Mika connection is involved. */
+final class LocalAgentUi {
+    private static final String KNOWLEDGE_MARKER = "【当前对话主动选用的本机技能与知识】\n";
+    private static final String MEMORY_MARKER = "【当前对话主动选用的本机记忆与资料】\n";
+    private static final int PICK_IMAGE = 0x2731;
+    private final MainActivity activity;
+    private final SharedPreferences store;
+    private final LocalAgentCredentials credentials;
+    private final LocalAgentSkillsUi skills;
+    private final LocalAgentMemoryUi memory;
+    private final LocalAgentTools tools;
+    private LocalAgentPdfUi pdf;
+    private final List<DialogUi.Sheet> sheets = new ArrayList<>();
+    private Dialog dialog;
+    private AppPalette palette;
+    private LinearLayout rows;
+    private ScrollView scroll;
+    private EditText input;
+    private TextView status;
+    private Button send, stop, modelButton, skillsButton, memoryButton;
+    private LinearLayout imageRow;
+    private ImageView imagePreview;
+    private TextView imageLabel;
+    private LocalAgentImage.Image selectedImage;
+    private ImageRead imageRead;
+    private String imagePickerSession;
+    private JSONObject session;
+    private String sessionId = "";
+    private JSONArray history = new JSONArray(), transcript = new JSONArray();
+    private final Set<String> selectedSkills = new LinkedHashSet<>();
+    private final Set<String> selectedMemory = new LinkedHashSet<>();
+    private LocalAgentRunner.Call call;
+    private Thread sampling;
+    private boolean running;
+    private long runId, draftRevision;
+
+    LocalAgentUi(MainActivity activity) {
+        this.activity = activity;
+        store = activity.getSharedPreferences("local_agent_chats", 0);
+        credentials = new LocalAgentCredentials(activity);
+        skills = new LocalAgentSkillsUi(activity);
+        memory = new LocalAgentMemoryUi(activity);
+        tools = new LocalAgentTools(activity);
+    }
+
+    void open() {
+        if (dialog != null && dialog.isShowing()) return;
+        load(store.getString("selected", ""));
+        showChat();
+    }
+
+    void openWithDraft(String text) {
+        if (text == null || text.trim().isEmpty()) { open(); return; }
+        Runnable accept = () -> {
+            stopRun(false); save(); dismissChat(); load("");
+            put(session, "draft", text); save(); showChat();
+        };
+        if (!running) { accept.run(); return; }
+        DialogUi.Sheet confirm = sheet("手机 Agent", "打开分享内容？", "当前任务仍在执行。停止后会新建本机对话；原对话和草稿会保留，分享内容不会自动发送。");
+        confirm.setPrimary("停止并打开", () -> { confirm.dismiss(); accept.run(); });
+        confirm.setSecondary("取消", confirm::dismiss); confirm.show();
+    }
+
+    private void showChat() {
+        palette = AppPalette.read(activity);
+        ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, palette);
+        dialog = screen.dialog;
+        LinearLayout panel = screen.root;
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.BACK, "关闭手机 Agent", false, this::close), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView title = text("手机 Agent", 18, palette.text);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(pill("对话", this::openSessions));
+        header.addView(pill("新建", this::newChat));
+        panel.addView(header);
+
+        LinearLayout options = new LinearLayout(activity);
+        options.setGravity(Gravity.CENTER_VERTICAL);
+        modelButton = pill("模型设置", this::openModelSettings);
+        skillsButton = pill("技能与知识", this::openSkills);
+        options.addView(modelButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        options.addView(pill("设备工具", this::openTools), new LinearLayout.LayoutParams(0, -2, 1f));
+        panel.addView(options);
+        LinearLayout knowledge = new LinearLayout(activity);
+        memoryButton = pill("记忆与资料", this::openMemory);
+        knowledge.addView(skillsButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        knowledge.addView(memoryButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        panel.addView(knowledge);
+        status = text("", 12, palette.muted);
+        status.setPadding(dp(8), dp(7), dp(8), dp(7));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        panel.addView(status);
+
+        scroll = new ScrollView(activity);
+        rows = new LinearLayout(activity);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        stop = pill("停止当前任务", () -> stopRun(true));
+        panel.addView(stop);
+        LinearLayout attachments = new LinearLayout(activity);
+        attachments.setGravity(Gravity.CENTER_VERTICAL);
+        attachments.addView(pill("选择图片", this::pickImage));
+        imageRow = new LinearLayout(activity); imageRow.setGravity(Gravity.CENTER_VERTICAL);
+        imagePreview = new ImageView(activity); imagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        imagePreview.setContentDescription("本次选中的图片预览");
+        imageRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        imageLabel = text("", 12, palette.muted); imageRow.addView(imageLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        imageRow.addView(pill("移除图片", () -> { draftRevision++; clearImage(); }));
+        attachments.addView(imageRow, new LinearLayout.LayoutParams(0, -2, 1f));
+        panel.addView(attachments);
+        imageRow.setVisibility(View.GONE);
+        LinearLayout composer = new LinearLayout(activity);
+        composer.setGravity(Gravity.BOTTOM);
+        composer.setPadding(dp(12), dp(6), dp(6), dp(6));
+        ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);
+        input = new EditText(activity);
+        input.setTextColor(palette.text); input.setHintTextColor(palette.hint); input.setTextSize(16);
+        input.setHint("问这部手机，或告诉 Agent 要做什么…");
+        input.setBackground(null); input.setMinLines(1); input.setMaxLines(5);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64000)});
+        input.setPadding(dp(2), dp(8), dp(8), dp(8));
+        ChatSurfaceUi.styleCursor(activity, input, palette);
+        input.setText(session.optString("draft"));
+        input.setSelection(input.length());
+        composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
+        composer.addView(pill("语音", this::voice));
+        send = ChatSurfaceUi.createSendButton(activity, palette, this::send);
+        send.setContentDescription("发送给手机 Agent");
+        composer.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        panel.addView(composer);
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { draftRevision++; put(session, "draft", s.toString()); save(); updateControls(); }
+            public void afterTextChanged(Editable value) {}
+        });
+        input.setOnFocusChangeListener((view, focused) -> ChatSurfaceUi.styleComposerCard(activity, composer, palette, focused));
+        dialog.setOnDismissListener(ignored -> {
+            stopRun(false);
+            clearImage(); history = LocalAgentImage.forStorage(history); save();
+            closeSheets();
+            dialog = null; input = null; rows = null; scroll = null; status = null;
+        });
+        render();
+        updateModelLabel();
+        dialog.show();
+        panel.requestFocus();
+    }
+
+    private void send() {
+        if (running || input == null) return;
+        String draft = input.getText().toString().trim();
+        LocalAgentImage.Image attachment = selectedImage;
+        String text = draft.isEmpty() && attachment != null ? "请查看这张图片。" : draft;
+        if (text.isEmpty() || imageRead != null) return;
+        PhoneChatDiagnostics.Kind kind = attachment == null && !ChatDiagnosticSession.matches(text) ? PhoneChatDiagnostics.match(text) : null;
+        if (kind == PhoneChatDiagnostics.Kind.MIKA) kind = null;
+        LocalAgentRunner.Config config = null;
+        if (kind == null) {
+            try { config = credentials.load(); }
+            catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); openModelSettings(); return; }
+            if (config == null) { banner("这条消息需要模型。配置后再发送，草稿已保留。", false); openModelSettings(); return; }
+        }
+        final JSONArray request;
+        try {
+            request = withoutKnowledge(attachment == null ? history : LocalAgentImage.forStorage(history));
+            if (kind == null && !selectedSkills.isEmpty()) {
+                String context = skills.context(selectedSkills);
+                if (!context.trim().isEmpty()) request.put(message("system", KNOWLEDGE_MARKER + context));
+            }
+            if (kind == null && !selectedMemory.isEmpty()) {
+                String context = memory.context(selectedMemory);
+                if (!context.trim().isEmpty()) request.put(message("system", MEMORY_MARKER + context));
+            }
+            JSONObject user = message("user", text);
+            if (attachment != null) attachment.attach(user);
+            request.put(user);
+        } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return; }
+        catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return; }
+        tools.beginTurn(text);
+        running = true;
+        long activeRun = ++runId;
+        String activeSession = sessionId;
+        addRow("user", text + (attachment == null ? "" : "\n【已附加一张图片，图片不保存到聊天记录】"));
+        if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
+        input.setText("");
+        clearImage();
+        long submittedRevision = draftRevision;
+        put(session, "pending", true);
+        save(); render(); updateControls();
+        banner(kind != null ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        if (kind != null) {
+            final PhoneChatDiagnostics.Kind sampleKind = kind;
+            sampling = new Thread(() -> {
+                try {
+                    PhoneChatDiagnostics.Result result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind);
+                    request.put(message("assistant", result.text));
+                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, request); });
+                } catch (Exception error) {
+                    activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed("本机采样未完成，请重试。", draft, null, submittedRevision); });
+                }
+            }, "local-agent-sample");
+            sampling.start();
+        } else {
+            call = new LocalAgentRunner(config, tools).run(request, new LocalAgentRunner.Listener() {
+                public void onStatus(String text) { activity.syncHandler.post(() -> {
+                    if (!current(activeRun, activeSession)) return;
+                    banner(text, false);
+                    JSONObject last = transcript.optJSONObject(transcript.length() - 1);
+                    if (last == null || !"event".equals(last.optString("role")) || !text.equals(last.optString("text"))) { addRow("event", text); save(); render(); }
+                }); }
+                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, result.messages); }); }
+                public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed(failure.message, draft, attachment, submittedRevision); }); }
+            });
+        }
+    }
+
+    private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
+    private void completed(String answer, JSONArray messages) {
+        running = false; call = null; sampling = null;
+        JSONArray updated = withoutKnowledge(messages);
+        for (int i = history.length(); i < updated.length(); i++) {
+            JSONObject item = updated.optJSONObject(i);
+            if (item != null && "tool".equals(item.optString("role"))) addRow("tool", "工具返回结果\n" + item.optString("content"));
+        }
+        history = updated;
+        addRow("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
+        put(session, "pending", false); save(); render(); updateControls(); banner("已完成 · 记录保存在这部手机", false);
+    }
+    private void failed(String reason, String original, LocalAgentImage.Image attachment, long submittedRevision) {
+        boolean restore = activity.foreground && input != null && draftRevision == submittedRevision
+                && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
+        running = false; call = null; sampling = null;
+        addRow("error", reason); put(session, "pending", false);
+        if (restore) { input.setText(original); if (attachment != null) showImage(attachment); }
+        save(); render(); updateControls(); banner("这次任务没有完成，草稿已保留。", true);
+    }
+    private void stopRun(boolean explicit) {
+        if (!running) return;
+        runId++; running = false;
+        if (call != null) call.cancel();
+        if (sampling != null) sampling.interrupt();
+        call = null; sampling = null;
+        addRow("status", "已停止。停止前已完成的操作不会撤销。");
+        put(session, "pending", false); save();
+        if (explicit) { render(); updateControls(); banner("已停止", false); }
+    }
+
+    private void openTools() {
+        DialogUi.Sheet sheet = sheet("本机能力", "设备工具", "状态查询可直接在手机完成；模型选择工具时，涉及权限或用户选择的步骤会由设备再次确认。");
+        sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
+        sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
+        sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
+            sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
+        }));
+        sheet.content.addView(activity.popupUi.actionLink("阅读 PDF", "在本机预览并选一页加入图片草稿，原文件不会发送", () -> {
+            sheet.dismiss(); openPdf();
+        }));
+        sheet.content.addView(activity.popupUi.actionLink("本机提醒", "设置到点通知，查看或取消已保存的提醒", () -> {
+            sheet.dismiss(); new LocalAgentReminderUi(activity).open();
+        }));
+        sheet.content.addView(activity.popupUi.label("你可以用普通语言提出任务。文件选择、应用操作和其他工具的具体范围由实际提供的工具决定；需要你操作时会显示说明。"));
+        sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
+    }
+    private void fill(String text) { if (input != null) { input.setText(text); input.setSelection(input.length()); input.requestFocus(); } }
+    private void voice() {
+        if (input == null) return;
+        Dialog owner = dialog; String id = sessionId; String draft = input.getText().toString();
+        activity.agentInputs.voice(value -> {
+            if (dialog == owner && id.equals(sessionId) && input != null && draft.equals(input.getText().toString())) {
+                fill(draft.trim().isEmpty() ? value : draft + "\n" + value);
+            } else activity.notice("语音结果未替换已经改变的草稿。");
+        });
+    }
+    private void openSkills() {
+        if (running) { banner("请先停止当前任务，再更换技能与知识。", false); return; }
+        String owner = sessionId;
+        skills.openPicker(new LinkedHashSet<>(selectedSkills), chosen -> {
+            if (!owner.equals(sessionId)) return;
+            selectedSkills.clear(); selectedSkills.addAll(chosen); save(); updateControls();
+        });
+    }
+    private void openMemory() {
+        if (running) { banner("请先停止当前任务，再更换记忆与资料。", false); return; }
+        String owner = sessionId;
+        memory.openPicker(new LinkedHashSet<>(selectedMemory), chosen -> {
+            if (!owner.equals(sessionId)) return;
+            selectedMemory.clear(); selectedMemory.addAll(chosen); save(); updateControls();
+        });
+    }
+
+    void openModelSettings() {
+        if (running) { banner("请先停止当前任务，再修改模型。", false); return; }
+        LocalAgentRunner.Config saved = null;
+        try { saved = credentials.load(); } catch (Exception ignored) { /* The form offers replacing or clearing unreadable credentials. */ }
+        final LocalAgentRunner.Config existing = saved;
+        DialogUi.Sheet sheet = sheet("手机 Agent", "模型设置", "选择服务实际使用的接口协议。自由对话和选中的知识会发送到这里；API Key 使用 Android 密钥库加密保存。");
+        RadioGroup protocols = new RadioGroup(activity);
+        RadioButton openai = new RadioButton(activity); openai.setText("OpenAI 兼容"); openai.setTextColor(AppPalette.read(activity).text); openai.setId(View.generateViewId());
+        RadioButton responses = new RadioButton(activity); responses.setText("OpenAI Responses"); responses.setTextColor(AppPalette.read(activity).text); responses.setId(View.generateViewId());
+        RadioButton anthropic = new RadioButton(activity); anthropic.setText("Anthropic 原生"); anthropic.setTextColor(AppPalette.read(activity).text); anthropic.setId(View.generateViewId());
+        RadioButton gemini = new RadioButton(activity); gemini.setText("Gemini 原生"); gemini.setTextColor(AppPalette.read(activity).text); gemini.setId(View.generateViewId());
+        protocols.addView(openai); protocols.addView(responses); protocols.addView(anthropic); protocols.addView(gemini);
+        protocols.check(saved != null && saved.provider == LocalAgentRunner.Provider.GEMINI ? gemini.getId()
+                : saved != null && saved.provider == LocalAgentRunner.Provider.ANTHROPIC ? anthropic.getId()
+                : saved != null && saved.provider == LocalAgentRunner.Provider.OPENAI_RESPONSES ? responses.getId() : openai.getId());
+        sheet.content.addView(activity.popupUi.label("接口协议")); sheet.content.addView(protocols);
+        EditText endpoint = activity.popupUi.field("https://example.com/v1/chat/completions", saved == null ? "" : saved.endpoint, false);
+        protocols.setOnCheckedChangeListener((group, id) -> endpoint.setHint(id == gemini.getId()
+                ? "https://generativelanguage.googleapis.com" : id == anthropic.getId()
+                ? "https://api.anthropic.com/v1/messages" : id == responses.getId()
+                ? "https://api.openai.com/v1/responses" : "https://example.com/v1/chat/completions"));
+        EditText model = activity.popupUi.field("模型 ID", saved == null ? "" : saved.model, false);
+        EditText key = activity.popupUi.field(saved == null ? "API Key" : "留空保留已保存的 API Key", "", false);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        sheet.content.addView(activity.popupUi.label("服务地址")); sheet.content.addView(endpoint);
+        sheet.content.addView(activity.popupUi.label("模型")); sheet.content.addView(model);
+        sheet.content.addView(activity.popupUi.label("API Key")); sheet.content.addView(key);
+        sheet.content.addView(activity.popupUi.actionLink("清除模型凭据", "保留本机聊天记录", () -> {
+            try { credentials.clear(); key.setText(""); sheet.dismiss(); updateModelLabel(); }
+            catch (Exception error) { sheet.setError("清除模型凭据失败，请重试。"); }
+        }));
+        sheet.setPrimary("保存模型", () -> {
+            String secret = key.getText().toString().trim();
+            if (secret.isEmpty() && existing != null) secret = existing.apiKey;
+            try {
+                LocalAgentRunner.Provider provider = protocols.getCheckedRadioButtonId() == gemini.getId() ? LocalAgentRunner.Provider.GEMINI
+                        : protocols.getCheckedRadioButtonId() == anthropic.getId() ? LocalAgentRunner.Provider.ANTHROPIC
+                        : protocols.getCheckedRadioButtonId() == responses.getId() ? LocalAgentRunner.Provider.OPENAI_RESPONSES : LocalAgentRunner.Provider.OPENAI_COMPATIBLE;
+                LocalAgentRunner.Config config = new LocalAgentRunner.Config(provider, endpoint.getText().toString().trim(), model.getText().toString().trim(), secret);
+                if (key.getText().toString().trim().isEmpty() && existing != null && (provider != existing.provider
+                        || !android.net.Uri.parse(config.endpoint).getAuthority().equalsIgnoreCase(android.net.Uri.parse(existing.endpoint).getAuthority()))) {
+                    sheet.setError("更换服务或协议后，请填写对应服务的 API Key。"); return;
+                }
+                credentials.save(config);
+                key.setText(""); sheet.dismiss(); updateModelLabel(); banner("模型已保存，可以继续发送草稿。", false);
+            } catch (IllegalArgumentException invalid) { sheet.setError(invalid.getMessage()); }
+            catch (Exception error) { sheet.setError("无法加密保存模型凭据，请重试。"); }
+        });
+        sheet.setSecondary("取消", sheet::dismiss); sheet.show();
+    }
+
+    private void updateModelLabel() {
+        if (modelButton == null) return;
+        try {
+            LocalAgentRunner.Config config = credentials.load();
+            modelButton.setText(config == null ? "配置模型" : "模型 · " + config.model);
+            if (!running) banner(config == null ? "可直接查询手机状态；自由对话请先配置模型。" : "手机直连模型 · 无需连接电脑", false);
+        } catch (Exception error) { modelButton.setText("重新配置模型"); banner("模型凭据暂不可读，请重新配置。", true); }
+        updateControls();
+    }
+
+    private void newChat() {
+        if (running) { banner("请先停止当前任务，再新建对话。", false); return; }
+        dismissChat(); load(""); showChat();
+    }
+    private void openSessions() {
+        if (running) { banner("请先停止当前任务，再切换对话。", false); return; }
+        DialogUi.Sheet sheet = sheet("手机 Agent", "本机对话", "记录保存在这部手机，不依赖电脑或团队账号。");
+        JSONArray index = array(store.getString("index", "[]"));
+        for (int i = index.length() - 1; i >= 0; i--) {
+            String id = index.optString(i);
+            JSONObject record = object(store.getString("chat:" + id, "{}"));
+            if (record.optString("id").isEmpty()) continue;
+            sheet.content.addView(activity.popupUi.actionLink(record.optString("title", "新对话"), id.equals(sessionId) ? "当前对话" : "保存在本机", () -> {
+                sheet.dismiss(); dismissChat(); load(id); showChat();
+            }));
+        }
+        sheet.content.addView(activity.popupUi.actionLink("删除当前对话", "只删除这部手机上的当前记录", () -> {
+            sheet.dismiss();
+            DialogUi.Sheet confirm = sheet("本机对话", "删除当前对话？", "这会删除当前聊天记录和草稿，模型凭据与技能不会改变。");
+            confirm.setPrimary("删除", () -> { confirm.dismiss(); deleteCurrent(); });
+            confirm.setSecondary("取消", confirm::dismiss); confirm.show();
+        }));
+        sheet.setPrimary("新建对话", () -> { sheet.dismiss(); newChat(); });
+        sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
+    }
+    private void deleteCurrent() {
+        JSONArray old = array(store.getString("index", "[]")), next = new JSONArray();
+        for (int i = 0; i < old.length(); i++) if (!sessionId.equals(old.optString(i))) next.put(old.optString(i));
+        store.edit().remove("chat:" + sessionId).putString("index", next.toString()).remove("selected").apply();
+        dismissChat(); load(""); showChat();
+    }
+    private void load(String id) {
+        session = object(store.getString("chat:" + id, "{}"));
+        if (id.isEmpty() || !id.equals(session.optString("id"))) {
+            id = UUID.randomUUID().toString(); session = new JSONObject(); put(session, "id", id); put(session, "title", "新对话");
+            JSONArray index = array(store.getString("index", "[]")); index.put(id); store.edit().putString("index", index.toString()).apply();
+        }
+        sessionId = id;
+        history = session.optJSONArray("history"); if (history == null) history = new JSONArray();
+        transcript = session.optJSONArray("transcript"); if (transcript == null) transcript = new JSONArray();
+        selectedSkills.clear(); JSONArray chosen = session.optJSONArray("skills");
+        if (chosen != null) for (int i = 0; i < chosen.length(); i++) selectedSkills.add(chosen.optString(i));
+        selectedMemory.clear(); JSONArray memories = session.optJSONArray("memory");
+        if (memories != null) for (int i = 0; i < memories.length(); i++) selectedMemory.add(memories.optString(i));
+        if (session.optBoolean("pending")) { addRow("status", "上次任务随应用关闭而中断，未自动重试。"); put(session, "pending", false); }
+        save();
+    }
+    private void save() {
+        if (session == null || sessionId.isEmpty()) return;
+        put(session, "history", LocalAgentImage.forStorage(withoutKnowledge(history))); put(session, "transcript", transcript);
+        JSONArray chosen = new JSONArray(); for (String id : selectedSkills) chosen.put(id); put(session, "skills", chosen);
+        JSONArray memories = new JSONArray(); for (String id : selectedMemory) memories.put(id); put(session, "memory", memories);
+        store.edit().putString("chat:" + sessionId, session.toString()).putString("selected", sessionId).apply();
+    }
+    private void addRow(String role, String text) { transcript.put(row(role, text)); }
+    private void render() {
+        if (rows == null) return;
+        rows.removeAllViews();
+        if (transcript.length() == 0) {
+            TextView intro = text("在这部手机上开始\n\n无需选择电脑。你可以先查询实际内存、存储、电池和温度；配置模型后再自由对话和使用设备工具。\n\n聊天记录保存在本机。配置模型后，发送的内容与选中的知识会交给该模型服务处理。", 16, palette.muted);
+            intro.setPadding(dp(10), dp(20), dp(10), dp(16)); rows.addView(intro);
+            rows.addView(pill("这台手机还剩多少内存", () -> fill("这台手机还剩多少内存")));
+        }
+        for (int i = 0; i < transcript.length(); i++) {
+            JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
+            String role = item.optString("role"), value = item.optString("text");
+            if ((role.equals("event") || role.equals("tool")) && !activity.showFullProcess()) continue;
+            boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
+            TextView body = text(value, event ? 12 : 16, own ? palette.onAccent : error ? palette.error : event ? palette.muted : palette.text);
+            body.setTextIsSelectable(true); body.setLineSpacing(dp(3), 1.03f); body.setPadding(dp(14), dp(11), dp(14), dp(11));
+            if (!event) body.setBackground(ChatSurfaceUi.bubble(activity, palette, own));
+            if (!event && !error) ReplyText.applyLinks(activity, body, value, own ? palette.onAccent : palette.text);
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
+            if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
+            rows.addView(body, layout);
+        }
+        scroll.post(() -> { if (scroll != null && rows != null) scroll.fullScroll(View.FOCUS_DOWN); });
+    }
+    private void updateControls() {
+        if (send == null || input == null) return;
+        boolean enabled = !running && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
+        send.setContentDescription("发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
+        skillsButton.setText(selectedSkills.isEmpty() ? "技能与知识" : "技能与知识 · " + selectedSkills.size());
+        memoryButton.setText(selectedMemory.isEmpty() ? "记忆与资料" : "记忆与资料 · " + selectedMemory.size());
+    }
+    private void banner(String text, boolean error) { if (status != null) { status.setText(text); ChatSurfaceUi.styleBanner(activity, status, palette, error); } }
+    private Button pill(String text, Runnable action) { return ChatSurfaceUi.pillButton(activity, palette, text, false, false, action); }
+    private TextView text(String value, float size, int color) { TextView view = new TextView(activity); view.setText(value); view.setTextSize(size); view.setTextColor(color); return view; }
+    private int dp(int n) { return activity.dp(n); }
+    private DialogUi.Sheet sheet(String eyebrow, String title, String description) {
+        DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
+        sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
+    }
+    private void closeSheets() { skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
+    void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
+    boolean onActivityResult(int request, int result, Intent data) {
+        if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
+        if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);
+        String owner = imagePickerSession; imagePickerSession = null;
+        if (result != android.app.Activity.RESULT_OK || data == null || data.getData() == null || dialog == null || !sessionId.equals(owner)) return true;
+        if (imageRead != null) imageRead.cancel();
+        ImageRead task = new ImageRead(); imageRead = task; updateControls(); banner("正在处理所选图片…", false);
+        task.thread = new Thread(() -> {
+            try {
+                LocalAgentImage.Image image = LocalAgentImage.read(activity.getApplicationContext(), data.getData(), task);
+                activity.syncHandler.post(() -> {
+                    if (imageRead != task || task.isCancelled() || dialog == null || !sessionId.equals(owner)) return;
+                    imageRead = null; showImage(image);
+                });
+            } catch (Exception error) {
+                activity.syncHandler.post(() -> { if (imageRead == task) { imageRead = null; updateControls(); banner("这张图片无法读取或超过限制，请重新选择。", true); } });
+            }
+        }, "local-agent-image");
+        task.thread.start(); return true;
+    }
+    private void pickImage() {
+        if (dialog == null) return;
+        draftRevision++;
+        imagePickerSession = sessionId;
+        try { activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_IMAGE); }
+        catch (ActivityNotFoundException | SecurityException error) { imagePickerSession = null; banner("系统图片选择器不可用。", true); }
+    }
+    private void openPdf() {
+        if (dialog == null) return;
+        draftRevision++;
+        Dialog owner = dialog; String id = sessionId;
+        if (pdf != null) pdf.close();
+        pdf = new LocalAgentPdfUi(activity, image -> {
+            if (dialog != owner || !id.equals(sessionId)) return;
+            clearImage(); showImage(image);
+        });
+        pdf.open();
+    }
+    private void showImage(LocalAgentImage.Image image) {
+        selectedImage = image;
+        imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(image.jpeg, 0, image.jpeg.length));
+        imageLabel.setText(image.width + " × " + image.height + "\n仅本次发送，不保存图片");
+        imageRow.setVisibility(View.VISIBLE); updateControls(); banner("图片已就绪，发送后才会交给所配置的模型。", false);
+    }
+    private void clearImage() {
+        if (imageRead != null) { imageRead.cancel(); imageRead = null; }
+        selectedImage = null; imagePickerSession = null;
+        if (imagePreview != null) imagePreview.setImageDrawable(null);
+        if (imageRow != null) imageRow.setVisibility(View.GONE);
+        updateControls();
+    }
+    private static final class ImageRead implements LocalAgentRunner.Cancellation {
+        private volatile boolean cancelled;
+        private Runnable hook;
+        Thread thread;
+        public boolean isCancelled() { return cancelled; }
+        public void throwIfCancelled() throws java.io.InterruptedIOException { if (cancelled) throw new java.io.InterruptedIOException("Image read cancelled"); }
+        public synchronized void onCancel(Runnable value) { hook = value; if (cancelled && hook != null) hook.run(); }
+        synchronized void cancel() { cancelled = true; if (hook != null) hook.run(); if (thread != null) thread.interrupt(); }
+    }
+
+    static JSONArray withoutKnowledge(JSONArray messages) {
+        JSONArray result = new JSONArray();
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject item = messages.optJSONObject(i); if (item == null) continue;
+            if ("system".equals(item.optString("role")) && (item.optString("content").startsWith(KNOWLEDGE_MARKER)
+                    || item.optString("content").startsWith(MEMORY_MARKER))) continue;
+            result.put(object(item.toString()));
+        }
+        return result;
+    }
+    private static JSONObject message(String role, String content) { JSONObject result = new JSONObject(); put(result, "role", role); put(result, "content", content); return result; }
+    private static JSONObject row(String role, String content) { JSONObject result = message(role, content); put(result, "text", content); return result; }
+    private static JSONArray array(String value) { try { return new JSONArray(value); } catch (JSONException error) { return new JSONArray(); } }
+    private static JSONObject object(String value) { try { return new JSONObject(value); } catch (JSONException error) { return new JSONObject(); } }
+    private static void put(JSONObject target, String key, Object value) { try { target.put(key, value); } catch (JSONException error) { throw new IllegalArgumentException("Invalid local chat value", error); } }
+}

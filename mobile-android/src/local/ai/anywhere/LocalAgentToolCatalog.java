@@ -1,0 +1,106 @@
+package local.ai.anywhere;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.Arrays;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+final class LocalAgentToolCatalog {
+    static final int TEXT_BYTES = 16384;
+    static final String[] STATUS = {"device", "memory", "storage", "battery", "thermal", "performance"};
+    static final String[] SCREENS = {"settings", "wifi", "bluetooth", "display", "storage", "battery", "alarms", "calendar"};
+
+    static JSONArray definitions() {
+        try {
+            return new JSONArray()
+                    .put(tool("read_device_status", "读取本手机的一项即时设备状态。读数计入本轮模型对话。", "topic", STATUS))
+                    .put(tool("open_phone_screen", "经用户确认打开系统页面；只表示页面已打开。", "screen", SCREENS))
+                    .put(tool("select_installed_app", "让用户从系统列表选择要打开的应用。", null, null))
+                    .put(tool("open_named_app", "按用户说的应用名称，在本用户可见的启动器项目中查找并打开。重名时由用户选择。", "name", null))
+                    .put(tool("compose_calendar_event", "在系统日历打开事件草稿供用户保存。start/end 为包含时区的 ISO 日期时间。", "title,start,end", null))
+                    .put(tool("set_alarm", "用系统时钟设置闹钟；time 为本地 24 小时时间 HH:mm。", "time,label", null))
+                    .put(tool("set_timer", "用系统时钟设置倒计时；seconds 为 1 至 86400 的十进制秒数字符串。", "seconds,label", null))
+                    .put(tool("schedule_reminder", "在这部手机安排一次通知。time 是含时区的 ISO 日期时间，title 为提醒内容。系统可能延迟送达。", "time,title", null))
+                    .put(tool("list_reminders", "用户同意后查询本机待办提醒的编号、时间及内容。", null, null))
+                    .put(tool("cancel_reminder", "取消用户选择的本机待办提醒，id 来自提醒列表。", "id", null))
+                    .put(tool("read_clock", "读取本机当前日期、时间、时区，用来解释明天等相对时间。", null, null))
+                    .put(tool("open_map", "打开系统地图搜索指定的地点。", "place", null))
+                    .put(tool("compose_dial", "把号码填入系统拨号界面，由用户拨出。", "number", null))
+                    .put(tool("compose_email", "打开电子邮件草稿。收件人和发送由用户在邮件应用内决定。", "subject,body", null))
+                    .put(tool("open_web_page", "在浏览器中打开用户确认的 HTTPS 网页。", "url", null))
+                    .put(tool("pick_text_document", "让用户选择一个 UTF-8 纯文本文件，最多 16 KiB；所选文本会发给本轮模型。", null, null))
+                    .put(tool("save_text_document", "请用户选位置保存 UTF-8 文本；content 为正文，filename 为建议的纯文本文件名。", "filename,content", null));
+        } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private static JSONObject tool(String name, String description, String fields, String[] options) throws JSONException {
+        JSONObject properties = new JSONObject();
+        JSONArray required = new JSONArray();
+        if (fields != null) for (String field : fields.split(",")) {
+            JSONObject type = new JSONObject().put("type", "string");
+            if (options != null) type.put("enum", new JSONArray(Arrays.asList(options)));
+            required.put(field);
+            properties.put(field, type);
+        }
+        JSONObject parameters = new JSONObject().put("type", "object").put("properties", properties)
+                .put("required", required).put("additionalProperties", false);
+        return new JSONObject().put("type", "function").put("function", new JSONObject().put("name", name)
+                .put("description", description).put("parameters", parameters));
+    }
+
+    static JSONObject diagnostic(String help) {
+        try { return tool("read_diagnostic_query", help, "query", null); }
+        catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    static String string(JSONObject args, String key, int limit) {
+        Object value = args.opt(key);
+        if (!(value instanceof String) || ((String)value).isEmpty() || ((String)value).length() > limit)
+            throw new IllegalArgumentException("参数无效：" + key);
+        return (String)value;
+    }
+
+    static long time(String value) {
+        try { return OffsetDateTime.parse(value).toInstant().toEpochMilli(); }
+        catch (DateTimeParseException | ArithmeticException error) { throw new IllegalArgumentException("日期时间须包含时区"); }
+    }
+
+    static String filename(String value) {
+        if (value.equals(".") || value.equals("..") || value.matches("(?s).*[\\\\/:*?\"<>|\\p{Cntrl}].*"))
+            throw new IllegalArgumentException("请输入单个纯文本文件名");
+        return value.endsWith(".txt") ? value : value + ".txt";
+    }
+
+    static int alarmMinutes(String value) {
+        if (!value.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")) throw new IllegalArgumentException("请使用 24 小时时间 HH:mm");
+        return Integer.parseInt(value.substring(0, 2)) * 60 + Integer.parseInt(value.substring(3));
+    }
+
+    static int timerSeconds(String value) {
+        if (!value.matches("[1-9][0-9]{0,4}")) throw new IllegalArgumentException("倒计时须为 1 至 86400 秒");
+        int seconds = Integer.parseInt(value);
+        if (seconds > 86400) throw new IllegalArgumentException("倒计时超过 24 小时");
+        return seconds;
+    }
+
+    static String readText(InputStream stream) throws IOException {
+        if (stream == null) throw new IOException("无法打开所选文档");
+        try (InputStream input = stream) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[2048];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (out.size() + count > TEXT_BYTES) throw new IOException("所选文本超过 16 KiB");
+                out.write(buffer, 0, count);
+            }
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(out.toByteArray())).toString();
+        }
+    }
+}

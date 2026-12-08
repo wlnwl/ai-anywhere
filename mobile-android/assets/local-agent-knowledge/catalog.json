@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "project": "Mika",
+  "repository": "https://github.com/wangzan101/Mika",
+  "license": "Apache-2.0",
+  "items": [
+    {
+      "id": "builtin:mika:android-settings",
+      "kind": "KNOWLEDGE",
+      "title": "Android 设置常识",
+      "summary": "设置页面结构、查找入口和状态核对；不会自动修改设置。",
+      "asset": "android-settings.md",
+      "license": "Apache-2.0",
+      "sourceRevision": "6b903941fca6ac5fe11b4deb40a1d5f72e219ea4",
+      "sourcePath": "core/src/main/resources/knowledge/apps/android-settings/APP.md",
+      "sourceSha256": "1EA4B4CD8F0900D4918739B23803523F55B6D1B5C23C5711F6AC987FF68219A5",
+      "modifications": "AI Anywhere 适配：删去设备标识及敏感设置枚举，保留通用导航和状态核对事实。"
+    },
+    {
+      "id": "builtin:mika:google-calendar",
+      "kind": "KNOWLEDGE",
+      "title": "Google Calendar 概况",
+      "summary": "Mika 上游的简短网站说明；不授予网站或日历访问权限。",
+      "asset": "google-calendar.md",
+      "license": "Apache-2.0",
+      "sourceRevision": "6b903941fca6ac5fe11b4deb40a1d5f72e219ea4",
+      "sourcePath": "core/src/main/resources/knowledge/sites/calendar.google.com/SITE.md",
+      "sourceSha256": "B6929E09A1F9E74C660AF25585E3AE2EFBCA5BBE334157857B9D0EC217E2D10B",
+      "modifications": "上游原文，未修改。"
+    },
+    {
+      "id": "builtin:mika:text-summary",
+      "kind": "SKILL",
+      "title": "把内容整理成文字",
+      "summary": "按用户提供的正文或字幕做摘要、章节、引文，并核对原文。",
+      "asset": "text-summary.md",
+      "license": "Apache-2.0",
+      "sourceRevision": "6b903941fca6ac5fe11b4deb40a1d5f72e219ea4",
+      "sourcePath": "core/src/main/resources/skills/content-transcribe/SKILL.md",
+      "sourceSha256": "4B11C5757AA892108CCFF21CDE286A72AF8F6783684FEB4BBE6E54E64699F047",
+      "modifications": "AI Anywhere 适配：删除 Mika 浏览器/沙箱工具与路径，只使用用户提供或主动选入的文本。"
+    },
+    {
+      "id": "builtin:mika:transcript-formats",
+      "kind": "SKILL",
+      "title": "文字稿的结果格式",
+      "summary": "摘要、章节目录、分章节摘要、引文和改写文章的格式样例。",
+      "asset": "transcript-formats.md",
+      "license": "Apache-2.0",
+      "sourceRevision": "6b903941fca6ac5fe11b4deb40a1d5f72e219ea4",
+      "sourcePath": "core/src/main/resources/skills/content-transcribe/references/transcript-output-formats.md",
+      "sourceSha256": "60D0C3DA0A82DBFD16453DD9AE83D90BED1BECFB0A067535D3789B59451E4757",
+      "modifications": "上游原文，未修改。"
+    },
+    {
+      "id": "builtin:mika:pdf-verification",
+      "kind": "KNOWLEDGE",
+      "title": "PDF 文字与页码核对",
+      "summary": "区分扫描件、核对表格与原页、保留引用页码；不包含 PDF 执行工具。",
+      "asset": "pdf-verification.md",
+      "license": "Apache-2.0",
+      "sourceRevision": "6b903941fca6ac5fe11b4deb40a1d5f72e219ea4",
+      "sourcePath": "core/src/main/resources/skills/documents/SKILL.md",
+      "sourceSha256": "0D36DB631A4B82B61C33D1F55EF1C7D744EE188555F27B213DFA54CD33AA410C",
+      "modifications": "AI Anywhere 适配：摘取非执行核对方法，删除脚本、Python、密码参数和文件操作步骤。"
+    }
+  ]
+}

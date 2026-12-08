@@ -87,6 +87,8 @@ public final class MikaTaskApiTest {
             check(requests.get(2).startsWith("GET /api/v1/tasks/" + ID + "\n"), "status only own id");
             api.cancel(ID);
             check(requests.get(3).startsWith("POST /api/v1/tasks/" + ID + "/cancel\n") && requests.get(3).endsWith("\n{}"), "cancel only own id empty body");
+            api.metadata();
+            check(requests.get(4).startsWith("GET /api/v1\nBearer " + TOKEN + "\n"), "pairing check uses authenticated discovery without task creation");
             int count = requests.size();
             expect(IllegalArgumentException.class, () -> api.status("../../device"));
             expect(IllegalArgumentException.class, () -> api.cancel(ID.toUpperCase()));

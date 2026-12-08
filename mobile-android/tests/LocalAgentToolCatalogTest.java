@@ -1,0 +1,53 @@
+package local.ai.anywhere;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class LocalAgentToolCatalogTest {
+    private static int assertions;
+    interface Check { void run() throws Exception; }
+    static void require(boolean value) { if (!value) throw new AssertionError("test " + assertions); assertions++; }
+    static void rejected(Class<?> expected, Check action) throws Exception {
+        try { action.run(); } catch (Exception failure) { require(expected.isInstance(failure)); return; }
+        throw new AssertionError("accepted invalid input at assertion " + assertions);
+    }
+    public static void main(String[] args) throws Exception {
+        Set<String> names = new HashSet<>();
+        JSONArray definitions = LocalAgentToolCatalog.definitions();
+        for (int i = 0; i < definitions.length(); i++) {
+            JSONObject fn = definitions.getJSONObject(i).getJSONObject("function");
+            require(names.add(fn.getString("name")));
+            JSONObject schema = fn.getJSONObject("parameters");
+            require(!schema.getBoolean("additionalProperties"));
+            require(schema.getJSONObject("properties").length() == schema.getJSONArray("required").length());
+        }
+        require(names.containsAll(Arrays.asList("read_device_status","read_clock","set_alarm","set_timer",
+                "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document")));
+        require(LocalAgentToolCatalog.alarmMinutes("00:00") == 0 && LocalAgentToolCatalog.alarmMinutes("23:59") == 1439);
+        rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.alarmMinutes("24:00"));
+        require(LocalAgentToolCatalog.timerSeconds("86400") == 86400);
+        for (String invalid : Arrays.asList("-1","00","0","86401","9.5","10e2")) {
+            rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.timerSeconds(invalid));
+        }
+        require(LocalAgentToolCatalog.time("2027-01-01T08:00:00+08:00") == LocalAgentToolCatalog.time("2027-01-01T00:00:00Z"));
+        rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.time("2027-01-01"));
+        require("手机记录.txt".equals(LocalAgentToolCatalog.filename("手机记录")));
+        for (String invalid : Arrays.asList("a/b","../else","..","dir\\file","a\u0000b")) {
+            rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.filename(invalid));
+        }
+        byte[] valid = "中\n文".getBytes(StandardCharsets.UTF_8);
+        require(LocalAgentToolCatalog.readText(new ByteArrayInputStream(valid)).equals("中\n文"));
+        require(LocalAgentToolCatalog.readText(new ByteArrayInputStream(new byte[16384])).length() == 16384);
+        rejected(IOException.class, () -> LocalAgentToolCatalog.readText(new ByteArrayInputStream(new byte[16385])));
+        rejected(IOException.class, () -> LocalAgentToolCatalog.readText(new ByteArrayInputStream(new byte[]{(byte)0xff})));
+        rejected(IOException.class, () -> LocalAgentToolCatalog.readText(null));
+        rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.string(new JSONObject().put("key", 7), "key", 8));
+        System.out.println("LocalAgentToolCatalogTest: " + assertions + " assertions passed.");
+    }
+}

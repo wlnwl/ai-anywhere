@@ -1,0 +1,665 @@
+package local.ai.anywhere;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.awt.image.BufferedImage;
+import javax.imageio.ImageIO;
+import java.util.Random;
+
+/** Real local HTTP tests of model rounds; all device tools are deterministic test doubles. */
+public final class LocalAgentRunnerTest {
+    private static int assertions;
+    private static final String KEY = "fixture-key-never-real";
+    private static final LocalAgentRunner.Config CONFIG = new LocalAgentRunner.Config("https://mock.invalid/v1", "test-model", KEY);
+    private static final LocalAgentRunner.Config ANTHROPIC = new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://anthropic.invalid", "test-claude", KEY);
+    private static final LocalAgentRunner.Config GEMINI = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://gemini.invalid", "gemini-fixture", KEY);
+    private static final LocalAgentRunner.Config RESPONSES = new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, "https://responses.invalid", "responses-model", KEY);
+    interface Checked { void run() throws Exception; }
+    interface Response { void send(HttpExchange exchange, JSONObject request, int index) throws Exception; }
+
+    public static void main(String[] args) throws Exception {
+        configurations();
+        multiRound();
+        untrustedReplies();
+        failures();
+        cancellationAndTimeout();
+        limits();
+        anthropic();
+        gemini();
+        responses();
+        vision();
+        System.out.println("LocalAgentRunnerTest: " + assertions + " assertions passed (actual loopback HTTP, no device or external model)");
+    }
+
+    private static void configurations() throws Exception {
+        check(CONFIG.endpoint.equals("https://mock.invalid/v1/chat/completions"), "base URL normalized");
+        check(new LocalAgentRunner.Config("https://mock.invalid/", " model ", " key ").endpoint.equals(CONFIG.endpoint), "root URL defaults to v1");
+        check(new LocalAgentRunner.Config(CONFIG.endpoint + "/", "model", KEY).endpoint.equals(CONFIG.endpoint), "full endpoint accepted without duplication");
+        check(CONFIG.provider == LocalAgentRunner.Provider.OPENAI_COMPATIBLE, "legacy constructor preserves OpenAI protocol");
+        check(ANTHROPIC.endpoint.equals("https://anthropic.invalid/v1/messages"), "explicit native root defaults to v1/messages");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://anthropic.invalid/v1/", "model", KEY).endpoint.equals(ANTHROPIC.endpoint), "native v1 base has one messages suffix");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, ANTHROPIC.endpoint, "model", KEY).endpoint.equals(ANTHROPIC.endpoint), "native complete endpoint preserved");
+        check(GEMINI.endpoint.equals("https://gemini.invalid/v1beta/models/gemini-fixture:generateContent"), "Gemini root builds native endpoint with model in path");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://gemini.invalid/v1beta", "models/gemini-fixture", KEY).endpoint.equals(GEMINI.endpoint), "Gemini v1beta and models prefix normalize explicitly");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, GEMINI.endpoint, GEMINI.model, KEY).endpoint.equals(GEMINI.endpoint), "Gemini complete URL preserved");
+        check(RESPONSES.endpoint.equals("https://responses.invalid/v1/responses"), "Responses root normalizes to v1/responses");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, RESPONSES.endpoint, RESPONSES.model, KEY).endpoint.equals(RESPONSES.endpoint), "Responses full endpoint preserved");
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, GEMINI.endpoint, "another-model", KEY));
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://gemini.invalid", "../../private", KEY));
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, GEMINI.endpoint + "?key=" + KEY, GEMINI.model, KEY));
+        for (String bad : new String[]{"http://mock.invalid/v1", "file:///tmp/model", "https://key@mock.invalid/v1", "https://mock.invalid/v1?key=secret", "https://mock.invalid/#secret", "https://mock.invalid:0", "https://mock.invalid:65536", "bad"}) {
+            expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(bad, "model", KEY));
+        }
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "", KEY));
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "model", ""));
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "model", "key\r\nInjected: header"));
+        expect(IllegalArgumentException.class, () -> new LocalAgentRunner(null, new Tools()));
+    }
+
+    private static void multiRound() throws Exception {
+        Tools tools = new Tools();
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(request.getString("model").equals("test-model"), "configured model sent");
+            check(!request.getBoolean("stream") && !request.getBoolean("parallel_tool_calls"), "bounded nonstreaming serial tools requested");
+            check(request.getJSONArray("tools").length() == 2, "only registered tools advertised");
+            check(!request.toString().contains(KEY), "key excluded from model prompt and tools");
+            JSONArray messages = request.getJSONArray("messages");
+            check(messages.getJSONObject(0).getString("role").equals("system"), "local rules precede supplied conversation");
+            if (index == 0) {
+                check(messages.getJSONObject(1).getString("content").equals("检查手机内存，然后打开电池设置"), "original UTF-8 user request preserved");
+                reply(exchange, toolReply(new JSONArray().put(tool("first", "read_device_status", "{\"kind\":\"memory\"}"))
+                        .put(tool("second", "open_phone_screen", "{\"screen\":\"battery\"}"))));
+            } else if (index == 1) {
+                check(messages.length() == 5, "second request includes assistant and both exact results");
+                check(messages.getJSONObject(2).isNull("content"), "tool-only assistant has null content");
+                check(messages.getJSONObject(3).getString("tool_call_id").equals("first"), "first result linked to actual call id");
+                check(messages.getJSONObject(4).getString("tool_call_id").equals("second"), "second result linked to actual call id");
+                check(messages.getJSONObject(3).getString("content").contains("2048 MiB"), "actual tool output sent back");
+                reply(exchange, toolReply(new JSONArray().put(tool("third", "read_device_status", ""))));
+            } else {
+                check(index == 2 && messages.length() == 7, "third request includes complete chain");
+                reply(exchange, finalReply("可用内存 2048 MiB；已请求打开电池设置。"));
+            }
+        })) {
+            JSONArray input = user("检查手机内存，然后打开电池设置");
+            Capture capture = new Capture();
+            server.runner(tools).run(input, capture);
+            capture.await(); server.checkErrors();
+            check(capture.error == null && capture.result.text.contains("2048 MiB"), "multi-round final result delivered");
+            check(capture.result.messages.length() == 7 && input.length() == 1, "complete history returned without mutating caller input");
+            check(tools.names.equals(Arrays.asList("read_device_status", "open_phone_screen", "read_device_status")), "tools run serially in requested order");
+            check(tools.arguments.get(2).length() == 0, "empty argument string compatibly becomes object");
+            check(capture.statuses.contains("执行工具 2/16：open_phone_screen"), "visible status identifies actual tool and step");
+            check(capture.callbackThread.startsWith("aianywhere-local-agent"), "callbacks delivered on worker thread");
+            check(server.auth.stream().allMatch(value -> value.equals("Bearer " + KEY)), "authorization sent to only configured transport");
+            check(server.paths.stream().allMatch(path -> path.equals("/v1/chat/completions")), "all rounds use configured completion path");
+        }
+    }
+
+    private static void untrustedReplies() throws Exception {
+        List<JSONObject> invalid = Arrays.asList(
+                toolReply(new JSONArray().put(tool("x", "read_device_status", "{}" )).put(tool("y", "run_shell", "{\"command\":\"id\"}"))),
+                toolReply(new JSONArray().put(tool("same", "read_device_status", "{}" )).put(tool("same", "open_phone_screen", "{}"))),
+                toolReply(new JSONArray().put(tool("x", "read_device_status", "{} trailing"))),
+                toolReply(new JSONArray().put(tool("x", "read_device_status", "[]"))),
+                toolReply(new JSONArray().put(tool("x", "read_device_status", "{not json"))),
+                toolReply(new JSONArray().put(tool("../x", "read_device_status", "{}"))),
+                toolReply(new JSONArray().put(tool("x", "read_device_status", "{}").put("type", "shell"))),
+                finalReply(""));
+        for (JSONObject response : invalid) {
+            Tools tools = new Tools();
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, response))) {
+                Capture capture = run(server, tools);
+                check(capture.error != null && capture.error.code == LocalAgentRunner.Code.PROTOCOL, "invalid model reply is explicit failure");
+                check(tools.names.isEmpty(), "invalid entire batch never partially executes");
+            }
+        }
+        Tools tools = new Tools();
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, finalReply("```sh\nsu -c id\n```")))) {
+            Capture capture = run(server, tools);
+            check(capture.result != null && tools.names.isEmpty(), "plain text commands are never treated as tool instructions");
+        }
+        tools = new Tools();
+        JSONObject truncated = toolReply(new JSONArray().put(tool("x", "read_device_status", "{}")));
+        truncated.getJSONArray("choices").getJSONObject(0).put("finish_reason", "length");
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, truncated))) {
+            Capture capture = run(server, tools);
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && tools.names.isEmpty(), "truncated tool batch cannot execute");
+        }
+    }
+
+    private static void failures() throws Exception {
+        for (int status : new int[]{401, 403, 429, 500}) {
+            try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, status, "application/json", "private error " + KEY))) {
+                Capture capture = run(server, new Tools());
+                check(capture.error.code == LocalAgentRunner.Code.HTTP && capture.error.httpStatus == status, "HTTP failure retains numeric status");
+                check(!capture.error.message.contains(KEY) && !capture.error.message.contains("private error"), "HTTP error does not reflect response or key");
+            }
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            exchange.getResponseHeaders().set("Location", "/leak"); send(exchange, 302, "application/json", "{}");
+        })) {
+            Capture capture = run(server, new Tools());
+            check(capture.error.code == LocalAgentRunner.Code.HTTP && server.paths.size() == 1, "redirect never followed with authorization");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 200, "text/html", "<html>Not an API</html>"))) {
+            check(run(server, new Tools()).error.code == LocalAgentRunner.Code.PROTOCOL, "HTML endpoint is diagnosed");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 200, "application/json", "{invalid"))) {
+            check(run(server, new Tools()).error.code == LocalAgentRunner.Code.PROTOCOL, "bad JSON is diagnosed");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 200, "application/json", repeat('x', 1024 * 1024 + 1)))) {
+            check(run(server, new Tools()).error.code == LocalAgentRunner.Code.LIMIT, "response byte limit enforced");
+        }
+        Tools failing = new Tools() {
+            @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation cancellation) throws Exception {
+                throw new IOException("private tool details " + KEY);
+            }
+        };
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, toolReply(new JSONArray().put(tool("x", "read_device_status", "{}")))))) {
+            Capture capture = run(server, failing);
+            check(capture.error.code == LocalAgentRunner.Code.TOOL && !capture.error.message.contains(KEY), "tool failure is safe and terminal");
+            check(server.paths.size() == 1, "failed device tool stops further model calls");
+        }
+    }
+
+    private static void cancellationAndTimeout() throws Exception {
+        CountDownLatch responding = new CountDownLatch(1);
+        try (Fixture server = new Fixture((exchange, request, index) -> { responding.await(3, TimeUnit.SECONDS); reply(exchange, finalReply("late")); })) {
+            Capture capture = new Capture();
+            LocalAgentRunner.Call call = server.runner(new Tools()).run(user("hello"), capture);
+            check(server.entered.await(2, TimeUnit.SECONDS), "real request reached pending server");
+            long start = System.nanoTime(); call.cancel();
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 250, "cancel never blocks caller on HTTP socket");
+            responding.countDown(); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CANCELLED && capture.result == null, "late HTTP result cannot complete cancelled turn");
+            check(capture.terminals.get() == 1, "exactly one cancellation completion");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { Thread.sleep(500); reply(exchange, finalReply("late")); })) {
+            Capture capture = new Capture();
+            server.runner(new Tools(), 100, 3000).run(user("hello"), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.TIMEOUT, "actual HTTP read timeout is explicit");
+        }
+        for (boolean timeout : new boolean[]{false, true}) {
+            CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
+            AtomicInteger cancelled = new AtomicInteger();
+            Tools waiting = new Tools() {
+                @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation token) throws Exception {
+                    token.onCancel(() -> { cancelled.incrementAndGet(); release.countDown(); });
+                    started.countDown();
+                    release.await(3, TimeUnit.SECONDS); token.throwIfCancelled(); return "unreachable";
+                }
+            };
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, toolReply(new JSONArray().put(tool("wait", "read_device_status", "{}")))))) {
+                Capture capture = new Capture();
+                LocalAgentRunner.Call call = server.runner(waiting, 1000, timeout ? 250 : 3000).run(user("wait"), capture);
+                check(started.await(2, TimeUnit.SECONDS), "device tool is awaiting user action");
+                if (!timeout) call.cancel();
+                capture.await();
+                check(capture.error.code == (timeout ? LocalAgentRunner.Code.TIMEOUT : LocalAgentRunner.Code.CANCELLED), "tool wait cancelled or expires at overall deadline");
+                check(cancelled.get() == 1 && server.paths.size() == 1, "tool cancellation hook fires exactly once and no follow-up request");
+            }
+        }
+    }
+
+    private static void limits() throws Exception {
+        Tools tools = new Tools();
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, toolReply(new JSONArray().put(tool("round_" + index, "read_device_status", "{}")))))) {
+            Capture capture = run(server, tools);
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && server.paths.size() == 8 && tools.names.size() == 7, "eight-request ceiling stops before an unreportable last tool");
+        }
+        tools = new Tools();
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            JSONArray calls = new JSONArray();
+            for (int i = 0; i < 4; i++) calls.put(tool("batch_" + index + "_" + i, "read_device_status", "{}"));
+            reply(exchange, toolReply(calls));
+        })) {
+            Capture capture = run(server, tools);
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && tools.names.size() == 16 && server.paths.size() == 5, "sixteen-tool ceiling enforced across model rounds");
+        }
+        tools = new Tools() {
+            @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation token) { return repeat('x', 18000); }
+        };
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            if (index == 0) reply(exchange, toolReply(new JSONArray().put(tool("long", "read_device_status", "{}"))));
+            else {
+                String output = request.getJSONArray("messages").getJSONObject(3).getString("content");
+                check(output.length() < 16100 && output.endsWith("[工具结果已截断]"), "tool output bounded and truncation made explicit");
+                reply(exchange, finalReply("读数太长，已说明截断。"));
+            }
+        })) { check(run(server, tools).result != null, "bounded tool output allows valid follow-up"); }
+    }
+
+    private static void anthropic() throws Exception {
+        Tools tools = new Tools();
+        JSONArray nativeContent = new JSONArray().put(new JSONObject().put("type", "thinking").put("thinking", "fixture opaque thought").put("signature", "fixture-signature"))
+                .put(new JSONObject().put("type", "text").put("text", "读取本机状态。"))
+                .put(new JSONObject().put("type", "tool_use").put("id", "toolu_memory").put("name", "read_device_status").put("input", new JSONObject().put("kind", "memory")))
+                .put(new JSONObject().put("type", "tool_use").put("id", "toolu_battery").put("name", "open_phone_screen").put("input", new JSONObject().put("screen", "battery")));
+        JSONArray completed;
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(request.getString("model").equals("test-claude") && request.getInt("max_tokens") > 0, "native model and required max_tokens sent");
+            check(request.getString("system").contains("手机内置") && !request.has("parallel_tool_calls"), "native system and provider-specific request shape");
+            JSONObject definition = request.getJSONArray("tools").getJSONObject(0);
+            check(definition.getString("name").equals("read_device_status") && definition.getJSONObject("input_schema").getString("type").equals("object")
+                    && !definition.has("function"), "native tools use input_schema");
+            JSONArray messages = request.getJSONArray("messages");
+            if (index == 0) {
+                check(messages.length() == 1 && messages.getJSONObject(0).getString("role").equals("user"), "native system is outside message list");
+                reply(exchange, nativeReply(nativeContent, "tool_use"));
+            } else {
+                check(index == 1 && messages.length() == 3, "native model receives one assistant and merged tool-result user message");
+                check(messages.getJSONObject(1).getJSONArray("content").toString().equals(nativeContent.toString()), "native content/signature ordering replayed unchanged to same endpoint/model");
+                JSONArray results = messages.getJSONObject(2).getJSONArray("content");
+                check(results.length() == 2 && results.getJSONObject(0).getString("type").equals("tool_result"), "native batch results grouped without parallel execution");
+                check(results.getJSONObject(0).getString("tool_use_id").equals("toolu_memory")
+                        && results.getJSONObject(1).getString("tool_use_id").equals("toolu_battery"), "native tool results retain exact ids");
+                check(results.getJSONObject(0).getString("content").contains("2048 MiB"), "native next round receives actual result");
+                reply(exchange, nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", "内存可用 2048 MiB。")), "end_turn"));
+            }
+        })) {
+            Capture capture = runNative(server, tools);
+            check(capture.error == null && capture.result.text.equals("内存可用 2048 MiB。"), "native structured-tool round completes");
+            check(!capture.result.text.contains("thought") && !capture.result.text.contains("signature"), "opaque native blocks are not visible answer text");
+            check(tools.names.equals(Arrays.asList("read_device_status", "open_phone_screen")), "native tools use same sequential local dispatcher");
+            check(server.auth.stream().allMatch(value -> value == null), "native provider never receives OpenAI Authorization header");
+            check(server.apiKeys.stream().allMatch(KEY::equals) && server.versions.stream().allMatch("2023-06-01"::equals), "native API key/version headers match protocol");
+            check(server.paths.stream().allMatch("/v1/messages"::equals), "native endpoint selected explicitly");
+            completed = capture.result.messages;
+        }
+        // A configuration change must not send another provider's opaque signed state.
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.toString().contains("_localAnthropic") && !request.toString().contains("fixture-signature"), "native metadata stripped from OpenAI conversation transport");
+            reply(exchange, finalReply("已切换显式配置。"));
+        })) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(completed, capture); capture.await();
+            check(capture.result != null && server.apiKeys.get(0) == null && server.versions.get(0) == null, "OpenAI config never sends native auth headers");
+        }
+        LocalAgentRunner.Config other = new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://other.invalid/v1", ANTHROPIC.model, KEY);
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.toString().contains("fixture-signature") && !request.toString().contains("fixture opaque thought"), "native signature never replays to a different configured endpoint");
+            reply(exchange, nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", "完成。")), "end_turn"));
+        })) {
+            Capture capture = new Capture(); server.runner(other, new Tools(), 2000, 10000).run(completed, capture); capture.await(); check(capture.result != null, "canonical history remains usable after native endpoint change");
+        }
+        JSONObject unauthorized = new JSONObject().put("type", "tool_use").put("id", "unsafe").put("name", "run_shell").put("input", new JSONObject().put("command", "id"));
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, nativeReply(new JSONArray().put(unauthorized), "tool_use")))) {
+            Tools denied = new Tools(); Capture capture = runNative(server, denied);
+            check(capture.error.code == LocalAgentRunner.Code.PROTOCOL && denied.names.isEmpty(), "native tool names obey identical allowlist");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 401, "application/json", "{\"type\":\"error\",\"message\":\"" + KEY + "\"}"))) {
+            Capture capture = runNative(server, new Tools());
+            check(capture.error.code == LocalAgentRunner.Code.HTTP && !capture.error.message.contains(KEY) && server.paths.size() == 1, "native auth failure never leaks key or retries another protocol");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { Thread.sleep(500); reply(exchange, nativeReply(new JSONArray(), "end_turn")); })) {
+            Capture capture = new Capture(); server.runner(ANTHROPIC, new Tools(), 100, 3000).run(user("hello"), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.TIMEOUT, "native actual HTTP timeout is cancellable transport");
+        }
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture server = new Fixture((exchange, request, index) -> { release.await(2, TimeUnit.SECONDS); reply(exchange, nativeReply(nativeContent, "tool_use")); })) {
+            Tools cancelled = new Tools(); Capture capture = new Capture();
+            LocalAgentRunner.Call call = server.runner(ANTHROPIC, cancelled, 2000, 5000).run(user("hello"), capture);
+            check(server.entered.await(2, TimeUnit.SECONDS), "native pending request reached local HTTP fixture");
+            call.cancel(); release.countDown(); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CANCELLED && cancelled.names.isEmpty(), "native late tool response cannot execute after cancellation");
+        }
+    }
+
+    private static void gemini() throws Exception {
+        JSONArray firstParts = new JSONArray()
+                .put(new JSONObject().put("functionCall", new JSONObject().put("name", "read_device_status").put("args", new JSONObject().put("kind", "memory"))).put("thoughtSignature", "gemini-signature-1"))
+                .put(new JSONObject().put("functionCall", new JSONObject().put("id", "native_id_2").put("name", "open_phone_screen").put("args", new JSONObject().put("screen", "battery"))));
+        JSONArray nextParts = new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "read_device_status")).put("thoughtSignature", "gemini-signature-2"));
+        Tools tools = new Tools() {
+            @Override public JSONArray definitions() {
+                JSONArray result = super.definitions();
+                try {
+                    JSONObject schema = result.getJSONObject(0).getJSONObject("function").getJSONObject("parameters");
+                    schema.put("additionalProperties", false).put("$schema", "https://schema.invalid");
+                    schema.getJSONObject("properties").put("kind", new JSONObject().put("type", "string").put("enum", new JSONArray().put("memory")))
+                            .put("additionalProperties", new JSONObject().put("type", "string"));
+                    return result;
+                } catch (Exception invalid) { throw new AssertionError(invalid); }
+            }
+        };
+        JSONArray completed;
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.has("model") && !request.has("messages") && !request.has("max_tokens"), "Gemini body excludes other provider fields");
+            check(request.getJSONObject("generationConfig").getInt("maxOutputTokens") == 4096, "Gemini generation limit sent in native field");
+            check(request.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text").contains("本机工具"), "Gemini native system instruction present");
+            JSONArray declarations = request.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations");
+            JSONObject parameters = declarations.getJSONObject(0).getJSONObject("parameters");
+            check(!parameters.has("additionalProperties") && !parameters.has("$schema")
+                    && parameters.getJSONObject("properties").has("additionalProperties"), "Gemini schema strips metadata while preserving same-named real properties");
+            check(!declarations.getJSONObject(1).has("parameters"), "Gemini empty-argument tool omits unsupported empty object schema");
+            JSONArray contents = request.getJSONArray("contents");
+            if (index == 0) {
+                check(contents.length() == 1 && contents.getJSONObject(0).getString("role").equals("user"), "Gemini first request has user contents");
+                reply(exchange, geminiReply(firstParts, "STOP"));
+            } else if (index == 1) {
+                check(contents.length() == 3 && contents.getJSONObject(1).getString("role").equals("model"), "Gemini role alternation preserved");
+                check(contents.getJSONObject(1).getJSONArray("parts").toString().equals(firstParts.toString()), "Gemini original signed parts replay unchanged");
+                JSONArray responses = contents.getJSONObject(2).getJSONArray("parts");
+                JSONObject one = responses.getJSONObject(0).getJSONObject("functionResponse"), two = responses.getJSONObject(1).getJSONObject("functionResponse");
+                check(one.getString("name").equals("read_device_status") && !one.has("id") && one.getJSONObject("response").getString("content").contains("2048 MiB"), "Gemini idless result mapped by actual function name");
+                check(two.getString("id").equals("native_id_2") && two.getString("name").equals("open_phone_screen"), "Gemini native call id retained when supplied");
+                reply(exchange, geminiReply(nextParts, "STOP"));
+            } else {
+                check(index == 2 && contents.length() == 5, "Gemini third request retains complete tool chain");
+                reply(exchange, geminiReply(new JSONArray().put(new JSONObject().put("text", "opaque thought").put("thought", true))
+                        .put(new JSONObject().put("text", "Gemini 读取完成：2048 MiB。")), "STOP"));
+            }
+        })) {
+            Capture capture = runGemini(server, tools);
+            check(capture.error == null && capture.result.text.equals("Gemini 读取完成：2048 MiB。"), "Gemini native three-round result completed without exposing thought parts");
+            check(tools.names.equals(Arrays.asList("read_device_status", "open_phone_screen", "read_device_status")), "Gemini tools remain serial and identical dispatcher allowlist");
+            check(tools.arguments.get(2).length() == 0, "Gemini omitted args becomes empty object");
+            completed = capture.result.messages;
+            String firstId = completed.getJSONObject(1).getJSONArray("tool_calls").getJSONObject(0).getString("id");
+            String nextId = completed.getJSONObject(4).getJSONArray("tool_calls").getJSONObject(0).getString("id");
+            check(!firstId.equals(nextId), "Gemini idless repeated function calls receive distinct local ids across rounds");
+            check(server.googleKeys.stream().allMatch(KEY::equals) && server.auth.stream().allMatch(value -> value == null)
+                    && server.apiKeys.stream().allMatch(value -> value == null) && server.versions.stream().allMatch(value -> value == null), "Gemini sends only its own API key header");
+            check(server.paths.stream().allMatch(path -> path.equals("/v1beta/models/gemini-fixture:generateContent")), "Gemini model selected in native URL without query key");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.toString().contains("_localGemini") && !request.toString().contains("gemini-signature"), "Gemini metadata never forwarded to OpenAI");
+            reply(exchange, finalReply("完成。"));
+        })) {
+            Capture capture = new Capture(); server.runner(new Tools()).run(completed, capture); capture.await();
+            check(capture.result != null && server.googleKeys.get(0) == null, "OpenAI after Gemini does not reuse native auth header");
+        }
+        LocalAgentRunner.Config other = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://other.invalid", GEMINI.model, KEY);
+        try (Fixture server = new Fixture((exchange, request, index) -> { throw new AssertionError("Cross-provider signature must not be sent"); })) {
+            Capture capture = new Capture(); server.runner(other, new Tools(), 2000, 10000).run(completed, capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CONFIG && server.paths.isEmpty(), "Gemini old tool chain at changed endpoint requires new conversation without fabricated signature");
+        }
+        JSONObject unsafe = geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "arbitrary_shell").put("args", new JSONObject()))), "STOP");
+        JSONObject malformed = geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "read_device_status").put("args", new JSONArray()))), "STOP");
+        for (JSONObject invalid : Arrays.asList(unsafe, malformed, geminiReply(firstParts, "SAFETY"), new JSONObject().put("promptFeedback", new JSONObject().put("blockReason", "SAFETY")))) {
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, invalid))) {
+                Tools denied = new Tools(); Capture capture = runGemini(server, denied);
+                check(capture.error.code == LocalAgentRunner.Code.PROTOCOL && denied.names.isEmpty(), "Gemini malformed/refused/unknown tool never executes");
+            }
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, geminiReply(firstParts, "MAX_TOKENS")))) {
+            Tools denied = new Tools(); Capture capture = runGemini(server, denied);
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && denied.names.isEmpty(), "Gemini truncated function call never executes");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 403, "application/json", "private key " + KEY))) {
+            Capture capture = runGemini(server, new Tools());
+            check(capture.error.code == LocalAgentRunner.Code.HTTP && !capture.error.message.contains(KEY) && server.paths.size() == 1, "Gemini failure safe and no provider fallback");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { Thread.sleep(500); reply(exchange, geminiReply(firstParts, "STOP")); })) {
+            Capture capture = new Capture(); server.runner(GEMINI, new Tools(), 100, 3000).run(user("hello"), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.TIMEOUT, "Gemini real HTTP timeout");
+        }
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture server = new Fixture((exchange, request, index) -> { release.await(2, TimeUnit.SECONDS); reply(exchange, geminiReply(firstParts, "STOP")); })) {
+            Tools denied = new Tools(); Capture capture = new Capture();
+            LocalAgentRunner.Call call = server.runner(GEMINI, denied, 2000, 5000).run(user("hello"), capture);
+            check(server.entered.await(2, TimeUnit.SECONDS), "Gemini pending actual HTTP request");
+            call.cancel(); release.countDown(); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CANCELLED && denied.names.isEmpty(), "Gemini cancelled late response cannot start tools");
+        }
+    }
+
+    private static void responses() throws Exception {
+        Tools tools = new Tools();
+        JSONArray first = new JSONArray().put(new JSONObject().put("type", "reasoning").put("id", "server_reasoning_id")
+                .put("status", "completed").put("summary", new JSONArray()).put("encrypted_content", "opaque-responses-state"))
+                .put(responseCall("responses-first", "read_device_status", "{\"kind\":\"memory\"}"))
+                .put(responseCall("responses-second", "open_phone_screen", "{\"screen\":\"battery\"}"));
+        JSONArray completed;
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(request.getString("model").equals(RESPONSES.model) && !request.getBoolean("store") && !request.getBoolean("stream"), "Responses explicit model and no server-side conversation storage");
+            check(request.has("max_output_tokens") && !request.has("max_tokens") && !request.has("messages"), "Responses body uses own token/input protocol");
+            check(request.getString("instructions").contains("手机内置") && request.getJSONArray("include").getString(0).equals("reasoning.encrypted_content"), "Responses rules and stateless encrypted reasoning requested");
+            JSONObject definition = request.getJSONArray("tools").getJSONObject(0);
+            check(definition.getString("type").equals("function") && definition.has("name") && definition.has("parameters")
+                    && !definition.has("function") && !definition.getBoolean("strict"), "Responses tool schema uses flat function definition");
+            JSONArray input = request.getJSONArray("input");
+            if (index == 0) {
+                check(input.length() == 1 && input.getJSONObject(0).getString("role").equals("user"), "Responses initial user item");
+                reply(exchange, responsesReply(first));
+            } else {
+                check(input.length() == 6, "Responses next request includes all tool outputs");
+                JSONObject opaque = input.getJSONObject(1);
+                check(opaque.getString("encrypted_content").equals("opaque-responses-state") && !opaque.has("id") && !opaque.has("status"), "Responses opaque state replay excludes server-local identifiers");
+                check(input.getJSONObject(2).getString("type").equals("function_call") && input.getJSONObject(2).getString("call_id").equals("responses-first"), "Responses actual function_call id preserved");
+                check(input.getJSONObject(4).getString("type").equals("function_call_output")
+                        && input.getJSONObject(4).getString("call_id").equals("responses-first") && input.getJSONObject(4).getString("output").contains("2048 MiB"), "Responses first actual device result mapped by call_id");
+                check(input.getJSONObject(5).getString("call_id").equals("responses-second"), "Responses batch second result is independently linked");
+                reply(exchange, responsesReply(new JSONArray().put(responseText("Responses 内存结果为 2048 MiB。"))));
+            }
+        })) {
+            Capture capture = runResponses(server, tools);
+            check(capture.error == null && capture.result.text.equals("Responses 内存结果为 2048 MiB。"), "Responses native complete tool round trip");
+            check(tools.names.equals(Arrays.asList("read_device_status", "open_phone_screen")), "Responses tools execute serially through fixed dispatcher");
+            check(server.auth.stream().allMatch(("Bearer " + KEY)::equals) && server.googleKeys.stream().allMatch(value -> value == null)
+                    && server.apiKeys.stream().allMatch(value -> value == null), "Responses only receives configured Bearer credential");
+            check(server.paths.stream().allMatch("/v1/responses"::equals), "Responses native endpoint used on every round");
+            completed = capture.result.messages;
+        }
+        LocalAgentRunner.Config changed = new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, "https://changed.invalid/v1", RESPONSES.model, KEY);
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.toString().contains("opaque-responses-state"), "Responses encrypted state never replays to another endpoint");
+            reply(exchange, responsesReply(new JSONArray().put(responseText("新配置已使用。"))));
+        })) { Capture capture = new Capture(); server.runner(changed, new Tools(), 2000, 10000).run(completed, capture); capture.await(); check(capture.result != null, "Responses canonical text/tool history works without foreign opaque state"); }
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            check(!request.toString().contains("_localResponses") && !request.toString().contains("opaque-responses-state"), "Responses private native metadata excluded from other provider");
+            reply(exchange, finalReply("普通协议完成。"));
+        })) { Capture capture = new Capture(); server.runner(new Tools()).run(completed, capture); capture.await(); check(capture.result != null, "explicit switch to Chat Completions works without native state"); }
+        JSONObject refusal = responsesReply(new JSONArray().put(new JSONObject().put("type", "message").put("role", "assistant")
+                .put("content", new JSONArray().put(new JSONObject().put("type", "refusal").put("refusal", "refused")))));
+        JSONObject incomplete = responsesReply(first).put("status", "incomplete").put("incomplete_details", new JSONObject().put("reason", "max_output_tokens"));
+        for (JSONObject invalid : Arrays.asList(refusal, responsesReply(new JSONArray().put(responseCall("unsafe", "raw_shell", "{}"))),
+                responsesReply(new JSONArray().put(new JSONObject().put("type", "computer_call"))))) {
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, invalid))) {
+                Tools denied = new Tools(); Capture capture = runResponses(server, denied);
+                check(capture.error.code == LocalAgentRunner.Code.PROTOCOL && denied.names.isEmpty(), "Responses refusal or unknown operation executes no tools");
+            }
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, incomplete))) {
+            Tools denied = new Tools(); Capture capture = runResponses(server, denied);
+            check(capture.error.code == LocalAgentRunner.Code.LIMIT && denied.names.isEmpty(), "Responses incomplete tool batch cannot execute");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 401, "application/json", "private error " + KEY))) {
+            Capture capture = runResponses(server, new Tools());
+            check(capture.error.code == LocalAgentRunner.Code.HTTP && !capture.error.message.contains(KEY) && server.paths.size() == 1, "Responses auth error safe without provider fallback");
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { Thread.sleep(500); reply(exchange, responsesReply(first)); })) {
+            Capture capture = new Capture(); server.runner(RESPONSES, new Tools(), 100, 3000).run(user("hello"), capture); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.TIMEOUT, "Responses actual HTTP timeout");
+        }
+        CountDownLatch release = new CountDownLatch(1);
+        try (Fixture server = new Fixture((exchange, request, index) -> { release.await(2, TimeUnit.SECONDS); reply(exchange, responsesReply(first)); })) {
+            Tools denied = new Tools(); Capture capture = new Capture(); LocalAgentRunner.Call call = server.runner(RESPONSES, denied, 2000, 5000).run(user("hello"), capture);
+            check(server.entered.await(2, TimeUnit.SECONDS), "Responses pending real HTTP request");
+            call.cancel(); release.countDown(); capture.await();
+            check(capture.error.code == LocalAgentRunner.Code.CANCELLED && denied.names.isEmpty(), "Responses cancellation prevents late model tool call");
+        }
+    }
+
+    private static void vision() throws Exception {
+        BufferedImage pixels = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
+        Random noise = new Random(42);
+        for (int y = 0; y < pixels.getHeight(); y++) for (int x = 0; x < pixels.getWidth(); x++) pixels.setRGB(x, y, noise.nextInt(0x1000000));
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream(); check(ImageIO.write(pixels, "jpeg", encoded), "real deterministic JPEG fixture encoded");
+        LocalAgentImage.Image image = new LocalAgentImage.Image(encoded.toByteArray(), 1024, 1024);
+        JSONArray input = user("解释这张图片，并查看本机内存"); image.attach(input.getJSONObject(0));
+        String data = input.getJSONObject(0).getJSONObject("_localImage").getString("data");
+        check(data.length() > 512 * 1024 && encoded.size() < LocalAgentImage.MAX_IMAGE_BYTES, "valid selected image exceeds text budget but fits explicit image budget");
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            Tools tools = new Tools();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                check(!request.toString().contains("_localImage") && !request.toString().contains(KEY), "only provider-native image payload sent, no internal field/key in body");
+                if (config.provider == LocalAgentRunner.Provider.OPENAI_COMPATIBLE) {
+                    JSONArray content = request.getJSONArray("messages").getJSONObject(1).getJSONArray("content");
+                    check(content.getJSONObject(0).getString("text").contains("解释这张图片"), "OpenAI vision retains associated user text");
+                    check(content.getJSONObject(1).getJSONObject("image_url").getString("url").equals("data:image/jpeg;base64," + data), "OpenAI vision uses actual selected JPEG data URL");
+                    reply(exchange, index == 0 ? toolReply(new JSONArray().put(tool("vision", "read_device_status", "{}"))) : finalReply("图像分析完成。"));
+                } else if (config.provider == LocalAgentRunner.Provider.OPENAI_RESPONSES) {
+                    JSONArray content = request.getJSONArray("input").getJSONObject(0).getJSONArray("content");
+                    check(content.getJSONObject(0).getString("type").equals("input_text") && content.getJSONObject(1).getString("type").equals("input_image")
+                            && content.getJSONObject(1).getString("image_url").equals("data:image/jpeg;base64," + data), "Responses actual selected image uses native input_image");
+                    reply(exchange, index == 0 ? responsesReply(new JSONArray().put(responseCall("vision", "read_device_status", "{}")))
+                            : responsesReply(new JSONArray().put(responseText("图像分析完成。"))));
+                } else if (config.provider == LocalAgentRunner.Provider.ANTHROPIC) {
+                    JSONArray blocks = request.getJSONArray("messages").getJSONObject(0).getJSONArray("content");
+                    JSONObject source = blocks.getJSONObject(1).getJSONObject("source");
+                    check(blocks.getJSONObject(1).getString("type").equals("image") && source.getString("type").equals("base64")
+                            && source.getString("media_type").equals("image/jpeg") && source.getString("data").equals(data), "Anthropic actual selected image source in native user blocks");
+                    reply(exchange, index == 0 ? nativeReply(new JSONArray().put(new JSONObject().put("type", "tool_use").put("id", "vision")
+                            .put("name", "read_device_status").put("input", new JSONObject())), "tool_use")
+                            : nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", "图像分析完成。")), "end_turn"));
+                } else {
+                    JSONObject inline = request.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(1).getJSONObject("inlineData");
+                    check(inline.getString("mimeType").equals("image/jpeg") && inline.getString("data").equals(data), "Gemini actual selected image in native inlineData");
+                    reply(exchange, index == 0 ? geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "read_device_status").put("args", new JSONObject()))), "STOP")
+                            : geminiReply(new JSONArray().put(new JSONObject().put("text", "图像分析完成。")), "STOP"));
+                }
+            })) {
+                Capture capture = new Capture(); server.runner(config, tools, 3000, 10000).run(input, capture); capture.await();
+                check(capture.error == null && capture.result.text.equals("图像分析完成。") && tools.names.size() == 1, "native vision and structured tool follow-up both complete: " + config.provider);
+                check(server.paths.size() == 2 && capture.result.messages.getJSONObject(0).has("_localImage"), "active image kept only for current in-memory model context");
+                check(!LocalAgentImage.forStorage(capture.result.messages).toString().contains(data), "vision result persistence removes selected bytes");
+            }
+            try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json", "{\"error\":{\"message\":\"This model does not support image input. " + KEY + "\"}}"))) {
+                Capture capture = new Capture(); server.runner(config, new Tools(), 3000, 10000).run(input, capture); capture.await();
+                check(capture.error.code == LocalAgentRunner.Code.VISION_UNSUPPORTED && !capture.error.message.contains(KEY), "explicit model vision incapability distinct from generic HTTP/network: " + config.provider);
+                check(server.paths.size() == 1, "vision refusal never retries without image or switches provider");
+            }
+            try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json", "{\"error\":\"Image dimensions invalid\"}"))) {
+                Capture capture = new Capture(); server.runner(config, new Tools(), 3000, 10000).run(input, capture); capture.await();
+                check(capture.error.code == LocalAgentRunner.Code.HTTP, "ordinary image validation error not claimed to be unsupported model");
+            }
+            try (Fixture server = new Fixture((exchange, request, index) -> { Thread.sleep(500); send(exchange, 200, "application/json", "{}"); })) {
+                Capture capture = new Capture(); server.runner(config, new Tools(), 100, 3000).run(input, capture); capture.await();
+                check(capture.error.code == LocalAgentRunner.Code.TIMEOUT, "vision network timeout not confused with model capability");
+            }
+        }
+        try (Fixture server = new Fixture((exchange, request, index) -> { throw new AssertionError("Invalid image must fail before network"); })) {
+            JSONArray duplicate = new JSONArray(input.toString()).put(new JSONObject(input.getJSONObject(0).toString()));
+            Capture twice = new Capture(); server.runner(new Tools()).run(duplicate, twice); twice.await();
+            check(twice.error.code == LocalAgentRunner.Code.CONFIG && server.paths.isEmpty(), "single-image boundary rejects multiple active images before HTTP");
+            JSONArray external = new JSONArray(input.toString()); external.getJSONObject(0).getJSONObject("_localImage").put("data", "https://unselected.invalid/private.jpg");
+            Capture remote = new Capture(); server.runner(new Tools()).run(external, remote); remote.await();
+            check(remote.error.code == LocalAgentRunner.Code.CONFIG && server.paths.isEmpty(), "arbitrary remote image URLs never fetched or forwarded");
+        }
+    }
+
+    private static class Tools implements LocalAgentRunner.ToolDispatcher {
+        final List<String> names = new ArrayList<>();
+        final List<JSONObject> arguments = new ArrayList<>();
+        @Override public JSONArray definitions() {
+            try {
+                JSONArray list = new JSONArray();
+                for (String name : new String[]{"read_device_status", "open_phone_screen"}) list.put(new JSONObject().put("type", "function")
+                        .put("function", new JSONObject().put("name", name).put("description", "Fixture local tool")
+                                .put("parameters", new JSONObject().put("type", "object").put("properties", new JSONObject()))));
+                return list;
+            } catch (Exception invalid) { throw new AssertionError(invalid); }
+        }
+        @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation cancellation) throws Exception {
+            cancellation.throwIfCancelled(); this.names.add(name); this.arguments.add(arguments);
+            return name.equals("read_device_status") ? "Available memory: 2048 MiB" : "用户确认打开电池设置";
+        }
+    }
+
+    private static final class Capture implements LocalAgentRunner.Listener {
+        final CountDownLatch done = new CountDownLatch(1);
+        final AtomicInteger terminals = new AtomicInteger();
+        final List<String> statuses = Collections.synchronizedList(new ArrayList<>());
+        volatile LocalAgentRunner.Result result;
+        volatile LocalAgentRunner.Failure error;
+        volatile String callbackThread;
+        @Override public void onStatus(String text) { statuses.add(text); }
+        @Override public void onComplete(LocalAgentRunner.Result value) { result = value; callbackThread = Thread.currentThread().getName(); terminals.incrementAndGet(); done.countDown(); }
+        @Override public void onError(LocalAgentRunner.Failure value) { error = value; terminals.incrementAndGet(); done.countDown(); }
+        void await() throws Exception { check(done.await(6, TimeUnit.SECONDS), "runner completed within test deadline"); }
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        final HttpServer server;
+        final ExecutorService executor = Executors.newCachedThreadPool(runnable -> { Thread thread = new Thread(runnable, "local-agent-mock"); thread.setDaemon(true); return thread; });
+        final List<String> auth = Collections.synchronizedList(new ArrayList<>()), paths = Collections.synchronizedList(new ArrayList<>());
+        final List<String> apiKeys = Collections.synchronizedList(new ArrayList<>()), versions = Collections.synchronizedList(new ArrayList<>());
+        final List<String> googleKeys = Collections.synchronizedList(new ArrayList<>());
+        final AtomicReference<Throwable> error = new AtomicReference<>();
+        final AtomicInteger requests = new AtomicInteger();
+        final CountDownLatch entered = new CountDownLatch(1);
+        Fixture(Response response) throws Exception {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(executor);
+            server.createContext("/", exchange -> {
+                try {
+                    auth.add(exchange.getRequestHeaders().getFirst("Authorization")); paths.add(exchange.getRequestURI().getPath());
+                    apiKeys.add(exchange.getRequestHeaders().getFirst("x-api-key")); versions.add(exchange.getRequestHeaders().getFirst("anthropic-version"));
+                    googleKeys.add(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+                    ByteArrayOutputStream data = new ByteArrayOutputStream(); byte[] buffer = new byte[4096];
+                    for (int count; (count = exchange.getRequestBody().read(buffer)) != -1;) data.write(buffer, 0, count);
+                    JSONObject request = new JSONObject(new String(data.toByteArray(), StandardCharsets.UTF_8));
+                    entered.countDown(); response.send(exchange, request, requests.getAndIncrement());
+                } catch (Throwable failure) {
+                    // Closing a cancelled connection can make the fixture's late write fail; that is expected.
+                    if (!(failure instanceof IOException) && !(failure instanceof InterruptedException)) error.set(failure);
+                } finally { exchange.close(); }
+            });
+            server.start();
+        }
+        LocalAgentRunner runner(Tools tools) { return runner(tools, 2000, 10000); }
+        LocalAgentRunner runner(Tools tools, int requestTimeout, int turnTimeout) {
+            return runner(CONFIG, tools, requestTimeout, turnTimeout);
+        }
+        LocalAgentRunner runner(LocalAgentRunner.Config config, Tools tools, int requestTimeout, int turnTimeout) {
+            return new LocalAgentRunner(config, tools, url -> {
+                check(url.toString().equals(config.endpoint), "transport seam receives validated HTTPS endpoint");
+                return (HttpURLConnection) new URL("http://127.0.0.1:" + server.getAddress().getPort() + url.getFile()).openConnection(Proxy.NO_PROXY);
+            }, requestTimeout, turnTimeout);
+        }
+        void checkErrors() { if (error.get() != null) throw new AssertionError("Mock server assertion", error.get()); }
+        @Override public void close() { server.stop(0); executor.shutdownNow(); checkErrors(); }
+    }
+
+    private static Capture run(Fixture server, Tools tools) throws Exception { Capture capture = new Capture(); server.runner(tools).run(user("检查手机"), capture); capture.await(); server.checkErrors(); return capture; }
+    private static Capture runNative(Fixture server, Tools tools) throws Exception { Capture capture = new Capture(); server.runner(ANTHROPIC, tools, 2000, 10000).run(user("检查手机"), capture); capture.await(); server.checkErrors(); return capture; }
+    private static Capture runGemini(Fixture server, Tools tools) throws Exception { Capture capture = new Capture(); server.runner(GEMINI, tools, 2000, 10000).run(user("检查手机"), capture); capture.await(); server.checkErrors(); return capture; }
+    private static Capture runResponses(Fixture server, Tools tools) throws Exception { Capture capture = new Capture(); server.runner(RESPONSES, tools, 2000, 10000).run(user("检查手机"), capture); capture.await(); server.checkErrors(); return capture; }
+    private static JSONArray user(String text) throws Exception { return new JSONArray().put(new JSONObject().put("role", "user").put("content", text)); }
+    private static JSONObject tool(String id, String name, String args) throws Exception { return new JSONObject().put("id", id).put("type", "function").put("function", new JSONObject().put("name", name).put("arguments", args)); }
+    private static JSONObject toolReply(JSONArray calls) throws Exception { return new JSONObject().put("choices", new JSONArray().put(new JSONObject().put("finish_reason", "tool_calls").put("message", new JSONObject().put("role", "assistant").put("content", JSONObject.NULL).put("tool_calls", calls)))); }
+    private static JSONObject finalReply(String text) throws Exception { return new JSONObject().put("choices", new JSONArray().put(new JSONObject().put("finish_reason", "stop").put("message", new JSONObject().put("role", "assistant").put("content", text)))); }
+    private static JSONObject nativeReply(JSONArray content, String reason) throws Exception { return new JSONObject().put("type", "message").put("role", "assistant").put("content", content).put("stop_reason", reason); }
+    private static JSONObject geminiReply(JSONArray parts, String reason) throws Exception { return new JSONObject().put("candidates", new JSONArray().put(new JSONObject().put("content", new JSONObject().put("role", "model").put("parts", parts)).put("finishReason", reason))); }
+    private static JSONObject responsesReply(JSONArray output) throws Exception { return new JSONObject().put("status", "completed").put("output", output); }
+    private static JSONObject responseCall(String id, String name, String args) throws Exception { return new JSONObject().put("type", "function_call").put("call_id", id).put("name", name).put("arguments", args); }
+    private static JSONObject responseText(String text) throws Exception { return new JSONObject().put("type", "message").put("role", "assistant").put("content", new JSONArray().put(new JSONObject().put("type", "output_text").put("text", text))); }
+    private static void reply(HttpExchange exchange, JSONObject body) throws Exception { send(exchange, 200, "application/json; charset=utf-8", body.toString()); }
+    private static void send(HttpExchange exchange, int status, String type, String body) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", type); byte[] data = body.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status, data.length); exchange.getResponseBody().write(data); exchange.close();
+    }
+    private static String repeat(char value, int size) { char[] chars = new char[size]; Arrays.fill(chars, value); return new String(chars); }
+    private static synchronized void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); assertions++; }
+    private static void expect(Class<? extends Exception> type, Checked run) throws Exception { try { run.run(); } catch (Exception error) { if (type.isInstance(error)) { assertions++; return; } throw error; } throw new AssertionError("Expected " + type.getSimpleName()); }
+}

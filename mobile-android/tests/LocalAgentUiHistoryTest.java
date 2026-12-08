@@ -1,0 +1,52 @@
+package local.ai.anywhere;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class LocalAgentUiHistoryTest {
+    private static int checks;
+    private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
+    public static void main(String[] args) throws Exception {
+        String marker = "【当前对话主动选用的本机技能与知识】\n";
+        JSONArray history = new JSONArray()
+                .put(new JSONObject().put("role", "system").put("content", "persistent instructions"))
+                .put(new JSONObject().put("role", "system").put("content", marker + "old private selected knowledge"))
+                .put(new JSONObject().put("role", "user").put("content", "original question"))
+                .put(new JSONObject().put("role", "assistant").put("content", marker + "quoted reference, not a system instruction")
+                        .put("tool_calls", new JSONArray().put(new JSONObject().put("id", "tool-1").put("type", "function")
+                                .put("function", new JSONObject().put("name", "read_device_status").put("arguments", "{\"topic\":\"memory\"}")))))
+                .put(new JSONObject().put("role", "tool").put("tool_call_id", "tool-1").put("content", "real previous tool result"));
+        String before = history.toString();
+        JSONArray next = LocalAgentUi.withoutKnowledge(history);
+        check(next.length() == 4, "old selected knowledge snapshot removed");
+        check(!next.toString().contains("old private selected knowledge"), "deselected or edited knowledge not silently sent again");
+        check(next.getJSONObject(0).getString("content").equals("persistent instructions"), "unrelated system message retained");
+        check(next.getJSONObject(1).getString("content").equals("original question"), "user context retained");
+        check(next.getJSONObject(2).getString("content").startsWith(marker), "assistant quotation retained");
+        check(next.getJSONObject(2).getJSONArray("tool_calls").getJSONObject(0).getString("id").equals("tool-1"), "tool request id retained");
+        check(next.getJSONObject(3).getString("tool_call_id").equals("tool-1"), "tool response id retained");
+        check(next.getJSONObject(3).getString("content").equals("real previous tool result"), "actual tool result retained");
+        next.getJSONObject(2).getJSONArray("tool_calls").getJSONObject(0).put("id", "changed");
+        check(history.toString().equals(before), "request history is a deep copy");
+        check(LocalAgentUi.withoutKnowledge(new JSONArray()).length() == 0, "empty conversation supported");
+        check(LocalAgentUi.withoutKnowledge(new JSONArray().put(new JSONObject().put("role", "system").put("content", marker + "x"))).length() == 0, "removed selection leaves no empty system placeholder");
+        String memoryMarker = "【当前对话主动选用的本机记忆与资料】\n";
+        JSONArray selectedMemory = new JSONArray()
+                .put(new JSONObject().put("role", "system").put("content", memoryMarker + "encrypted-library-secret"))
+                .put(new JSONObject().put("role", "assistant").put("content", "past user-visible reply")
+                        .put("_localAnthropic", new JSONObject().put("signature", "opaque-anthropic-signature"))
+                        .put("_localGemini", new JSONObject().put("thoughtSignature", "opaque-gemini-signature")))
+                .put(new JSONObject().put("role", "user").put("content", "describe this image")
+                        .put("_localImage", new JSONObject().put("mimeType", "image/jpeg").put("data", "private-image-bytes")));
+        JSONArray prepared = LocalAgentUi.withoutKnowledge(selectedMemory);
+        check(prepared.length() == 2 && !prepared.toString().contains("encrypted-library-secret"), "memory system plaintext is never retained in chat history");
+        check(prepared.getJSONObject(0).getJSONObject("_localAnthropic").getString("signature").equals("opaque-anthropic-signature"), "Anthropic opaque metadata retained");
+        check(prepared.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "Gemini opaque metadata retained");
+        JSONArray stored = LocalAgentImage.forStorage(prepared);
+        check(!stored.toString().contains("private-image-bytes") && !stored.getJSONObject(1).has("_localImage"), "image bytes omitted from persisted conversation");
+        check(stored.getJSONObject(1).getString("content").contains("图片未保存在会话文件中"), "persisted image gets explicit placeholder");
+        check(prepared.getJSONObject(1).has("_localImage"), "saving a copy keeps active model image context");
+        check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
+        System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+}
