@@ -1,4 +1,4 @@
-# AI Anywhere Android 0.8.11
+# AI Anywhere Android 0.8.12
 
 ## 安装与团队登录
 
@@ -44,6 +44,12 @@
 - 电脑需要运行新版连接器。通知通过现有的加密连接发送；App 退到后台且连接仍在线时也可以收到。App 被系统停止、断网或强制退出后不会收到离线推送。
 
 ## 手机 Shell
+
+### 直接在安卓对话查询这部手机
+
+打开电脑会话或助手直聊，输入「我的手机为什么卡」或「看看手机还剩多少存储」。也可以输入 `/手机 设备`、`/手机 内存`、`/手机 存储`、`/手机 电池`、`/手机 温度` 或 `/手机 状态`。AI Anywhere 在本地取样，在当前聊天里打开预览。点「发送到当前对话」后，问题和所见读数一起发给该对话的助手。型号、系统版本、内存、存储、电池和热状态使用 Android 系统接口。
+
+要查询 Mika，在安装了支持 `phone_status` 的 Mika 后先打开一次，再在 AI Anywhere 对话中发 `/手机 Mika`。点「读取 Mika 状态」，由本机 Root 管理器处理 AI Anywhere 的请求。结果区分助手的启动方式、运行状态和实际连接情况。设备缺少权限或读数时，预览会显示原因。这些聊天查询无需另开手机 Shell 面板。
 
 ### 在 AI Anywhere 聊天里让 Codex 排查手机
 
@@ -111,7 +117,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1`。依赖 JDK 21、Android SDK platform/build-tools 35、libs/zxing-core-3.5.3.jar。修改协议模块后先在仓库根目录运行 `npm run android:protocol`，更新 APK 内置的协议资源。网页 GitHub 预设或主题解析有改动时，运行 `npm run android:themes` 同步 APK 内置主题资源。
 
-产物为 `out/AIAnywhere-0.8.11.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
+产物为 `out/AIAnywhere-0.8.12.apk`。如需沿用已有安装的签名，可给构建脚本传入 `-SigningKeystore <已有开发签名路径>`。默认的本地开发签名位于 `out/development.jks`，须保留以便后续 `local.ai.anywhere` 覆盖更新，不要发布该密钥。
 
 历史消息加载和前台自动同步曾在小米 13 / Android 16 验证。消息发送状态、历史解析和连接恢复有独立测试。
 

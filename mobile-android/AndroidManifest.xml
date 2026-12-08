@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="38" android:versionName="0.8.11">
+    package="local.ai.anywhere" android:versionCode="39" android:versionName="0.8.12">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
+    <queries>
+        <package android:name="com.wangzan101.mika"/>
+        <package android:name="com.wangzan101.mika.dev"/>
+    </queries>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.CAMERA"/>

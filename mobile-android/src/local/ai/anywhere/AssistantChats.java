@@ -28,6 +28,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Account-scoped relay conversations. Selecting a computer never changes their routing. */
 final class AssistantChats {
@@ -56,6 +58,7 @@ final class AssistantChats {
     private String account = "", origin = "", route = "", name = "", draftKey = "";
     private String listId = "", historyId = "", sendId = "", before = "";
     private boolean online, authorized, more, historyLoaded, historyDirty;
+    private long connectionVersion;
 
     AssistantChats(MainActivity activity) {
         this.activity = activity;
@@ -64,6 +67,7 @@ final class AssistantChats {
     }
 
     void authenticated(String accountId, String relayOrigin) {
+        connectionVersion++;
         if (!account.equals(accountId) || !origin.equals(relayOrigin)) forgetAccount();
         account = accountId;
         origin = relayOrigin;
@@ -72,6 +76,7 @@ final class AssistantChats {
     }
 
     void disconnected() {
+        connectionVersion++;
         online = authorized = false;
         listId = historyId = sendId = "";
         handler.removeCallbacks(reload);
@@ -403,17 +408,29 @@ final class AssistantChats {
         if (send == null || !send.isEnabled()) return;
         String text = input.getText().toString();
         String id = drafts.getString("out:" + draftKey, "");
-        if (id.isEmpty()) {
-            id = UUID.randomUUID().toString();
-            drafts.edit().putString("out:" + draftKey, id).putString("draft:" + draftKey, text).apply();
-        }
-        try {
-            sendId = request("direct.send", new JSONObject().put("channelId", route)
-                    .put("clientMessageId", id).put("text", text));
-        } catch (JSONException e) { throw new IllegalStateException(e); }
-        setSubtitle("正在发送…");
-        showBanner("正在发送消息…", false);
-        updateSend();
+        Dialog currentChat = chat;
+        String currentDraftKey = draftKey;
+        long currentConnection = connectionVersion;
+        BooleanSupplier stillCurrent = () -> chat == currentChat && online && authorized
+                && currentConnection == connectionVersion && currentDraftKey.equals(draftKey)
+                && send != null && send.isEnabled() && sendId.isEmpty()
+                && input != null && text.equals(input.getText().toString());
+        Consumer<String> submit = message -> {
+            if (!stillCurrent.getAsBoolean()) return;
+            String clientId = id.isEmpty() ? UUID.randomUUID().toString() : id;
+            drafts.edit().putString("out:" + draftKey, clientId)
+                    .putString("outText:" + draftKey, message).putString("draft:" + draftKey, text).apply();
+            try {
+                sendId = request("direct.send", new JSONObject().put("channelId", route)
+                        .put("clientMessageId", clientId).put("text", message));
+            } catch (JSONException e) { throw new IllegalStateException(e); }
+            setSubtitle("正在发送…");
+            showBanner("正在发送消息…", false);
+            updateSend();
+        };
+        // A delivery-unknown retry must keep both its id and the original diagnostic sample.
+        if (!id.isEmpty()) submit.accept(drafts.getString("outText:" + draftKey, text));
+        else PhoneChatQuery.prepare(activity, text, stillCurrent, submit);
     }
 
     private void updateSend() {
@@ -483,7 +500,8 @@ final class AssistantChats {
                 render(false);
                 history(false);
             } else {
-                if (!"direct_delivery_unknown".equals(error)) drafts.edit().remove("out:" + draftKey).apply();
+                if (!"direct_delivery_unknown".equals(error)) drafts.edit()
+                        .remove("out:" + draftKey).remove("outText:" + draftKey).apply();
                 showBanner(ChatSurfaceUi.friendlyError(error), !"direct_delivery_unknown".equals(error));
                 if ("direct_channel_unavailable".equals(error)) refreshDirectory();
                 else if ("direct_delivery_unknown".equals(error)) history(false);
@@ -522,7 +540,7 @@ final class AssistantChats {
     private void reconcile() {
         String submitted = drafts.getString("out:" + draftKey, "");
         if (!submitted.isEmpty() && turns.containsKey(submitted)) {
-            drafts.edit().remove("out:" + draftKey).apply();
+            drafts.edit().remove("out:" + draftKey).remove("outText:" + draftKey).apply();
             if (input != null) input.setText("");
         }
     }

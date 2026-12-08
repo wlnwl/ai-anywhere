@@ -16,6 +16,7 @@ public class MainActivity extends Activity {
  private final Map<String,String> sendDraftKeys=new HashMap<>();
  DialogUi.Sheet teamDialog;
  AssistantChats assistantChats;
+ DialogUi.Sheet phoneQuerySheet;
  ResearchRoomUi researchRoom;
  Dialog deviceSheet;
  AccountUi accounts;
@@ -2002,9 +2003,15 @@ public class MainActivity extends Activity {
    if(!historyLoaded){notice("正在读取会话，请加载完成后发送");return;}
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
    if(models.isUpdating()){notice("模型设置正在保存，请稍候");return;}
-   try {
-     if(images.selected())images.send(value);else sendTurn(value,"");
-   }catch(JSONException error){notice("消息未发出，草稿已保留");}
+   String scope = activeDraftKey;
+   int connectionGeneration = generation;
+   PhoneChatQuery.prepare(this, value, () -> connectionGeneration == generation && scope.equals(activeDraftKey)
+       && ready && historyLoaded && !hasPendingSend() && !models.isUpdating()
+       && value.equals(draft.getText().toString().trim()), message -> {
+     try {
+       if(images.selected())images.send(message);else sendTurn(message,"");
+     }catch(JSONException error){notice("消息未发出，草稿已保留");}
+   });
  }
 
  String sendTurn(String value,String imagePath) throws JSONException {
@@ -2232,7 +2239,9 @@ public class MainActivity extends Activity {
 
 protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
 protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
-protected void onDestroy(){appUpdates.close();if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
+protected void onDestroy(){
+ if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();
+ appUpdates.close();if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
 
  private void resetAgentStatus() {
    desktopProjectsAvailable = false;
