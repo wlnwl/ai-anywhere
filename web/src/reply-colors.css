@@ -1,29 +1,29 @@
 /* A solid background keeps the reply palette legible over the surrounding glass and gradients. */
-:root :is(.message, .progress-markdown).assistant-reply {
+:root :is(.message, .progress-markdown)[data-assistant-reply] {
   background: var(--reply-surface, var(--appearance-surface));
   color: var(--reply-body, var(--appearance-text));
 }
 
-.assistant-reply :is(h1, h2, h3, h4, h5, h6, a, th) {
+[data-assistant-reply] :is(h1, h2, h3, h4, h5, h6, a, th) {
   color: var(--reply-primary, inherit);
 }
 
-.assistant-reply :is(strong, em) { color: var(--reply-secondary, inherit); }
-.assistant-reply a :is(strong, em) { color: inherit; }
+[data-assistant-reply] :is(strong, em) { color: var(--reply-secondary, inherit); }
+[data-assistant-reply] a :is(strong, em) { color: inherit; }
 
-.assistant-reply blockquote {
+[data-assistant-reply] blockquote {
   color: inherit;
   border-inline-start-color: var(--reply-primary, var(--appearance-border));
 }
 
-.assistant-reply :is(th, pre:not(.code-file-preview pre), code:not(pre code)) {
+[data-assistant-reply] :is(th, pre:not(.code-file-preview pre), code:not(pre code)) {
   background: var(--reply-detail, var(--appearance-card));
 }
 
-.assistant-reply :is(pre:not(.code-file-preview pre), code:not(pre code)) {
+[data-assistant-reply] :is(pre:not(.code-file-preview pre), code:not(pre code)) {
   color: var(--reply-code, inherit);
 }
 
 @media (prefers-contrast: more) {
-  :root :is(.message, .progress-markdown).assistant-reply { color: var(--reply-ink, var(--appearance-text)); }
+  :root :is(.message, .progress-markdown)[data-assistant-reply] { color: var(--reply-ink, var(--appearance-text)); }
 }

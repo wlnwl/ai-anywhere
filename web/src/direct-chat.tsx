@@ -195,7 +195,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
             <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>
               <div className="message user" tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}</div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
-              {turn.status === 'completed' ? <div className="message assistant assistant-reply" tabIndex={turn.reply ? 0 : undefined}
+              {turn.status === 'completed' ? <div className="message assistant" data-assistant-reply="" tabIndex={turn.reply ? 0 : undefined}
                 onContextMenu={event => openMenu(event, turn, name, turn.reply || '')}><MessageMarkdown text={turn.reply || ''} /></div>
                 : turn.status === 'pending' ? <span className="direct-pending">{t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
                   : <div className="message error">{t('本次回复失败', 'Reply failed')} · {botArkReplyError(turn.error ?? '', channel.provider)
