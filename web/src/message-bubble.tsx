@@ -546,7 +546,7 @@ function MessageBubbleComponent({
   }
   return (
     <div data-timeline-id={item.id} tabIndex={copyable ? 0 : undefined} className={`message-block ${item.kind}${copyable ? ' copyable' : ''}`}>
-      <div className={`message ${item.kind}${copyable ? ' copyable' : ''}${active ? ' live' : ''}${finalReplyArriving ? ' final-arriving' : ''}`}>
+      <div className={`message ${item.kind}${item.kind === 'assistant' ? ' assistant-reply' : ''}${copyable ? ' copyable' : ''}${active ? ' live' : ''}${finalReplyArriving ? ' final-arriving' : ''}`}>
         <MessageContexts item={item} />
         {item.kind === 'user' && item.questionReplies?.length ? <QuestionReplyContent
           replies={item.questionReplies}

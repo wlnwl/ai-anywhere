@@ -14,6 +14,7 @@ import './session-sidebar.css';
 import './android-download-link.css';
 import './chat-outline.css';
 import './room-message-menu.css';
+import './reply-colors.css';
 
 const researchPanel = window !== window.parent && new URLSearchParams(location.search).get('view') === 'research'
   ? sidePanelTarget(location) : null;

@@ -50,7 +50,7 @@ function channels(color: string): number[] {
   return [1, 3, 5].map(index => Number.parseInt(color.slice(index, index + 2), 16));
 }
 
-function mix(from: string, to: string, weight: number): string {
+export function mixThemeColors(from: string, to: string, weight: number): string {
   const target = channels(to);
   return '#' + channels(from)
     .map((value, index) => Math.round(value + (target[index] - value) * weight).toString(16).padStart(2, '0'))
@@ -63,14 +63,14 @@ export function themeLuminance(color: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function contrast(first: number, second: number): number {
+export function themeContrast(first: number, second: number): number {
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
-function readableColor(color: string, fallback: string, contrastAgainst: (value: number) => number): string {
+export function readableThemeColor(color: string, fallback: string, contrastAgainst: (value: number) => number): string {
   if (contrastAgainst(themeLuminance(color)) >= 4.5) return color;
   for (let step = 1; step < 10; step += 1) {
-    const adjusted = mix(color, fallback, step / 10);
+    const adjusted = mixThemeColors(color, fallback, step / 10);
     if (contrastAgainst(themeLuminance(adjusted)) >= 4.5) return adjusted;
   }
   return fallback;
@@ -90,12 +90,12 @@ function completeTheme(
   const neutral = themeLuminance(background) >= 0.179 ? '#000000' : '#FFFFFF';
   const neutralLuminance = themeLuminance(neutral);
   // Shift a clashing surface toward the background so all surfaces support the same foreground.
-  const surfaceContrast = (value: number) => contrast(value, neutralLuminance);
-  const panel = readableColor(input.panel ?? mix(background, ink, 0.075), background, surfaceContrast);
-  const sidebar = readableColor(input.sidebar ?? mix(background, panel, 0.45), background, surfaceContrast);
+  const surfaceContrast = (value: number) => themeContrast(value, neutralLuminance);
+  const panel = readableThemeColor(input.panel ?? mixThemeColors(background, ink, 0.075), background, surfaceContrast);
+  const sidebar = readableThemeColor(input.sidebar ?? mixThemeColors(background, panel, 0.45), background, surfaceContrast);
   const surfaces = [background, sidebar, panel].map(themeLuminance);
-  const minimum = (value: number) => Math.min(...surfaces.map(surface => contrast(surface, value)));
-  const readable = (color: string) => readableColor(color, neutral, minimum);
+  const minimum = (value: number) => Math.min(...surfaces.map(surface => themeContrast(surface, value)));
+  const readable = (color: string) => readableThemeColor(color, neutral, minimum);
   const text = readable(ink);
   return {
     name: name || 'Codex Theme',
@@ -104,9 +104,9 @@ function completeTheme(
       background,
       sidebar,
       panel,
-      border: input.border ?? mix(panel, text, 0.19),
+      border: input.border ?? mixThemeColors(panel, text, 0.19),
       text,
-      muted: readable(input.muted ?? mix(text, panel, 0.25)),
+      muted: readable(input.muted ?? mixThemeColors(text, panel, 0.25)),
       accent: readable(input.accent ?? fallback.accent),
       secondaryAccent: readable(input.secondaryAccent ?? fallback.secondaryAccent),
     },

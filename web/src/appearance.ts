@@ -1,3 +1,4 @@
+import { assistantReplyColors } from './reply-colors';
 import { GITHUB_THEME_PALETTES, type GitHubPaletteId } from './github-theme-palettes';
 import { parseThemeImport, themeLuminance, type ImportedTheme, type ThemeColors } from './theme-import';
 
@@ -70,6 +71,9 @@ function applyAppearance(appearance: Appearance, palette = currentPalette, densi
     delete root.dataset.externalPalette;
     for (const property of Object.values(themeProperties)) root.style.removeProperty('--theme-' + property);
     root.style.removeProperty('--theme-accent-ink');
+  }
+  for (const [role, value] of Object.entries(assistantReplyColors(meta.color, appearance, palette, meta.colors))) {
+    root.style.setProperty('--reply-' + role, value);
   }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', meta.color);
 }

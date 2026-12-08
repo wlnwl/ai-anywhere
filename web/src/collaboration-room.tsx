@@ -423,7 +423,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
                   ? t(`${reply.roomCallerName || 'Agent'} 回传给 ${name}`, `${reply.roomCallerName || 'Agent'} returned this to ${name}`)
                   : t(`由 ${reply.roomCallerName || 'Agent'} 邀请`, `Invited by ${reply.roomCallerName || 'Agent'}`)}</strong>
                   <span>{reply.instructions}</span></div>}
-                {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
+                {reply.status === 'completed' ? <div className="progress-markdown assistant-reply"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
                   : null}
                 <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />
