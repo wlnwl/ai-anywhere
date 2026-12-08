@@ -33,6 +33,23 @@
 .room-message-menu button:disabled { opacity: .45; cursor: default; }
 .room-message-menu svg { width: 15px; height: 15px; fill: none; stroke: #b7b7bb; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .room-message-menu .room-menu-rule { height: 1px; margin: 4px -4px; background: #323234; }
+.site-menu-notice {
+  position: fixed;
+  z-index: 10001;
+  inset: auto auto max(18px, env(safe-area-inset-bottom)) 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid #48484c;
+  border-radius: 8px;
+  background: #202023;
+  color: #eeeef0;
+  box-shadow: 0 4px 18px #0004;
+  font: 500 13px/1.5 system-ui, "Microsoft YaHei UI", sans-serif;
+}
+.site-menu-notice a { margin-inline-start: 8px; color: #aad4ff; text-decoration: underline; }
 @media (forced-colors: active) {
   .room-message-menu button:focus-visible { outline: 1px solid Highlight; }
   .room-message-menu svg { stroke: currentColor; }

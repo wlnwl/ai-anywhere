@@ -3,6 +3,7 @@ import { COLLAB_ROOM_MAX_TEXT } from '../../src/shared/collaboration';
 import type { ResearchQuote } from '../../src/shared/research-quote';
 
 export type ResearchPanel = { origin: string; channel: string; accountId: string };
+export const researchDraftChanged = 'aianywhere:research-draft-changed';
 
 const researchName = '资料聊天室';
 const researchContext = '团队共同查资料、核对来源并整理结论。引用资料时请附可打开的来源链接。';

@@ -11,6 +11,7 @@ import './styles.scss';
 import './direct-chat-layout.css';
 import './session-sidebar.css';
 import './chat-outline.css';
+import './room-message-menu.css';
 
 const researchPanel = window !== window.parent && new URLSearchParams(location.search).get('view') === 'research'
   ? sidePanelTarget(location) : null;

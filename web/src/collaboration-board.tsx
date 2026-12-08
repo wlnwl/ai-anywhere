@@ -92,8 +92,9 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
-  const [selectedId, setSelectedId] = useState(() => new URLSearchParams(window.location?.search).get('project') || '');
-  const [spaceId, setSpaceId] = useState(() => new URLSearchParams(window.location?.search).get('workspace') || '');
+  const [researchAlias, setResearchAlias] = useState(() => !researchPanel && new URLSearchParams(window.location?.search).get('research') === '1');
+  const [selectedId, setSelectedId] = useState(() => researchAlias ? '' : new URLSearchParams(window.location?.search).get('project') || '');
+  const [spaceId, setSpaceId] = useState(() => researchAlias ? '' : new URLSearchParams(window.location?.search).get('workspace') || '');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [nativeWorkspace, setNativeWorkspace] = useState<NativeWorkspace>();
   const [selectedWorker, setSelectedWorker] = useState('');
@@ -104,7 +105,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [writeError, setWriteError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const mutating = useRef(false);
-  const project = researchPanel ? findResearchProject(projects ?? []) : selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
+  const project = researchPanel || researchAlias ? findResearchProject(projects ?? []) : selectedId ? projects?.find(item => item.id === selectedId) : projects?.[0];
   const space = !researchPanel ? project?.workspaces?.find(item => item.id === spaceId) : undefined;
   const missingProject = Boolean(selectedId && projects !== null && !project);
 
@@ -113,6 +114,11 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
     setSelectedId(id);
     if (!window.location?.href) return;
     const url = new URL(window.location.href);
+    if (researchAlias) {
+      for (const key of ['research', 'workspace', 'run', 'run-view', 'layout', 'popout']) url.searchParams.delete(key);
+      url.searchParams.set('section', 'room');
+      setResearchAlias(false);
+    }
     if (url.searchParams.get('project') !== id) {
       if (selectedId) url.searchParams.delete('workspace');
       url.searchParams.delete('run');
@@ -142,7 +148,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
 
   useEffect(() => {
     if (project && window.location?.href && (!selectedId || (researchPanel && selectedId !== project.id))) selectProject(project.id);
-  }, [selectedId, project?.id]);
+  }, [selectedId, project?.id, researchPanel, researchAlias]);
 
   useEffect(() => {
     if (!relayOnline) return;
@@ -200,7 +206,8 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
     if (created) { selectProject(created.id); setCreating(false); }
   }
 
-  const researchUnavailable = researchPanel && (!project || !researchPanel.accountId || researchPanel.accountId !== viewerId);
+  const wrongResearchAccount = researchPanel && (!researchPanel.accountId || researchPanel.accountId !== viewerId);
+  const researchUnavailable = wrongResearchAccount || ((researchPanel || researchAlias) && !project);
   return <main className="collab-board workspace-page" data-workspace-view={view} aria-label={researchPanel ? '资料聊天室' : undefined} aria-labelledby={researchPanel ? undefined : 'collab-title'}>
     {!researchPanel &&
     <header className="collab-head"><div className="workspace-head-inner">
@@ -211,7 +218,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
         <select aria-label={t('共享项目', 'Shared project')} value={project?.id || ''} disabled={busy} onChange={event => {
           selectProject(event.target.value); setCreating(false); setWriteError('');
         }}>
-          {missingProject && <option value="" disabled>{t('选择项目', 'Choose a project')}</option>}
+          {(missingProject || (researchAlias && !project)) && <option value="" disabled>{t('选择项目', 'Choose a project')}</option>}
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
         <button type="button" className="workspace-project-add" aria-label={creating ? t('取消', 'Cancel') : t('新建项目', 'New project')}
@@ -237,10 +244,10 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
       {readError && <div role="alert" className="collab-error">{readError} <button type="button" disabled={!relayOnline} onClick={() => setRefresh(value => value + 1)}>{t('重新加载', 'Reload')}</button></div>}
       {writeError && <p role="alert" className="collab-error">{writeError}</p>}
       {projects === null && !readError && <p role="status">{t('正在读取项目…', 'Loading projects…')}</p>}
-      {projects !== null && researchUnavailable && <p role="status">{!researchPanel.accountId || researchPanel.accountId !== viewerId
+      {projects !== null && researchUnavailable && <p role="status">{wrongResearchAccount
         ? t('请登录资料项目所在的团队账号。', 'Sign in to the team that owns the research room.')
         : t('未找到唯一的资料聊天室。请先在工作台确认资料项目。', 'Cannot identify a single research room. Check the research project in the workspace.')}</p>}
-      {projects !== null && !researchUnavailable && <>
+      {projects !== null && !researchUnavailable && !researchAlias && <>
         {view !== 'board' && <nav className="collab-connect-nav" aria-label={t('Agent 接入方式', 'Agent connection type')}>
           <button type="button" aria-pressed={view === 'local'} onClick={() => setView('local')}>{t('本地 Agent', 'Local agent')}</button>
           {canManageChannels && <button type="button" aria-pressed={view === 'api'} onClick={() => setView('api')}>{t('模型 API', 'Model API')}</button>}

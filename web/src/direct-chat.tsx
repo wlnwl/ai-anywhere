@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { DIRECT_TEXT_LIMIT, type DirectChannel, type DirectHistory, type DirectTurn } from '../../src/shared/direct-chat';
 import { DOT_MAX_TEXT_LENGTH } from '../../src/shared/agent-providers';
 import { directChannelSource, type DirectRequest } from './direct-channels';
 import { botArkReplyError } from './botark-reply-error';
 import { formatDate, makeId } from './app-utils';
 import { MessageMarkdown } from './message-markdown';
+import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
 import { t } from './i18n';
@@ -52,12 +53,20 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
   const [sendError, setSendError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [draft, setDraft] = useState('');
+  const [menu, setMenu] = useState<RoomMenuTarget | null>(null);
+  const [menuNotice, setMenuNotice] = useState('');
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const input = useRef<HTMLTextAreaElement>(null);
   const [sending, setSending] = useState(false);
   const outgoing = useRef<{ clientMessageId: string; text: string } | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const anchor = useRef<{ height: number; top: number } | null>(null);
   const pending = history?.turns.some(turn => turn.status === 'pending') ?? false;
+
+  useEffect(() => {
+    if (!id || !history) closeMenu();
+  }, [id, history, closeMenu]);
 
   useEffect(() => {
     if (!id || !online) return;
@@ -129,12 +138,37 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
   }
 
   const name = channel?.name || t('助手直聊', 'Assistant chat');
+  const userName = t('你', 'You');
+  const textLimit = channel?.provider === 'dot' ? DOT_MAX_TEXT_LENGTH : DIRECT_TEXT_LIMIT;
+  function openMenu(event: MouseEvent<HTMLElement>, turn: DirectTurn, author: string, content: string) {
+    const context = userName + '\n' + turn.text + (turn.reply ? '\n\n' + name + '\n' + turn.reply : '');
+    const target = roomMenuTarget(event, author, content, context);
+    if (target) { setMenuNotice(''); setMenu(target); }
+  }
+  async function copy(value: string) {
+    try { await navigator.clipboard.writeText(value); }
+    catch { setMenuNotice(t('复制失败，请检查剪贴板权限。', 'Copy failed. Check clipboard access.')); }
+  }
+  function quote() {
+    if (!menu || !channel || !history || sending) return;
+    const next = appendMessageQuote(draft, menu);
+    if (next.length > textLimit) {
+      setMenuNotice(t('引用后会超过草稿字数上限，请缩短选文。', 'The excerpt exceeds the draft limit. Select a shorter passage.'));
+      return;
+    }
+    setDraft(next);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(next.length, next.length);
+    });
+  }
   const destination = channel?.provider === 'dot'
     ? t('消息会发到这个 Dot 的专用事件频道。', 'Messages go to this Dot’s event channel.')
     : channel?.provider === 'openai-compatible'
       ? t('消息会通过此助手的 API 通道发送。', 'Messages are sent through this assistant’s API channel.')
       : t('消息会发送到此助手的 BotArk 会话。', 'Messages are sent to this assistant’s BotArk conversation.');
   return <div className="dm-stage"><section className="conversation direct-chat">
+    {menu && channel && history && <RoomMessageMenu target={menu} close={closeMenu} copy={copy} quote={quote} canQuote={!sending} />}
     <header className="topbar">
       {sidebarToggle ?? <button type="button" className="icon-button mobile-only" onClick={openSidebar} aria-label={t('展开会话列表', 'Expand session list')}><SidebarIcon name="panel-open" /></button>}
       <div className="conversation-heading"><div className="conversation-title"><strong>{name}</strong></div>
@@ -158,9 +192,11 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         </div>}
         <div role="log" aria-label={t('直聊记录', 'Direct chat history')} aria-live="polite" className="direct-turns">
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
-            <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{t('你', 'You')} · {formatDate(turn.createdAt)}</span><div className="message user">{turn.text}</div></div>
+            <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>
+              <div className="message user" tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}</div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
-              {turn.status === 'completed' ? <div className="message assistant"><MessageMarkdown text={turn.reply || ''} /></div>
+              {turn.status === 'completed' ? <div className="message assistant" tabIndex={turn.reply ? 0 : undefined}
+                onContextMenu={event => openMenu(event, turn, name, turn.reply || '')}><MessageMarkdown text={turn.reply || ''} /></div>
                 : turn.status === 'pending' ? <span className="direct-pending">{t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
                   : <div className="message error">{t('本次回复失败', 'Reply failed')} · {botArkReplyError(turn.error ?? '', channel.provider)
                     ?? errorText(turn.error || t('未返回错误原因', 'No reason supplied'))}</div>}
@@ -170,12 +206,13 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       </>}
     </div>
     {channel && <footer className="composer-wrap">
+      {menuNotice && <p role="status" className="direct-note">{menuNotice}</p>}
       {sendError && <p role="alert" className="direct-note">{sendError}</p>}
       {!online && <p role="status" className="direct-note">{t('中继已断开，正在重连…', 'Relay disconnected. Reconnecting…')}</p>}
       <form className="composer" onSubmit={send}>
-        <textarea aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
-          rows={1} value={draft} maxLength={channel.provider === 'dot' ? DOT_MAX_TEXT_LENGTH : DIRECT_TEXT_LIMIT}
-          disabled={sending} onChange={e => setDraft(e.currentTarget.value)}
+        <textarea ref={input} aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
+          rows={1} value={draft} maxLength={textLimit}
+          disabled={sending} onChange={e => { setDraft(e.currentTarget.value); setMenuNotice(''); }}
           onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault(); event.currentTarget.form?.requestSubmit();
           } }} />

@@ -4,14 +4,14 @@ import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { MessageMarkdown } from './message-markdown';
 import { RoomReplyProgress } from './room-reply-progress';
-import { RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
+import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 import { RESEARCH_ACK, RESEARCH_ERROR, RESEARCH_QUOTE, RESEARCH_READY, parseResearchQuote } from '../../src/shared/research-quote';
-import { appendResearchQuote, isResearchProject, readResearchDraft, writeResearchDraft, type ResearchPanel } from './research-room-draft';
+import { appendResearchQuote, isResearchProject, readResearchDraft, researchDraftChanged, writeResearchDraft, type ResearchPanel } from './research-room-draft';
 
 export type RoomAgent = AgentMentionTarget & { runtime: string; availability: string; online: boolean; publicationRead?: boolean; bot?: { routeId: string } };
 
@@ -73,9 +73,14 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
       } catch { /* Keep the current editor if storage is unavailable. */ }
     };
     const changed = (event: StorageEvent) => { if (event.key === draftKey || event.key === null) sync(); };
+    const localChange = (event: Event) => { if ((event as CustomEvent<string>).detail === draftKey) sync(); };
     sync();
     window.addEventListener('storage', changed);
-    return () => window.removeEventListener('storage', changed);
+    window.addEventListener(researchDraftChanged, localChange);
+    return () => {
+      window.removeEventListener('storage', changed);
+      window.removeEventListener(researchDraftChanged, localChange);
+    };
   }, [draftKey, persistentDraft]);
   const [attachments, setAttachments] = useState<RoomAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -336,8 +341,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   }
   function quoteRoomText() {
     if (!messageMenu) return;
-    const block = [messageMenu.author, ...messageMenu.excerpt.split(/\r?\n/)].map(line => '> ' + line).join('\n');
-    const next = text ? text + '\n\n' + block : block;
+    const next = appendMessageQuote(text, messageMenu);
     if (next.length > COLLAB_ROOM_MAX_TEXT) {
       setMenuStatus(t('引用后会超过草稿字数上限，请缩短选文。', 'The excerpt exceeds the draft limit. Select a shorter passage.'));
       return;
@@ -394,8 +398,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
-          <div className="room-post" tabIndex={persistentDraft && message.text ? 0 : undefined}
-            onContextMenu={persistentDraft ? event => openMessageMenu(event, message, message.authorName, message.text) : undefined}>
+          <div className="room-post" tabIndex={message.text ? 0 : undefined}
+            onContextMenu={event => openMessageMenu(event, message, message.authorName, message.text)}>
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
             <div className="room-post-body"><div className="room-byline"><strong>{message.authorName}</strong>
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
@@ -408,8 +412,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
-            return <div key={reply.id} className="room-post room-response" tabIndex={persistentDraft && reply.result ? 0 : undefined}
-              onContextMenu={persistentDraft ? event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined) : undefined}>
+            return <div key={reply.id} className="room-post room-response" tabIndex={reply.result ? 0 : undefined}
+              onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
                 <span className="room-role">Agent</span>

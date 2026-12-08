@@ -89,7 +89,7 @@ test('a native selection appends once to the authenticated room draft, survives 
   } finally { await act(async () => root.unmount()); }
 });
 
-test('research message menu copies discussion, appends to draft, dismisses, and preserves native link and ordinary-room menus', async t => {
+test('research and ordinary room menus copy discussion, append to the active draft, dismiss, and preserve native links', async t => {
   const { window, document, session, root, CollaborationRoom, copied } = await mountTestRoom(t);
   const question = 'Check the [source](https://example.org/record).';
   const answer = 'The record agrees.';
@@ -137,7 +137,8 @@ test('research message menu copies discussion, appends to draft, dismisses, and 
     assert.equal(menu(),null);
     assert.equal(document.querySelector('textarea')!.defaultValue,'My unsent note\n\n> Dot\n> ' + answer);
     await render({...discussion,id:'ordinary',name:'Other',context:''});
-    assert.equal(await rightClick('.room-post .progress-markdown'),false);
-    assert.equal(menu(),null);
+    assert.equal(await rightClick('.room-post .progress-markdown'),true);
+    await choose('引用到草稿');
+    assert.equal(document.querySelector('textarea')!.defaultValue, '> Alice\n> ' + question);
   } finally { await act(async () => root.unmount()); }
 });

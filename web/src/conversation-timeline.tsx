@@ -1,5 +1,5 @@
 import {
-  Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler,
+  Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler,
 } from 'react';
 import {
   resolveTimelineAttachment,
@@ -12,6 +12,7 @@ import type { QuestionReply } from '../../src/shared/async-questions';
 import { AsyncQuestionCard } from './async-question-card';
 import { BrandMark } from './brand-mark';
 import { canRecheckReceipt, type OutgoingTurn } from './turn-outbox';
+import { RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 
 const MessageBubble = lazy(() => import('./message-bubble').then((module) => ({
   default: module.MessageBubble,
@@ -23,6 +24,8 @@ export function preloadMessageBubble() {
 }
 
 type ConversationTimelineProps = {
+  agentLabel?: string;
+  onQuoteMessage?: (target: RoomMenuTarget) => void;
   onNewSession?(): void;
   onEditMessage?: (item: TimelineItem) => void;
   editDisabled?: boolean;
@@ -61,6 +64,7 @@ type ConversationTimelineProps = {
 };
 
 export const ConversationTimeline = memo(function ConversationTimeline({
+  agentLabel = 'Codex', onQuoteMessage,
   onNewSession, onEditMessage, editDisabled,
   questionReplyDisabled = true,
   resolvedQuestionAnswers,
@@ -93,6 +97,9 @@ export const ConversationTimeline = memo(function ConversationTimeline({
   onReadPreviewImage,
 }: ConversationTimelineProps) {
   const olderHistorySentinelRef = useRef<HTMLButtonElement | null>(null);
+  const [menu, setMenu] = useState<RoomMenuTarget | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const questionAnswers = useMemo(() => new Map([...timeline.flatMap((item) => (
     item.kind === 'user' && (!item.transient || item.completedAt)
       ? (item.questionReplies || []).map((reply) => [reply.questionItemId, reply.answer] as const) : []
@@ -129,7 +136,26 @@ export const ConversationTimeline = memo(function ConversationTimeline({
 
   return (
     <div className="message-list" ref={messageListRef} onScroll={onScroll}>
-      <div className="message-list-content" ref={messageContentRef}>
+      <div className="message-list-content" ref={messageContentRef} onContextMenu={event => {
+        if (!(event.target instanceof Element)) return;
+        const bubble = event.target.closest<HTMLElement>('.message-block.copyable[data-timeline-id]');
+        if (!bubble) return;
+        const index = timeline.findIndex(row => row.id === bubble.dataset.timelineId);
+        const item = timeline[index];
+        if (!item) return;
+        const author = (row: TimelineItem) => row.kind === 'user' ? t('你', 'You') : agentLabel;
+        const target = roomMenuTarget(event, author(item), item.text, '', undefined, bubble);
+        if (!target) return;
+        let first = index;
+        let last = index + 1;
+        while (first > 0 && timeline[first].kind !== 'user') first--;
+        while (last < timeline.length && timeline[last].kind !== 'user') last++;
+        const turn = item.historyTurnId ? timeline.filter(row => row.historyTurnId === item.historyTurnId) : timeline.slice(first, last);
+        target.context = turn.filter(row => (row.kind === 'user' || row.kind === 'assistant') && !row.receiptOnly && row.text)
+          .map(row => `${author(row)}: ${row.text}`).join('\n\n');
+        setCopyFailed(false);
+        setMenu(target);
+      }}>
         {threadId && initialHistoryLoaded && nextCursor && (
           <button
             ref={olderHistorySentinelRef}
@@ -200,6 +226,11 @@ export const ConversationTimeline = memo(function ConversationTimeline({
           ))}
         </Suspense>
       </div>
+      {copyFailed && <div role="status">{t('复制失败，请检查浏览器剪贴板权限。', 'Copy failed. Check browser clipboard permissions.')}</div>}
+      {menu && <RoomMessageMenu target={menu} close={closeMenu} canQuote={Boolean(onQuoteMessage)}
+        quote={() => onQuoteMessage?.(menu)} copy={async value => {
+          try { await navigator.clipboard.writeText(value); } catch { setCopyFailed(true); }
+        }} />}
     </div>
   );
 });

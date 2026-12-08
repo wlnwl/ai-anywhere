@@ -18,7 +18,7 @@ it is independent of the Git release tag. v0.4.3 still shows dev because the ext
 
 In the panel menu (⋯), choose **资料聊天室** to open your team's research room. Select text on an HTTP or HTTPS page and choose **引用到资料聊天室** in Chrome's context menu. The selection and its source URL are appended to the room's existing draft. Review the draft and press Send when ready. Quoting a selection does not require granting control of the page.
 
-Inside the research room, right-click a message or reply to copy its text, quote it in your draft, or copy the original question together with its replies. Links keep Chrome’s usual menu.
+On the AI Anywhere website or in the side panel, select text and right-click to add the selection and its source to the research room draft. Right-click a message to copy it, quote it in the current draft, or copy the discussion. Right-click empty space to open the research room, copy the page link, or reload. Shift-right-click opens the browser’s usual menu.
 
 1. Update the relay and allow the actual extension ID in `BRIDGE_EXTENSION_ORIGINS` (see configuration below).
 2. Click the toolbar icon, enter the Anywhere server address, such as `https://your-anywhere/`, and choose

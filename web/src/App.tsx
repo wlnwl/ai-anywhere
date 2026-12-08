@@ -1,6 +1,7 @@
 import { MessageEditDialog, type MessageEditPlan } from './message-edit-dialog';
 import {
   KeyboardEvent,
+  type ReactNode,
   Suspense,
   lazy,
   useCallback,
@@ -147,7 +148,10 @@ import { clearPendingCompactions, finishTimelineCompaction, startTimelineCompact
 import { PresenceIndicator } from './presence-indicator';
 import { PermissionModeControl } from './permission-mode-control';
 import { BrowserSessionStatus } from './browser-session-status';
+import { useDeviceComposerDraft } from './device-composer-draft';
+import { appendMessageQuote, type RoomMenuTarget } from './room-message-menu';
 import { useSidePanelSession } from './sidepanel-session';
+import { SiteContextMenu } from './site-context-menu';
 import {
   normalizeTurnProgress,
   type TurnFileProgress,
@@ -287,7 +291,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const chatOutline = useChatOutline();
   const shortcutsRef = useRef<HTMLDetailsElement>(null);
-  const [prompt, setPrompt] = useState('');
+  const composerField = useRef<HTMLTextAreaElement>(null);
   const { attachment: pendingAttachment, setAttachment: setPendingAttachment, choose: prepareMessageAttachment, invalidate: invalidateMessageAttachment } = useAttachmentDraft();
   const [knownAttachments, setKnownAttachments] = useState<Record<string, KnownAttachment>>(loadKnownAttachments);
   const [uploading, setUploading] = useState(false);
@@ -338,6 +342,15 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   });
   const [supportsCollaboration, setSupportsCollaboration] = useState(false);
   const [teamAuth, setTeamAuth] = useState<BridgeMessage['teamAuth']>();
+  const [prompt, setPrompt, adoptNewThreadDraft] = useDeviceComposerDraft(teamAuth?.account?.id || '', environmentId, threadId);
+  const quoteDeviceMessage = useCallback((target: RoomMenuTarget) => {
+    setPrompt(current => appendMessageQuote(current, target));
+    composerField.current?.focus();
+    requestAnimationFrame(() => {
+      const field = composerField.current;
+      if (field && field === document.activeElement) field.setSelectionRange(field.value.length, field.value.length);
+    });
+  }, [setPrompt]);
   const teamAuthRef = useRef<BridgeMessage['teamAuth']>(undefined);
   const [teamSettingsOpen, setTeamSettingsOpen] = useState(false);
   const [relayOnline, setRelayOnline] = useState(false);
@@ -950,6 +963,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         setMessageDelivery((current) => adoptDeliveryThread(current, deliveryEnvironment, deliverySelection, nextThreadId));
         const submitted = message.requestId && outgoingRef.current.find(item => item.id === message.requestId);
         if (submitted && !submitted.threadId) updateOutgoing(submitted.id, { ...submitted, shownThreadId: nextThreadId });
+        if (!selectedThreadId) adoptNewThreadDraft(nextThreadId);
         setThreadId(nextThreadId);
         threadIdRef.current = nextThreadId;
         storeEnvironmentValue(LAST_THREAD_KEY, environmentIdRef.current, nextThreadId);
@@ -1069,7 +1083,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       void refreshSessions();
     }
   }, [
-    addTimelineNotice, appendStream, beginSecureChannel, finishAssistant, finishInitialBootstrap,
+    addTimelineNotice, adoptNewThreadDraft, appendStream, beginSecureChannel, finishAssistant, finishInitialBootstrap,
     refreshSessions, resetExecution, updateExecution, updateSessionAttention, workspacePage,
   ]);
 
@@ -1811,7 +1825,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       setPrompt(''); setPendingAttachment(null); setRenameDialogOpen(false);
       selectSession(null);
     }
-  }, [archiveTarget, request, selectSession, updateSessionAttention]);
+  }, [archiveTarget, request, selectSession, setPrompt, updateSessionAttention]);
 
   const restoreArchivedSession = useCallback(async () => {
     const target = lastArchived;
@@ -1875,7 +1889,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       selectSession(null);
     }
     setDeleteTarget(current => current === target ? null : current);
-  }, [deleteTarget, request, selectSession, updateSessionAttention]);
+  }, [deleteTarget, request, selectSession, setPrompt, updateSessionAttention]);
 
   useEffect(() => {
     if (!authenticated || !online || !connectionEpoch || creatingNewSession || threadId || threadIdRef.current) return;
@@ -1971,13 +1985,13 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     }
     selectSession(null);
     setCreatingNewSession(true);
-    setPrompt(text);
+    setPrompt(text, null);
     setPendingAttachment(transferredAttachment);
     setNewSessionPrompt('');
     setNewSessionError('');
     closeNewSessionDialog();
     newSessionAutoSendRef.current = true;
-  }, [closeNewSessionDialog, newSessionCwd, newSessionAttachment, newSessionPrompt, newSessionPermissionMode, newSessionPermissionOverride, preferenceKey, online, uploading, connectorStatus?.capabilities.fullAccess, selectSession, setNewSessionAttachment, setPendingAttachment]);
+  }, [closeNewSessionDialog, newSessionCwd, newSessionAttachment, newSessionPrompt, newSessionPermissionMode, newSessionPermissionOverride, preferenceKey, online, uploading, connectorStatus?.capabilities.fullAccess, selectSession, setNewSessionAttachment, setPendingAttachment, setPrompt]);
 
   const outboxAccount = teamAuth?.account?.id || '';
   const scopedOutgoing = useMemo(() => outgoing.filter(row => row.account === outboxAccount && row.environment === environmentId),
@@ -2013,6 +2027,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             updateOutgoing(row.id, null);
             if (threadIdRef.current === id || (!threadIdRef.current && !row.threadId)) {
               if (!threadIdRef.current) {
+                adoptNewThreadDraft(id);
                 threadIdRef.current = id;
                 setThreadId(id);
                 storeEnvironmentValue(LAST_THREAD_KEY, row.environment, id);
@@ -2038,7 +2053,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     }
     void reconcile();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [authenticated, online, connectorStatus, scopedOutgoing, request, loadHistory, refreshSessions, updateOutgoing]);
+  }, [authenticated, online, connectorStatus, scopedOutgoing, request, loadHistory, refreshSessions, updateOutgoing, adoptNewThreadDraft]);
 
   const sendTurn = useCallback(async (questionReplies?: QuestionReply[], retry?: OutgoingTurn) => {
     if (missingHistory) return;
@@ -2240,6 +2255,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
           if (selectionStillCurrent) {
             ownedTurnThreadIdRef.current = data.delivery === 'desktop' ? null : data.threadId;
             updateExecution({ ownedTurnThreadId: ownedTurnThreadIdRef.current });
+            if (!threadIdRef.current) adoptNewThreadDraft(data.threadId);
             setThreadId(data.threadId);
             threadIdRef.current = data.threadId;
             storeEnvironmentValue(LAST_THREAD_KEY, environmentIdRef.current, data.threadId);
@@ -2328,7 +2344,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     activeSession, addTimeline, connectorStatus, desktopTextFallbackAvailable, executionState, legacyAppServerAvailable, legacyAppServerBusy,
     outboxAccount, outgoingRef, updateOutgoing,
     newSessionCwd, ownedTurnThreadId,
-    missingHistory, pendingAttachment, permissionConfig, preferenceKey, prompt, threadId,
+    missingHistory, pendingAttachment, permissionConfig, preferenceKey, prompt, setPrompt, adoptNewThreadDraft, threadId,
     loadHistory, refreshSessions, rememberAttachment, rememberImage, reportTimelineError, request, resetExecution, running,
     updateExecution, updateSessionAttention, uploading,
   ]);
@@ -2574,23 +2590,29 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     title: sharedDeviceSession ? String(sessions.find((session) => session.id === threadId)?.title || '').slice(0, 160) : '',
     online: sharedDeviceSession && online }, authenticated && !workspacePage);
 
+  const withPageMenu = (page: ReactNode) => <SiteContextMenu
+    key={teamAuth?.account?.id || (authenticated ? 'paired' : 'guest')}
+    access={{ accountId: teamAuth?.account?.id, available: authenticated && relayOnline && supportsCollaboration, request: requestCollaboration }}>
+    {page}
+  </SiteContextMenu>;
+
   if (!authenticated && !pairingDialogOpen && (
     (!teamAuth && (reconnectWantedRef.current || !relayUsesPairing)) || teamAuth?.account
   )) {
-    return <StartupScreen status={statusText} onRetry={
+    return withPageMenu(<StartupScreen status={statusText} onRetry={
       reconnectWantedRef.current && navigator.onLine !== false ? () => scheduleReconnect(true) : undefined
-    } />;
+    } />);
   }
 
   if (teamAuth?.required && !authenticated && !pairingDialogOpen) {
-    return <Suspense fallback={<StartupScreen status={t('正在打开登录页…', 'Opening sign-in…')} />}>
+    return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开登录页…', 'Opening sign-in…')} />}>
       <TeamLogin configured={teamAuth.configured} canBootstrap={teamAuth.canBootstrap ?? !teamAuth.directLogin}
         request={requestCollaboration} online={relayOnline} onSignedIn={() => openSocket(true)} />
-    </Suspense>;
+    </Suspense>);
   }
 
   if (!authenticated) {
-    return (
+    return withPageMenu(
       <main className="login-shell">
         <div className="login-appearance"><AppearanceToggle /></div>
         <section className="login-card">
@@ -2623,11 +2645,11 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   }
 
   if (workspacePage) {
-    if (!supportsCollaboration) return <main className="login-shell"><section className="login-card">
+    if (!supportsCollaboration) return withPageMenu(<main className="login-shell"><section className="login-card">
       <h1>{t('当前中继未启用协作工作台', 'Team workspace is unavailable on this relay')}</h1>
       <a href="/">{t('返回直聊', 'Back to chats')}</a>
-    </section></main>;
-    return <Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
+    </section></main>);
+    return withPageMenu(<Suspense fallback={<StartupScreen status={t('正在打开协作工作台…', 'Opening team workspace…')} />}>
       <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestCollaboration} revision={collaborationRevision} relayOnline={relayOnline}
         researchPanel={researchPanel ? { ...researchPanel, accountId: teamAuth?.account?.id ?? '' } : undefined}
         view={collaborationView} setView={view => {
@@ -2639,7 +2661,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         }} isOwner={teamAuth?.account?.role === 'owner'}
         deviceIds={environmentIds} onlineIds={onlineEnvironmentIds} labels={environmentLabels}
         onClose={() => window.location.assign('/')} />
-    </Suspense>;
+    </Suspense>);
   }
 
   const showNativeComposer = !missingHistory && Boolean(threadId || creatingNewSession);
@@ -2669,7 +2691,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const sidebarToggle = <ChatSidebarToggle collapsed={sidebarCollapsed} openMobile={() => setDrawerOpen(true)}
     toggleDesktop={() => setSidebarCollapsed(value => !value)} />;
 
-  return (
+  return withPageMenu(
     <main className="app-shell codex-chat-shell" data-sidebar-collapsed={sidebarCollapsed}>
       {drawerOpen && <button className="drawer-backdrop" aria-label={t('关闭会话列表', 'Close session list')} onClick={closeDrawer} />}
       <SessionSidebar historyRequest={online ? request : undefined}
@@ -2994,6 +3016,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             </div>
           </section>
         </div> : <ConversationTimeline
+          key={JSON.stringify([environmentId, threadId])}
+          agentLabel={agentLabel}
+          onQuoteMessage={showNativeComposer && online && !uploading ? quoteDeviceMessage : undefined}
           onNewSession={beginNewSession}
           onEditMessage={openMessageEditor}
           editDisabled={!online || executionActive || uploading || editingMessage}
@@ -3105,6 +3130,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             <textarea
               rows={1}
               aria-label={t('聊天消息', 'Chat message')}
+              ref={composerField}
               value={prompt}
               onPaste={(event) => {
                 if (!online || running || uploading) return;

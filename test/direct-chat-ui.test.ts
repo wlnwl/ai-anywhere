@@ -103,3 +103,94 @@ test('private assistant picker, delivery recovery and history are scoped by chan
     for (const [key, descriptor] of previous) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
   }
 });
+
+test('assistant message menu quotes the selected passage in the current channel and copies only its turn', async t => {
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.defineProperty(document, 'oninput', { value: null });
+  let selected = '';
+  const copied: string[] = [];
+  for (const [key, value] of Object.entries({
+    window, document, Element: window.Element, Node: window.Node, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (cb: FrameRequestCallback) => cb(0),
+    getSelection: () => {
+      const node = document.querySelector('.message.assistant p')?.firstChild;
+      return { isCollapsed: !selected, anchorNode: node, focusNode: node, toString: () => selected };
+    },
+    navigator: { userAgent:'test', clipboard:{ writeText:async (text:string) => { copied.push(text); } } }
+  })) {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable:true });
+    t.after(() => prev ? Object.defineProperty(globalThis,key,prev) : Reflect.deleteProperty(globalThis,key));
+  }
+  window.HTMLTextAreaElement.prototype.setSelectionRange = () => {};
+  const { createRoot } = await import('react-dom/client');
+  const { default: Chat } = await import('../web/src/direct-chat.js');
+  const root = createRoot(document.getElementById('root')!);
+  const question = 'What did you find?';
+  const answer = 'First source and [second source](https://example.org/).';
+  const turn: DirectTurn = { clientMessageId:'a', text:question, reply:answer, status:'completed', createdAt:1, updatedAt:2 };
+  const request = async <T,>(action:string, data:Record<string,unknown>) => {
+    assert.equal(action,'direct.history', 'opening and using the menu must not send a message');
+    return { turns:data.channelId === 'tokyo-dot' || data.channelId === 'muse' ? [turn] : [], hasMore:false } as T;
+  };
+  const render = async (id:string, account='alice') => act(async () => root.render(createElement(Chat, {
+    key:JSON.stringify([account,id]), channel:id === 'muse' ? {id,name:'Muse',provider:'botark-muse'} : {id,name:'Dot',provider:'dot'},
+    channelsLoaded:true, directoryError:'',
+    online:true, revision:0, onReloadDirectory() {}, openSidebar() {}, request,
+  })));
+  const edit = async (text:string) => {
+    const field = document.querySelector('textarea')!;
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value')!.set!.call(field,text);
+    await act(async () => { field.dispatchEvent(new window.Event('input',{bubbles:true})); });
+  };
+  const rightClick = async (selector:string) => {
+    const e = Object.assign(new window.Event('contextmenu',{bubbles:true,cancelable:true}),{button:2,clientX:50,clientY:10});
+    await act(async () => { document.querySelector(selector)!.dispatchEvent(e); });
+    return e.defaultPrevented;
+  };
+  const choose = async (text:string) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(b => b.textContent === text);
+    assert.ok(button,text);
+    await act(async () => { button.click(); });
+    assert.equal(document.querySelector('[role=menu]'),null);
+  };
+  try {
+    await render('tokyo-dot');
+    assert.equal(await rightClick('.message.assistant a'), false);
+    assert.equal(await rightClick('textarea'), false);
+    const seed = 'Unsent draft  ';
+    await edit(seed);
+    selected = 'First source';
+    assert.equal(await rightClick('.message.assistant p'), true);
+    await choose('复制选文');
+    assert.deepEqual(copied,[selected]);
+    await rightClick('.message.assistant p');
+    await choose('引用到草稿');
+    assert.equal(document.querySelector('textarea')!.defaultValue, seed + '\n\n> Dot\n> First source');
+    await rightClick('.message.assistant p');
+    await choose('复制上下文');
+    assert.equal(copied.at(-1),'你\n' + question + '\n\nDot\n' + answer);
+    selected = '';
+    await rightClick('.message.user');
+    await choose('复制消息');
+    assert.equal(copied.at(-1),question);
+    await edit('x'.repeat(7999));
+    await rightClick('.message.user');
+    await choose('引用到草稿');
+    assert.equal(document.querySelector('textarea')!.defaultValue.length,7999);
+    assert.match(document.querySelector('footer [role=status]')!.textContent!, /字数上限/);
+    await rightClick('.message.user');
+    await render('muse');
+    assert.equal(document.querySelector('[role=menu]'),null);
+    assert.equal(document.querySelector('textarea')!.defaultValue,'');
+    await edit('x'.repeat(7999));
+    await rightClick('.message.assistant p');
+    await choose('引用到草稿');
+    assert.equal(document.querySelector('textarea')!.defaultValue,'x'.repeat(7999) + '\n\n> Muse\n> ' + answer);
+    await render('tokyo-dot');
+    await rightClick('.message.user');
+    await render('tokyo-dot','bob');
+    assert.equal(document.querySelector('[role=menu]'),null);
+    assert.equal(document.querySelector('textarea')!.defaultValue,'');
+  } finally { await act(async () => root.unmount()); }
+});
