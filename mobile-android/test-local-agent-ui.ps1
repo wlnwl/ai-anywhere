@@ -11,7 +11,10 @@ New-Item -ItemType Directory -Force $output | Out-Null
 $zxing=Join-Path $PSScriptRoot 'libs/zxing-core-3.5.3.jar'
 $sources=@(Get-ChildItem (Join-Path $PSScriptRoot 'src/local/ai/anywhere/*.java') | ForEach-Object {$_.FullName})
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentUiHistoryTest.java'
+$sources+=Join-Path $PSScriptRoot 'tests/LocalAgentLifecycleTest.java'
 & "$JavaHome/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$JsonJar;$AndroidJar;$zxing" -d $output @sources
 if($LASTEXITCODE -ne 0){throw 'Local Agent UI compilation failed.'}
-& "$JavaHome/bin/java.exe" -cp "$output;$JsonJar;$AndroidJar;$zxing" local.ai.anywhere.LocalAgentUiHistoryTest
-if($LASTEXITCODE -ne 0){throw 'Local Agent UI history test failed.'}
+foreach($test in @('LocalAgentUiHistoryTest','LocalAgentLifecycleTest')) {
+    & "$JavaHome/bin/java.exe" -cp "$output;$JsonJar;$AndroidJar;$zxing" "local.ai.anywhere.$test"
+    if($LASTEXITCODE -ne 0){throw "$test failed."}
+}

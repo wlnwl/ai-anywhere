@@ -24,6 +24,8 @@ import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
 import java.util.Base64;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /** One foreground conversation turn, using only this app's explicitly registered device tools. */
 final class LocalAgentRunner {
@@ -120,7 +122,7 @@ final class LocalAgentRunner {
         void onError(Failure failure);
     }
 
-    enum Code { CANCELLED, TIMEOUT, HTTP, NETWORK, PROTOCOL, TOOL, LIMIT, CONFIG, VISION_UNSUPPORTED }
+    enum Code { CANCELLED, TIMEOUT, HTTP, NETWORK, PROTOCOL, TOOL, LIMIT, CONFIG, VISION_UNSUPPORTED, CHECKPOINT }
 
     static final class Failure {
         final Code code;
@@ -158,9 +160,23 @@ final class LocalAgentRunner {
 
     /** The caller owns conversation persistence and marshals listener callbacks to its UI thread. */
     Call run(JSONArray messages, Listener listener) {
+        return run(messages, listener, null, null, null);
+    }
+
+    Call run(JSONArray messages, Listener listener, LocalAgentCheckpoint checkpoints, String sessionId, String userText) {
         if (listener == null) throw new IllegalArgumentException("A listener is required");
         String snapshot = messages == null ? null : messages.toString();
-        Call call = new Call(listener);
+        Call call = new Call(listener, checkpoints, sessionId, userText, null);
+        return launch(call, snapshot);
+    }
+
+    /** Only an explicit foreground UI action calls this; no boot/automatic retry path exists. */
+    Call resume(LocalAgentCheckpoint.Snapshot checkpoint, Listener listener, LocalAgentCheckpoint checkpoints) {
+        if (checkpoint == null || checkpoints == null || listener == null) throw new IllegalArgumentException("请选择恢复点。");
+        return launch(new Call(listener, checkpoints, checkpoint.sessionId, checkpoint.userText, checkpoint), null);
+    }
+
+    private Call launch(Call call, String snapshot) {
         Thread worker = new Thread(() -> call.run(snapshot), "aianywhere-local-agent");
         call.worker = worker;
         worker.setDaemon(true);
@@ -175,10 +191,37 @@ final class LocalAgentRunner {
         private volatile Thread worker;
         private volatile HttpURLConnection connection;
         private Runnable toolCancellation;
+        private boolean cancellationDispatching;
         private boolean finished;
         private boolean hasImage;
+        private final LocalAgentCheckpoint checkpoints;
+        private final String sessionId, userText;
+        private final LocalAgentCheckpoint.Snapshot resumeFrom;
+        private LocalAgentCheckpoint.Snapshot checkpoint;
+        private int rounds, executed, completed;
+        private final Set<String> completedOperations = new HashSet<>();
+        private final Set<String> uncertainTools = new HashSet<>();
 
-        Call(Listener listener) { this.listener = listener; }
+        Call(Listener listener, LocalAgentCheckpoint checkpoints, String sessionId, String userText, LocalAgentCheckpoint.Snapshot resumeFrom) {
+            this.listener = listener; this.checkpoints = checkpoints; this.sessionId = sessionId; this.userText = userText; this.resumeFrom = resumeFrom;
+        }
+
+        private void checkpoint(JSONArray history, String stage, String name, String id, String text) throws AgentException {
+            if (checkpoints == null) return;
+            // Cancelling HTTP/tools interrupts this worker. NIO on an interrupted thread can abort the
+            // durable write of an already-known tool result, so disk commit has its own non-cancelled thread.
+            FutureTask<LocalAgentCheckpoint.Snapshot> write = new FutureTask<>(() ->
+                    checkpoints.save(checkpoint, history, stage, name, id, rounds, executed, completed, text));
+            Thread writer = new Thread(write, "aianywhere-task-checkpoint"); writer.setDaemon(true); writer.start();
+            boolean interrupted = false;
+            try {
+                while (true) {
+                    try { checkpoint = write.get(); return; }
+                    catch (InterruptedException cancellation) { interrupted = true; }
+                    catch (ExecutionException failure) { throw fail(Code.CHECKPOINT, "恢复点未能安全保存，已停止后续工具。请检查本机存储；不要重复此前可能已执行的操作。"); }
+                }
+            } finally { if (interrupted) Thread.currentThread().interrupt(); }
+        }
 
         void cancel() { stop(false); }
         @Override public boolean isCancelled() { return cancelled; }
@@ -197,17 +240,22 @@ final class LocalAgentRunner {
             synchronized (this) {
                 if (finished || cancelled) return;
                 cancelled = true; timedOut = timeout;
+                cancellationDispatching = true;
                 hook = toolCancellation; toolCancellation = null;
                 open = connection;
             }
-            Thread running = worker;
-            if (running != null) running.interrupt();
-            // Disconnect can wait on the HTTP implementation's socket lock; never block the UI on it.
-            if (open != null) {
-                Thread closer = new Thread(open::disconnect, "aianywhere-model-disconnect");
-                closer.setDaemon(true); closer.start();
+            try {
+                Thread running = worker;
+                if (running != null) running.interrupt();
+                // Disconnect can wait on the HTTP implementation's socket lock; never block the UI on it.
+                if (open != null) {
+                    Thread closer = new Thread(open::disconnect, "aianywhere-model-disconnect");
+                    closer.setDaemon(true); closer.start();
+                }
+                if (hook != null) hook.run();
+            } finally {
+                synchronized (this) { cancellationDispatching = false; notifyAll(); }
             }
-            if (hook != null) hook.run();
         }
 
         private void run(String snapshot) {
@@ -217,7 +265,23 @@ final class LocalAgentRunner {
             Failure failure = null;
             try {
                 throwIfCancelled();
-                result = conversation(this, snapshot);
+                if (checkpoints != null) {
+                    try {
+                        if (resumeFrom == null) checkpoint = checkpoints.begin(sessionId, userText, config);
+                        else {
+                            if (!resumeFrom.matches(config)) throw fail(Code.CONFIG, "恢复任务须使用原供应商、模型地址和模型名称；没有执行工具。请切回原配置或放弃恢复点。");
+                            if (!resumeFrom.canResume()) throw fail(Code.CONFIG, resumeFrom.notice());
+                            checkpoint = checkpoints.claim(resumeFrom);
+                            rounds = checkpoint.rounds; executed = checkpoint.executedTools; completed = checkpoint.completedTools;
+                            if (checkpoint.stage.equals("COMPLETE")) result = new Result(checkpoint.finalText(), checkpoint.messages());
+                            else {
+                                if (checkpoint.stage.equals("TOOL_RUNNING")) uncertainTools.add(checkpoint.toolName);
+                                snapshot = LocalAgentCheckpoint.resumeMessages(checkpoint).toString();
+                            }
+                        }
+                    } catch (IOException failureToLoad) { throw fail(Code.CHECKPOINT, "恢复点无法安全读取或已有任务未处理，请先刷新或放弃恢复点；没有执行工具。"); }
+                }
+                if (result == null) result = conversation(this, snapshot);
             } catch (AgentException error) {
                 failure = error.failure;
             } catch (SocketTimeoutException timeout) {
@@ -229,11 +293,19 @@ final class LocalAgentRunner {
             } finally {
                 deadline.cancel();
                 onCancel(null);
+                boolean interrupted = false;
                 synchronized (this) {
+                    // An interrupt can unwind the tool before the timer/UI thread invokes its cleanup.
+                    // A terminal callback must not tell the UI it is finished while that hook is pending.
+                    while (cancellationDispatching) {
+                        try { wait(); }
+                        catch (InterruptedException cancelledWhileFinishing) { interrupted = true; }
+                    }
                     finished = true;
                     if (cancelled) failure = new Failure(timedOut ? Code.TIMEOUT : Code.CANCELLED,
                             timedOut ? "本轮达到时间上限，已停止模型请求和工具。" : "本轮已取消。", 0);
                 }
+                if (interrupted) Thread.currentThread().interrupt();
             }
             if (failure != null) listener.onError(failure);
             else listener.onComplete(result);
@@ -280,10 +352,33 @@ final class LocalAgentRunner {
                 throw fail(Code.CONFIG, "本机工具定义无效。");
             }
         }
-        int executed = 0;
         Set<String> callIds = new HashSet<>();
-        for (int round = 1; round <= MAX_ROUNDS; round++) {
+        if (call.resumeFrom != null) {
+            Set<String> uncertainIds = new HashSet<>();
+            Set<String> attemptedIds = new HashSet<>();
+            for (int i = call.checkpoint.baseMessages(); i < history.length(); i++) {
+                JSONObject item = history.getJSONObject(i);
+                if (!"tool".equals(item.optString("role"))) continue;
+                String state = item.optString("_localCheckpointState");
+                if (state.equals("unknown")) uncertainIds.add(item.optString("tool_call_id"));
+                if (!state.equals("unstarted") && !state.equals("duplicate")) attemptedIds.add(item.optString("tool_call_id"));
+            }
+            for (int i = call.checkpoint.baseMessages(); i < history.length(); i++) {
+                JSONArray oldCalls = history.getJSONObject(i).optJSONArray("tool_calls");
+                if (oldCalls == null) continue;
+                for (int j = 0; j < oldCalls.length(); j++) {
+                    JSONObject item = oldCalls.getJSONObject(j), function = item.getJSONObject("function");
+                    String name = function.getString("name"); callIds.add(item.getString("id"));
+                    if (uncertainIds.contains(item.getString("id"))) call.uncertainTools.add(name);
+                    JSONObject arguments = new JSONObject(function.getString("arguments"));
+                    if (attemptedIds.contains(item.getString("id")) && !LocalAgentCheckpoint.readOnly(name, arguments)) call.completedOperations.add(LocalAgentCheckpoint.operation(name, arguments));
+                }
+            }
+        }
+        for (int round = call.rounds + 1; round <= MAX_ROUNDS; round++) {
             call.throwIfCancelled();
+            call.rounds = round;
+            call.checkpoint(history, "READY", "", "", "");
             call.listener.onStatus("正在请求模型（第 " + round + "/" + MAX_ROUNDS + " 轮）…");
             JSONObject response = normalizeResponse(request(call, modelRequest(history, definitions)));
             call.throwIfCancelled();
@@ -303,9 +398,10 @@ final class LocalAgentRunner {
             if (calls == null || calls.length() == 0) {
                 if (text.trim().isEmpty()) throw fail(Code.PROTOCOL, "模型回复为空，请检查该模型是否支持聊天及工具调用。");
                 history.put(assistantMessage(text, null, message));
+                call.checkpoint(history, "COMPLETE", "", "", text);
                 return new Result(text, history);
             }
-            if (round == MAX_ROUNDS || calls.length() > 4 || executed + calls.length() > MAX_TOOLS) {
+            if (round == MAX_ROUNDS || calls.length() > 4 || call.executed + calls.length() > MAX_TOOLS) {
                 throw fail(Code.LIMIT, "本轮达到工具调用上限，已停止；请根据已有结果缩小问题后重试。");
             }
             JSONObject[] arguments = new JSONObject[calls.length()];
@@ -334,17 +430,32 @@ final class LocalAgentRunner {
                 call.throwIfCancelled();
                 JSONObject item = canonical.getJSONObject(i);
                 String name = item.getJSONObject("function").getString("name");
-                call.listener.onStatus("执行工具 " + (++executed) + "/" + MAX_TOOLS + "：" + name);
+                String operation = LocalAgentCheckpoint.operation(name, arguments[i]);
+                if (call.uncertainTools.contains(name) || (!LocalAgentCheckpoint.readOnly(name, arguments[i]) && call.completedOperations.contains(operation))) {
+                    history.put(new JSONObject().put("role", "tool").put("tool_call_id", item.getString("id"))
+                            .put("_localCheckpointState", "duplicate")
+                            .put("content", "[本机阻止重复操作] 此操作已有执行记录或状态未知，没有再次执行。请根据既有回执收尾，未知结果须由用户核对。"));
+                    call.checkpoint(history, "TOOL_DONE", "", "", "");
+                    call.listener.onStatus("已阻止重复操作：" + name);
+                    continue;
+                }
+                ++call.executed;
+                call.checkpoint(history, "TOOL_RUNNING", name, item.getString("id"), "");
+                call.throwIfCancelled();
+                if (!LocalAgentCheckpoint.readOnly(name, arguments[i])) call.completedOperations.add(operation);
+                call.listener.onStatus("执行工具 " + call.executed + "/" + MAX_TOOLS + "：" + name);
                 String output;
                 try { output = tools.execute(name, arguments[i], call); }
                 catch (Exception error) {
                     call.throwIfCancelled();
                     throw fail(Code.TOOL, "本机工具执行失败，本轮已停止。请检查手机上的权限或操作状态。");
                 } finally { call.onCancel(null); }
-                call.throwIfCancelled();
                 if (output == null) output = "工具未返回数据，不能据此判断操作成功。";
                 if (output.length() > MAX_TOOL_TEXT) output = output.substring(0, MAX_TOOL_TEXT) + "\n[工具结果已截断]";
                 history.put(new JSONObject().put("role", "tool").put("tool_call_id", item.getString("id")).put("content", output));
+                ++call.completed;
+                call.checkpoint(history, "TOOL_DONE", "", "", "");
+                call.throwIfCancelled();
                 call.listener.onStatus("工具完成：" + name);
             }
         }

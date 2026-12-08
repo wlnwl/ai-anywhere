@@ -4,11 +4,15 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
 import android.provider.Settings;
 import java.io.IOException;
+import java.io.Closeable;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -31,6 +35,8 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     public JSONArray definitions() {
         JSONArray tools = LocalAgentToolCatalog.definitions();
+        JSONArray reminderTools = LocalAgentReminderActions.definitions();
+        for (int i=0;i<reminderTools.length();i++) tools.put(reminderTools.optJSONObject(i));
         if (diagnostic != null) tools.put(LocalAgentToolCatalog.diagnostic(DiagnosticPipeline.help()));
         return tools;
     }
@@ -47,6 +53,11 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
         Pending request = new Pending(name, cancellation);
         switch (name) {
+            case "schedule_recurring_reminder":
+            case "update_reminder":
+                request.reminderAction=LocalAgentReminderActions.prepare(activity,name,args);
+                request.detail=request.reminderAction.detail;
+                break;
             case "read_diagnostic_query":
                 request.turn = diagnostic;
                 if (request.turn == null || request.turn.stopped) return "这轮手机诊断已结束。";
@@ -101,7 +112,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 long start = LocalAgentToolCatalog.time(LocalAgentToolCatalog.string(args,"start",64));
                 long end = LocalAgentToolCatalog.time(LocalAgentToolCatalog.string(args,"end",64));
                 if (end <= start) throw new IllegalArgumentException("结束时间必须晚于开始时间");
-                request.intent = new Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                request.intent = LocalAgentOrganizer.eventDraft()
                         .putExtra(CalendarContract.Events.TITLE, title)
                         .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
                         .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end);
@@ -119,6 +130,31 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                         .putExtra(AlarmClock.EXTRA_HOUR, minutes / 60).putExtra(AlarmClock.EXTRA_MINUTES, minutes % 60)
                         .putExtra(AlarmClock.EXTRA_MESSAGE, alarmLabel).putExtra(AlarmClock.EXTRA_SKIP_UI, false);
                 request.detail = "在系统时钟中设置 " + time + " 的闹钟「" + alarmLabel + "」";
+                break;
+            case "set_weekday_alarm":
+                String weekdayTime=LocalAgentToolCatalog.string(args,"time",5);
+                String weekdayLabel=LocalAgentToolCatalog.string(args,"label",120);
+                request.intent=LocalAgentOrganizer.weekdayAlarm(weekdayTime,weekdayLabel);
+                request.detail="在系统时钟设置周一至周五 "+weekdayTime+" 的闹钟「"+weekdayLabel+"」";
+                break;
+            case "compose_all_day_event":
+                String eventTitle=LocalAgentToolCatalog.string(args,"title",200);
+                String first=LocalAgentToolCatalog.string(args,"first_day",10), last=LocalAgentToolCatalog.string(args,"last_day",10);
+                String location=optionalText(args,"location",300), description=optionalText(args,"description",4000);
+                request.intent=LocalAgentOrganizer.allDay(eventTitle,java.time.LocalDate.parse(first),java.time.LocalDate.parse(last),location,description);
+                request.detail="打开全天日程草稿「"+eventTitle+"」\n"+first+" 至 "+last
+                        +(location.isEmpty() ? "" : "\n地点："+location)+(description.isEmpty() ? "" : "\n"+description);
+                break;
+            case "view_calendar_date":
+                java.time.LocalDate day=java.time.LocalDate.parse(LocalAgentToolCatalog.string(args,"date",10));
+                request.intent=LocalAgentOrganizer.viewDate(day);
+                request.detail="在日历中查看 "+day;
+                break;
+            case "use_clock_tab":
+                request.clockAction=OrganizerAccessibility.Action.valueOf(LocalAgentToolCatalog.string(args,"action",16).toUpperCase(Locale.ROOT));
+                request.detail=request.clockAction==OrganizerAccessibility.Action.LIST
+                        ? "打开系统时钟，将当前可见的闹钟时间和开关状态发回本轮模型。"
+                        : "在系统时钟内切换并确认「"+request.clockAction.title+"」标签。";
                 break;
             case "set_timer":
                 int seconds = LocalAgentToolCatalog.timerSeconds(LocalAgentToolCatalog.string(args, "seconds", 5));
@@ -180,12 +216,20 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
         if (request.message != null) return request.message;
         if (request.uri == null) return "已取消，操作未完成。";
-        if (request.write == null) return LocalAgentToolCatalog.readText(activity.getContentResolver().openInputStream(request.uri));
-        try (OutputStream out = activity.getContentResolver().openOutputStream(request.uri, "wt")) {
-            if (out == null) throw new IOException("无法打开所选保存位置");
-            out.write(request.write);
-        }
-        return "已保存用户选择的纯文本文档。";
+        CancellationSignal opening = new CancellationSignal();
+        cancellation.onCancel(() -> {
+            Thread stop = new Thread(opening::cancel, "local-agent-document-open-cancel"); stop.setDaemon(true); stop.start();
+        });
+        try {
+            cancellation.throwIfCancelled();
+            try (AssetFileDescriptor document = activity.getContentResolver().openAssetFileDescriptor(request.uri, request.write == null ? "r" : "wt", opening)) {
+                cancellation.throwIfCancelled();
+                if (document == null) throw new IOException("无法打开所选文档");
+                if (request.write == null) return DocumentIo.read(document.createInputStream(), cancellation);
+                DocumentIo.write(document.createOutputStream(), request.write, cancellation);
+                return "已保存用户选择的纯文本文档。";
+            }
+        } finally { cancellation.onCancel(null); }
     }
 
     private void present(Pending request) {
@@ -209,6 +253,16 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (request.cancel.isCancelled() || pending != request || !activity.foreground) { finish(request, false); return; }
         try {
             switch (request.name) {
+                case "schedule_recurring_reminder":
+                case "update_reminder":
+                    try { request.message=request.reminderAction.execute(activity); }
+                    catch (IllegalArgumentException | IllegalStateException failure) { request.message=failure.getMessage(); }
+                    finish(request,true);
+                    break;
+                case "use_clock_tab":
+                    request.clockResult=message -> { request.message=message; finish(request,true); };
+                    OrganizerAccessibility.start(activity,request.clockAction,request.clockResult);
+                    break;
                 case "read_diagnostic_query":
                     request.authorized = request.turn == diagnostic && !request.turn.stopped;
                     finish(request, request.authorized);
@@ -241,7 +295,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     break;
                 default:
                     activity.startActivity(request.intent);
-                    request.message = request.name.equals("compose_calendar_event")
+                    request.message = (request.name.equals("compose_calendar_event") || request.name.equals("compose_all_day_event"))
                             ? "系统已打开日历事件草稿，保存状态由用户在日历中决定。" : "系统已接受打开页面请求。";
                     finish(request, true);
             }
@@ -277,7 +331,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
 
     private void finish(Pending request, boolean keepResult) {
-        if (request.done.getCount() == 0) return;
+        if (request.finished) return;
+        request.finished=true;
+        if (!keepResult && request.clockResult!=null) {
+            java.util.function.Consumer<String> callback=request.clockResult;
+            request.clockResult=null;
+            OrganizerAccessibility.cancel(callback);
+        }
         if (pending == request) pending = null;
         if (!keepResult) { request.message = "已取消，操作未完成。"; request.uri = null; }
         if (!keepResult && request.turn != null) request.turn.stopped = true;
@@ -299,6 +359,45 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
     }
 
+    private static String optionalText(JSONObject args,String key,int limit) throws Exception {
+        Object value=args.get(key);
+        if (!(value instanceof String) || ((String)value).length()>limit) throw new IllegalArgumentException("参数无效："+key);
+        return (String)value;
+    }
+
+    static final class DocumentIo {
+        static String read(InputStream source, LocalAgentRunner.Cancellation cancellation) throws IOException {
+            if (source == null) throw new IOException("无法打开所选文档");
+            try (InputStream input = source) {
+                cancellation.onCancel(() -> closeLater(input));
+                java.io.ByteArrayOutputStream result = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[2048];
+                for (;;) {
+                    cancellation.throwIfCancelled();
+                    int count = input.read(buffer);
+                    cancellation.throwIfCancelled();
+                    if (count < 0) break;
+                    if (result.size() + count > LocalAgentToolCatalog.TEXT_BYTES) throw new IOException("所选文本超过 16 KiB");
+                    result.write(buffer, 0, count);
+                }
+                return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(result.toByteArray())).toString();
+            } finally { cancellation.onCancel(null); }
+        }
+        static void write(OutputStream target, byte[] bytes, LocalAgentRunner.Cancellation cancellation) throws IOException {
+            if (target == null) throw new IOException("无法打开所选保存位置");
+            try (OutputStream output = target) {
+                cancellation.onCancel(() -> closeLater(output));
+                cancellation.throwIfCancelled();
+                output.write(bytes);
+                cancellation.throwIfCancelled();
+            } finally { cancellation.onCancel(null); }
+        }
+        private static void closeLater(Closeable stream) {
+            Thread closer = new Thread(() -> { try { stream.close(); } catch (IOException ignored) {} }, "local-agent-document-close");
+            closer.setDaemon(true); closer.start();
+        }
+    }
+
     private static final class DiagnosticTurn { volatile boolean stopped; }
 
     private static final class Pending {
@@ -310,6 +409,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         DiagnosticTurn turn;
         DiagnosticPipeline query;
         boolean authorized;
+        boolean finished;
+        OrganizerAccessibility.Action clockAction;
+        LocalAgentReminderActions.Action reminderAction;
+        java.util.function.Consumer<String> clockResult;
         String detail, message;
         String remindTitle, remindId;
         long remindAt;

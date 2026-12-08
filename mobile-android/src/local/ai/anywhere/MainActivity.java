@@ -2549,10 +2549,11 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
+protected void onResume(){super.onResume();appUpdates.resume();foreground=true;OrganizerAccessibility.resume(this);if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
 protected void onPause(){foreground=false;if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
 protected void onDestroy(){
  if(localAgentUi!=null)localAgentUi.close();
+ OrganizerAccessibility.release(this);
  if(mikaControl!=null)mikaControl.close();
  if(diagnosticSession!=null)diagnosticSession.clear();
  if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();

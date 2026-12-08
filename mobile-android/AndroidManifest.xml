@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="47" android:versionName="0.8.20">
+    package="local.ai.anywhere" android:versionCode="48" android:versionName="0.8.21">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <intent>
@@ -8,6 +8,7 @@
         </intent>
         <package android:name="com.wangzan101.mika"/>
         <package android:name="com.wangzan101.mika.dev"/>
+        <intent><action android:name="android.intent.action.SHOW_ALARMS"/></intent>
     </queries>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
@@ -26,8 +27,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
             </intent-filter>
         </receiver>
+        <service android:name=".OrganizerAccessibility" android:label="@string/organizer_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/organizer_accessibility"/>
+        </service>
         <activity android:name=".ScanActivity" android:exported="false"/>
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize">

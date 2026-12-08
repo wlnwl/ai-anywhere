@@ -29,8 +29,9 @@ import org.json.JSONObject;
 /** Fresh isolated-emulator acceptance. No relay, configured provider, Mika or application task. */
 public final class LocalAgentUiSmoke extends Instrumentation {
     private String stage = "emulator_guard";
+    private String recoveryMode;
     private int assertions;
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args); recoveryMode = args == null ? null : args.getString("recovery"); start(); }
     @Override public void onStart() {
         Bundle report = new Bundle();
         try {
@@ -40,6 +41,10 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             require(!(Boolean) field(activity, "ready") && ((String) field(activity, "server")).isEmpty(), "fresh unconnected install required");
             Object local = field(activity, "localAgentUi");
             Object credentials = field(local, "credentials");
+            if (recoveryMode != null) {
+                verifyRecovery(activity, local, report);
+                report.putBoolean("ok", true); report.putInt("assertions", assertions); finish(Activity.RESULT_OK, report); return;
+            }
             require(method(credentials, "load").invoke(credentials) == null, "no real model configuration permitted");
             stage = "open_from_unconnected_home";
             ui(() -> {
@@ -156,6 +161,176 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             report.putString("error", failure.getClass().getSimpleName()); report.putInt("assertions", assertions);
             finish(Activity.RESULT_CANCELED, report);
         }
+    }
+    private static final String RECOVERY_KEY = "isolated-recovery-fixture-only";
+    private static final String RECOVERY_ANSWER = "恢复后已使用保存的内存结果，并补查本机型号。";
+    private void verifyRecovery(Activity activity, Object local, Bundle report) throws Exception {
+        require("seed".equals(recoveryMode) || "verify".equals(recoveryMode) || "discard".equals(recoveryMode), "known recovery fixture mode required");
+        Object credentials = field(local, "credentials"), checkpointStore = field(local, "checkpoints");
+        Object config = method(credentials, "load").invoke(credentials);
+        SharedPreferences fixturePrefs = activity.getSharedPreferences("local_agent_recovery_qa", 0);
+        javax.net.ssl.SSLSocketFactory previous = javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory();
+        javax.net.ssl.SSLContext tls = recoveryTls();
+        javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(tls.getSocketFactory());
+        boolean keepSeed = false;
+        String session = null;
+        try {
+            if ("seed".equals(recoveryMode)) require(config == null, "seed must not replace real credentials");
+            else require(config != null && RECOVERY_KEY.equals(field(config, "apiKey")), "restore uses only own persisted fixture credentials");
+            int port = config == null ? 0 : new java.net.URI(field(config, "endpoint").toString()).getPort();
+            try (java.net.ServerSocket server = tls.getServerSocketFactory().createServerSocket()) {
+                server.setReuseAddress(true); server.bind(new java.net.InetSocketAddress("127.0.0.1", port)); server.setSoTimeout(12000);
+                if ("seed".equals(recoveryMode)) {
+                    Class<?> type = activity.getClassLoader().loadClass("local.ai.anywhere.LocalAgentRunner$Config");
+                    Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, String.class); constructor.setAccessible(true);
+                    config = constructor.newInstance("https://127.0.0.1:" + server.getLocalPort(), "recovery-fixture", RECOVERY_KEY);
+                    method(credentials, "save", type).invoke(credentials, config);
+                }
+                ui(() -> {
+                    find(activity.getWindow().getDecorView(), "打开手机 Agent，无需连接电脑").performClick();
+                    if ("seed".equals(recoveryMode)) find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "新建").performClick(); return null;
+                });
+                session = (String) field(local, "sessionId");
+                if (!"seed".equals(recoveryMode)) {
+                    require(session.equals(fixturePrefs.getString("session", "")), "same chat reopened after process restart");
+                    Object recovery = field(local, "recovery");
+                    require(recovery != null && ((Integer) field(recovery, "completedTools")) == 1, "one completed tool recovered from encrypted checkpoint");
+                    require(((View) field(local, "recoveryPanel")).getVisibility() == View.VISIBLE, "recovery choice visibly presented");
+                    require(!(Boolean) field(local, "running"), "restarting never automatically resumes");
+                    server.setSoTimeout(350);
+                    try (java.net.Socket unexpected = server.accept()) { throw new IllegalStateException("restart must not auto-contact model"); }
+                    catch (java.net.SocketTimeoutException expected) { require(true, "no model request before explicit recovery choice"); }
+                    server.setSoTimeout(12000);
+                }
+                if ("discard".equals(recoveryMode)) {
+                    stage = "discard_recovery_without_request";
+                    ui(() -> {
+                        ((EditText) field(local, "input")).setText("保留这份新草稿");
+                        ((View) field(local, "abandonTask")).performClick();
+                        find(latest(local).getWindow().getDecorView(), "放弃任务").performClick(); return null;
+                    });
+                    server.setSoTimeout(800);
+                    try (java.net.Socket unexpected = server.accept()) { throw new IllegalStateException("discard must not contact model"); }
+                    catch (java.net.SocketTimeoutException expected) { require(true, "discard makes zero model requests"); }
+                    require(method(checkpointStore, "load", String.class).invoke(checkpointStore, session) == null, "discard removes only task checkpoint");
+                    require("保留这份新草稿".equals(((EditText) field(local, "input")).getText().toString()), "discard keeps new draft");
+                    require(field(local, "recovery") == null && !(Boolean) field(local, "running"), "discard closes recovery without running");
+                } else {
+                    final boolean seed = "seed".equals(recoveryMode);
+                    java.util.concurrent.atomic.AtomicReference<Throwable> fixtureFailure = new java.util.concurrent.atomic.AtomicReference<>();
+                    Thread fixture = new Thread(() -> {
+                        try { recoveryExchange(server, seed, 0); recoveryExchange(server, seed, 1); }
+                        catch (Throwable error) { fixtureFailure.set(error); }
+                    }, "local-agent-recovery-fixture"); fixture.start();
+                    stage = seed ? "checkpoint_after_first_tool" : "resume_after_process_restart";
+                    ui(() -> {
+                        if (seed) {
+                            ((EditText) field(local, "input")).setText("/排查 手机卡顿，先读取内存再核对型号");
+                            ((View) field(local, "send")).performClick();
+                        } else {
+                            ((EditText) field(local, "input")).setText("恢复期间保留的新草稿");
+                            ((View) field(local, "continueTask")).performClick();
+                        }
+                        return null;
+                    });
+                    fixture.join(28000);
+                    if (fixtureFailure.get() != null) throw new IllegalStateException("recovery fixture", fixtureFailure.get());
+                    require(!fixture.isAlive(), "expected local HTTPS exchanges completed");
+                    long deadline = SystemClock.uptimeMillis() + 6000;
+                    while (ui(() -> (Boolean) field(local, "running")) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+                    waitForIdleSync(); require(!(Boolean) field(local, "running"), "task stopped or completed after exchange");
+                    if (seed) {
+                        Object snapshot = method(checkpointStore, "load", String.class).invoke(checkpointStore, session);
+                        require(snapshot != null && ((Integer) field(snapshot, "completedTools")) == 1, "actual completed tool durably checkpointed before failed model request");
+                        require((Boolean) method(snapshot, "canResume").invoke(snapshot), "interrupted safe boundary can resume");
+                        require(((View) field(local, "continueTask")).getVisibility() == View.VISIBLE, "continue control visible after failure");
+                        byte[] encrypted = java.nio.file.Files.readAllBytes(new java.io.File(activity.getNoBackupFilesDir(), "local-agent-tasks/" + session + ".bin").toPath());
+                        String stored = new String(encrypted, java.nio.charset.StandardCharsets.UTF_8);
+                        require(!stored.contains("MemTotal") && !stored.contains("手机卡顿") && !stored.contains(RECOVERY_KEY), "actual Android checkpoint contains no plaintext tool result, question, or credential");
+                        fixturePrefs.edit().putString("session", session).commit(); keepSeed = true;
+                    } else {
+                        JSONArray transcript = (JSONArray) field(local, "transcript");
+                        require(RECOVERY_ANSWER.equals(transcript.getJSONObject(transcript.length()-1).optString("text")), "real resumed model reply displayed in same chat");
+                        require(method(checkpointStore, "load", String.class).invoke(checkpointStore, session) == null, "completion persisted chat before removing checkpoint");
+                        require(field(local, "recovery") == null, "recovery controls cleared after completed turn");
+                        require("恢复期间保留的新草稿".equals(((EditText) field(local, "input")).getText().toString()), "continuation and completion preserve new draft");
+                    }
+                    report.putInt("https_requests", 2); report.putInt("new_device_reads", 1);
+                }
+            }
+            report.putString("recovery", recoveryMode);
+        } finally {
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(previous);
+            if (!keepSeed) {
+                Object saved = method(credentials, "load").invoke(credentials);
+                if (saved != null && RECOVERY_KEY.equals(field(saved, "apiKey"))) method(credentials, "clear").invoke(credentials);
+                if (session != null) method(checkpointStore, "discard", String.class).invoke(checkpointStore, session);
+                fixturePrefs.edit().clear().commit();
+            }
+        }
+    }
+    private javax.net.ssl.SSLContext recoveryTls() throws Exception {
+        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+        char[] password = "fixture-only".toCharArray();
+        try (java.io.InputStream input = getContext().getAssets().open("loopback-test.p12")) { store.load(input, password); }
+        javax.net.ssl.KeyManagerFactory keys = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()); keys.init(store, password);
+        final java.security.cert.X509Certificate certificate = (java.security.cert.X509Certificate) store.getCertificate("fixture");
+        javax.net.ssl.X509TrustManager pinned = new javax.net.ssl.X509TrustManager() {
+            public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException { throw new java.security.cert.CertificateException(); }
+            public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
+                if (chain.length != 1 || !certificate.equals(chain[0])) throw new java.security.cert.CertificateException();
+            }
+            public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[]{certificate}; }
+        };
+        javax.net.ssl.SSLContext result = javax.net.ssl.SSLContext.getInstance("TLS");
+        result.init(keys.getKeyManagers(), new javax.net.ssl.TrustManager[]{pinned}, null); return result;
+    }
+    private void recoveryExchange(java.net.ServerSocket server, boolean seed, int round) throws Exception {
+        try (java.net.Socket socket = server.accept()) {
+            socket.setSoTimeout(7000);
+            java.io.InputStream input = new java.io.BufferedInputStream(socket.getInputStream());
+            require(httpLine(input).equals("POST /v1/chat/completions HTTP/1.1"), "fixed local chat completion endpoint used");
+            int length = -1; boolean authorized = false;
+            for (String header; !(header = httpLine(input)).isEmpty();) {
+                String[] values = header.split(":", 2);
+                if ("Content-Length".equalsIgnoreCase(values[0])) length = Integer.parseInt(values[1].trim());
+                if ("Authorization".equalsIgnoreCase(values[0])) authorized = ("Bearer " + RECOVERY_KEY).equals(values[1].trim());
+            }
+            require(authorized && length > 0 && length < 240000, "only isolated fake credential and bounded body accepted");
+            byte[] bytes = new byte[length]; new java.io.DataInputStream(input).readFully(bytes);
+            JSONObject request = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+            JSONArray messages = request.getJSONArray("messages");
+            int firstResults = 0, secondResults = 0;
+            for (int i = 0; i < messages.length(); i++) {
+                JSONObject item = messages.getJSONObject(i);
+                if (!"tool".equals(item.optString("role"))) continue;
+                if ("recovery-first".equals(item.optString("tool_call_id"))) {
+                    firstResults++; require(item.optString("content").matches("(?s).*MemTotal:\\s+[1-9][0-9]+ kB.*"), "real first device result retained");
+                }
+                if ("recovery-second".equals(item.optString("tool_call_id"))) {
+                    secondResults++; require(item.optString("content").contains(Build.MODEL), "real second device result received");
+                }
+            }
+            require(firstResults == (seed && round == 0 ? 0 : 1), "first completed tool result appears exactly once");
+            require(secondResults == (!seed && round == 1 ? 1 : 0), "second tool only executed in continued task");
+            boolean interrupted = seed && round == 1;
+            JSONObject message = new JSONObject().put("role", "assistant").put("content", !seed && round == 1 ? RECOVERY_ANSWER : "");
+            if (round == 0) {
+                String query = seed ? "cat /proc/meminfo | head -n 1" : "getprop ro.product.model";
+                message.put("tool_calls", new JSONArray().put(new JSONObject().put("id", seed ? "recovery-first" : "recovery-second").put("type", "function")
+                        .put("function", new JSONObject().put("name", "read_diagnostic_query").put("arguments", new JSONObject().put("query", query).toString()))));
+            }
+            byte[] body = (interrupted ? "{\"error\":\"fixture interruption\"}" : new JSONObject().put("choices", new JSONArray().put(new JSONObject().put("message", message)
+                    .put("finish_reason", round == 0 ? "tool_calls" : "stop"))).toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.io.OutputStream output = socket.getOutputStream();
+            output.write(("HTTP/1.1 " + (interrupted ? "503 Service Unavailable" : "200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            output.write(body); output.flush();
+        }
+    }
+    private static String httpLine(java.io.InputStream input) throws Exception {
+        java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
+        for (;;) { int c = input.read(); if (c < 0) throw new java.io.EOFException(); if (c == 10) break; if (c != 13) text.write(c); if (text.size() > 8192) throw new java.io.IOException("HTTP fixture line too long"); }
+        return text.toString("US-ASCII");
     }
     private void verifyMemory(Activity activity, Object local, SharedPreferences prefs) throws Exception {
         Object memoryUi = field(local, "memory");
@@ -362,7 +537,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         java.util.List<?> sheets = (java.util.List<?>) field(owner, "sheets");
         return (Dialog) field(sheets.get(sheets.size()-1), "dialog");
     }
-    private void require(boolean value, String why) { if (!value) throw new IllegalStateException(why); assertions++; }
+    private synchronized void require(boolean value, String why) { if (!value) throw new IllegalStateException(why); assertions++; }
     private static Object field(Object object, String name) throws Exception { Field field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object); }
     private static Method method(Object object, String name, Class<?>... args) throws Exception { Method method = object.getClass().getDeclaredMethod(name, args); method.setAccessible(true); return method; }
     private <T> T ui(Callable<T> action) throws Exception {

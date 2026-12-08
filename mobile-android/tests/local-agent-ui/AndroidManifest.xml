@@ -3,4 +3,6 @@
     <application android:label="Local Agent isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentDeviceSmoke" android:targetPackage="local.ai.anywhere" android:label="Local Agent diagnostic round trip"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentUiSmoke" android:targetPackage="local.ai.anywhere" android:label="Local Agent isolated QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentRecurringSmoke" android:targetPackage="local.ai.anywhere" android:label="Local recurring reminder isolated QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentOrganizerSmoke" android:targetPackage="local.ai.anywhere" android:label="Local organizer Intent isolated QA"/>
 </manifest>

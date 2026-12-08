@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="organizer_service">AI Anywhere 时钟操作</string>
+    <string name="organizer_description">应你的请求打开系统时钟，切换可见标签或查看当前显示的闹钟时间和开关。操作结束后停止读取窗口。你可以在此关闭服务。</string>
+</resources>

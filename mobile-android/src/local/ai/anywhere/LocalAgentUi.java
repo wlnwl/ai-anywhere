@@ -41,6 +41,9 @@ final class LocalAgentUi {
     private final LocalAgentSkillsUi skills;
     private final LocalAgentMemoryUi memory;
     private final LocalAgentTools tools;
+    private final LocalAgentCheckpoint checkpoints;
+    private LocalAgentCheckpoint.Snapshot recovery;
+    private boolean recoveryReadFailed;
     private LocalAgentPdfUi pdf;
     private final List<DialogUi.Sheet> sheets = new ArrayList<>();
     private Dialog dialog;
@@ -49,6 +52,9 @@ final class LocalAgentUi {
     private ScrollView scroll;
     private EditText input;
     private TextView status;
+    private LinearLayout recoveryPanel;
+    private TextView recoveryText;
+    private Button continueTask, copyTask, abandonTask;
     private Button send, stop, modelButton, skillsButton, memoryButton;
     private LinearLayout imageRow;
     private ImageView imagePreview;
@@ -73,6 +79,7 @@ final class LocalAgentUi {
         skills = new LocalAgentSkillsUi(activity);
         memory = new LocalAgentMemoryUi(activity);
         tools = new LocalAgentTools(activity);
+        checkpoints = new LocalAgentCheckpoint(activity);
     }
 
     void open() {
@@ -124,6 +131,15 @@ final class LocalAgentUi {
         status.setPadding(dp(8), dp(7), dp(8), dp(7));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status);
+        recoveryPanel = new LinearLayout(activity); recoveryPanel.setOrientation(LinearLayout.VERTICAL);
+        recoveryText = text("", 13, palette.muted); recoveryText.setPadding(dp(8), dp(4), dp(8), dp(4));
+        recoveryPanel.addView(recoveryText);
+        LinearLayout recoveryActions = new LinearLayout(activity);
+        continueTask = pill("继续任务", this::continueTask);
+        copyTask = pill("复制原问题", this::copyTask);
+        abandonTask = pill("放弃任务", this::abandonTask);
+        for (Button button : new Button[]{continueTask, copyTask, abandonTask}) recoveryActions.addView(button, new LinearLayout.LayoutParams(0, -2, 1f));
+        recoveryPanel.addView(recoveryActions); panel.addView(recoveryPanel);
 
         scroll = new ScrollView(activity);
         rows = new LinearLayout(activity);
@@ -185,6 +201,7 @@ final class LocalAgentUi {
 
     private void send() {
         if (running || input == null) return;
+        if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return; }
         String draft = input.getText().toString().trim();
         LocalAgentImage.Image attachment = selectedImage;
         String text = draft.isEmpty() && attachment != null ? "请查看这张图片。" : draft;
@@ -238,7 +255,12 @@ final class LocalAgentUi {
             }, "local-agent-sample");
             sampling.start();
         } else {
-            call = new LocalAgentRunner(config, tools).run(request, new LocalAgentRunner.Listener() {
+            call = new LocalAgentRunner(config, tools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision), checkpoints, activeSession, text);
+        }
+    }
+
+    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Image attachment, long submittedRevision) {
+        return new LocalAgentRunner.Listener() {
                 public void onStatus(String text) { activity.syncHandler.post(() -> {
                     if (!current(activeRun, activeSession)) return;
                     banner(text, false);
@@ -247,29 +269,35 @@ final class LocalAgentUi {
                 }); }
                 public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) completed(result.text, result.messages); }); }
                 public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> { if (current(activeRun, activeSession)) failed(failure.message, draft, attachment, submittedRevision); }); }
-            });
-        }
+            };
     }
 
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
     private void completed(String answer, JSONArray messages) {
         running = false; call = null; sampling = null;
         JSONArray updated = withoutKnowledge(messages);
+        boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
         for (int i = history.length(); i < updated.length(); i++) {
             JSONObject item = updated.optJSONObject(i);
             if (item != null && "tool".equals(item.optString("role"))) addRow("tool", "工具返回结果\n" + item.optString("content"));
         }
         history = updated;
-        addRow("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
-        put(session, "pending", false); save(); render(); updateControls(); banner("已完成 · 记录保存在这部手机", false);
+        if (!alreadySaved) addRow("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
+        put(session, "pending", false); boolean recorded = save(true);
+        if (recorded) {
+            try { checkpoints.discard(sessionId); recovery = null; recoveryReadFailed = false; }
+            catch (java.io.IOException error) { refreshRecovery(); }
+        } else refreshRecovery();
+        render(); updateControls(); banner(recorded ? "已完成 · 记录保存在这部手机" : "结果已显示，但聊天保存失败。恢复记录已保留。", !recorded);
     }
     private void failed(String reason, String original, LocalAgentImage.Image attachment, long submittedRevision) {
-        boolean restore = activity.foreground && input != null && draftRevision == submittedRevision
+        refreshRecovery();
+        boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
                 && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
         running = false; call = null; sampling = null;
         addRow("error", reason); put(session, "pending", false);
         if (restore) { input.setText(original); if (attachment != null) showImage(attachment); }
-        save(); render(); updateControls(); banner("这次任务没有完成，草稿已保留。", true);
+        save(); render(); updateControls(); banner(recovery != null || recoveryReadFailed ? "任务已中断，请检查恢复记录。" : "这次任务没有完成，草稿已保留。", true);
     }
     private void stopRun(boolean explicit) {
         if (!running) return;
@@ -277,9 +305,58 @@ final class LocalAgentUi {
         if (call != null) call.cancel();
         if (sampling != null) sampling.interrupt();
         call = null; sampling = null;
+        refreshRecovery();
         addRow("status", "已停止。停止前已完成的操作不会撤销。");
         put(session, "pending", false); save();
         if (explicit) { render(); updateControls(); banner("已停止", false); }
+    }
+
+    private void refreshRecovery() {
+        try { recovery = checkpoints.load(sessionId); recoveryReadFailed = false; }
+        catch (java.io.IOException error) { recovery = null; recoveryReadFailed = true; }
+    }
+    private void continueTask() {
+        if (running || dialog == null || !activity.foreground) return;
+        refreshRecovery(); updateControls();
+        if (recovery == null || !recovery.canResume()) return;
+        if ("COMPLETE".equals(recovery.stage)) {
+            try { completed(recovery.finalText(), recovery.messages()); }
+            catch (JSONException error) { banner("已完成结果无法读取，请保留恢复记录后重试。", true); }
+            return;
+        }
+        LocalAgentRunner.Config config;
+        try { config = credentials.load(); }
+        catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); return; }
+        if (config == null) { banner("请配置原任务使用的模型后继续。", false); openModelSettings(); return; }
+        if (!recovery.matches(config)) { banner("继续需要原任务使用的接口、服务地址和模型。可以修改配置，或放弃这次任务。", true); return; }
+        tools.beginTurn(recovery.userText);
+        running = true; long activeRun = ++runId; String activeSession = sessionId;
+        put(session, "pending", true); addRow("status", "继续上次任务，使用已保存的实际结果。");
+        save(); render(); updateControls(); banner("正在恢复上次任务…", false);
+        call = new LocalAgentRunner(config, tools).resume(recovery,
+                listener(activeRun, activeSession, "", null, -1), checkpoints);
+    }
+    private void copyTask() {
+        if (recovery == null || input == null || running) return;
+        if (input.getText().toString().trim().isEmpty() && selectedImage == null) { fill(recovery.userText); return; }
+        DialogUi.Sheet confirm = sheet("恢复任务", "替换当前草稿？", "原问题只会填入输入框，不会自动发送。当前草稿文字会被替换。");
+        String owner = sessionId; String question = recovery.userText;
+        confirm.setPrimary("替换草稿", () -> { confirm.dismiss(); if (owner.equals(sessionId) && input != null) fill(question); });
+        confirm.setSecondary("保留草稿", confirm::dismiss); confirm.show();
+    }
+    private void abandonTask() {
+        if (running || dialog == null) return;
+        DialogUi.Sheet confirm = sheet("恢复任务", "放弃上次任务？", "会删除这项任务的恢复记录。已经完成的操作不会撤销，当前聊天与新草稿会保留。");
+        String owner = sessionId;
+        confirm.setPrimary("放弃任务", () -> {
+            if (!owner.equals(sessionId) || running) return;
+            try {
+                checkpoints.discard(owner); recovery = null; recoveryReadFailed = false;
+                put(session, "pending", false); addRow("status", "已放弃任务并清除恢复记录。已完成的操作不会撤销。");
+                confirm.dismiss(); save(); render(); updateControls(); banner("恢复记录已清除，可以发送新草稿。", false);
+            } catch (java.io.IOException error) { confirm.setError("无法清除恢复记录，请重试。"); }
+        });
+        confirm.setSecondary("保留任务", confirm::dismiss); confirm.show();
     }
 
     private void openTools() {
@@ -294,6 +371,9 @@ final class LocalAgentUi {
         }));
         sheet.content.addView(activity.popupUi.actionLink("本机提醒", "设置到点通知，查看或取消已保存的提醒", () -> {
             sheet.dismiss(); new LocalAgentReminderUi(activity).open();
+        }));
+        sheet.content.addView(activity.popupUi.actionLink("时钟与日历", "打开系统页面，设置闹钟、计时器或日历事项", () -> {
+            sheet.dismiss(); new LocalAgentOrganizerUi(activity).open();
         }));
         sheet.content.addView(activity.popupUi.label("你可以用普通语言提出任务。文件选择、应用操作和其他工具的具体范围由实际提供的工具决定；需要你操作时会显示说明。"));
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
@@ -413,6 +493,8 @@ final class LocalAgentUi {
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
     }
     private void deleteCurrent() {
+        try { checkpoints.discard(sessionId); }
+        catch (java.io.IOException error) { banner("无法清除这项任务的恢复记录，请稍后再删除对话。", true); return; }
         JSONArray old = array(store.getString("index", "[]")), next = new JSONArray();
         for (int i = 0; i < old.length(); i++) if (!sessionId.equals(old.optString(i))) next.put(old.optString(i));
         store.edit().remove("chat:" + sessionId).putString("index", next.toString()).remove("selected").apply();
@@ -431,15 +513,21 @@ final class LocalAgentUi {
         if (chosen != null) for (int i = 0; i < chosen.length(); i++) selectedSkills.add(chosen.optString(i));
         selectedMemory.clear(); JSONArray memories = session.optJSONArray("memory");
         if (memories != null) for (int i = 0; i < memories.length(); i++) selectedMemory.add(memories.optString(i));
-        if (session.optBoolean("pending")) { addRow("status", "上次任务随应用关闭而中断，未自动重试。"); put(session, "pending", false); }
+        refreshRecovery();
+        if (session.optBoolean("pending")) { addRow("status", recovery != null ? "上次任务已中断，请检查下方恢复记录；不会自动继续。" : "上次任务随应用关闭而中断，未自动重试。"); put(session, "pending", false); }
         save();
     }
     private void save() {
-        if (session == null || sessionId.isEmpty()) return;
+        save(false);
+    }
+    private boolean save(boolean durable) {
+        if (session == null || sessionId.isEmpty()) return true;
         put(session, "history", LocalAgentImage.forStorage(withoutKnowledge(history))); put(session, "transcript", transcript);
         JSONArray chosen = new JSONArray(); for (String id : selectedSkills) chosen.put(id); put(session, "skills", chosen);
         JSONArray memories = new JSONArray(); for (String id : selectedMemory) memories.put(id); put(session, "memory", memories);
-        store.edit().putString("chat:" + sessionId, session.toString()).putString("selected", sessionId).apply();
+        SharedPreferences.Editor editor = store.edit().putString("chat:" + sessionId, session.toString()).putString("selected", sessionId);
+        if (durable) return editor.commit();
+        editor.apply(); return true;
     }
     private void addRow(String role, String text) { transcript.put(row(role, text)); }
     private void render() {
@@ -467,11 +555,20 @@ final class LocalAgentUi {
     }
     private void updateControls() {
         if (send == null || input == null) return;
-        boolean enabled = !running && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        boolean enabled = !running && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
         send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
         send.setContentDescription("发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
         skillsButton.setText(selectedSkills.isEmpty() ? "技能与知识" : "技能与知识 · " + selectedSkills.size());
         memoryButton.setText(selectedMemory.isEmpty() ? "记忆与资料" : "记忆与资料 · " + selectedMemory.size());
+        recoveryPanel.setVisibility(!running && (recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
+        if (recovery != null) {
+            recoveryText.setText(recovery.notice());
+            continueTask.setText("继续任务"); continueTask.setVisibility(recovery.canResume() ? View.VISIBLE : View.GONE);
+            copyTask.setVisibility(View.VISIBLE);
+        } else if (recoveryReadFailed) {
+            recoveryText.setText("恢复记录暂时无法读取。可重新检查，或放弃这项记录；不会自动重新执行。");
+            continueTask.setText("重新检查"); continueTask.setVisibility(View.VISIBLE); copyTask.setVisibility(View.GONE);
+        }
     }
     private void banner(String text, boolean error) { if (status != null) { status.setText(text); ChatSurfaceUi.styleBanner(activity, status, palette, error); } }
     private Button pill(String text, Runnable action) { return ChatSurfaceUi.pillButton(activity, palette, text, false, false, action); }

@@ -1,0 +1,56 @@
+"""Install the supplied APKs and run the Android Agent release checks on an isolated AVD."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--adb", required=True)
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--apk", type=Path, required=True)
+    parser.add_argument("--qa-apk", type=Path, required=True)
+    args = parser.parse_args()
+
+    def adb(*words, timeout=120):
+        return subprocess.check_output(
+            [args.adb, "-s", args.serial, *map(str, words)], timeout=timeout,
+            encoding="utf-8", errors="replace", stderr=subprocess.STDOUT,
+        ).strip()
+
+    if (not args.serial.startswith("emulator-")
+            or adb("shell", "getprop", "ro.kernel.qemu") != "1"):
+        raise SystemExit("Use an isolated Android emulator")
+
+    for apk in (args.apk, args.qa_apk):
+        if not apk.is_file():
+            raise SystemExit(f"Missing APK: {apk}")
+    for apk in (args.apk, args.qa_apk):
+        output = adb("install", "-r", apk)
+        if "Success" not in output.splitlines():
+            raise RuntimeError(output)
+
+    def run(component, mode=None):
+        options = ["-e", "recovery", mode] if mode else []
+        print(f"Running {component} {mode or ''}", flush=True)
+        result = adb("shell", "am", "instrument", "-w", "-r", *options,
+                     f"local.ai.anywhere.localagentqa/local.ai.anywhere.qa.{component}", timeout=185)
+        print(result, flush=True)
+        if "INSTRUMENTATION_RESULT: ok=true" not in result.splitlines():
+            raise RuntimeError(f"{component} {mode or ''} failed")
+
+    run("LocalAgentUiSmoke")
+    run("LocalAgentDeviceSmoke")
+    run("LocalAgentRecurringSmoke")
+    run("LocalAgentOrganizerSmoke")
+    for choice in ("verify", "discard"):
+        run("LocalAgentUiSmoke", "seed")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentUiSmoke", choice)
+    subprocess.run([sys.executable, str(Path(__file__).with_name("test-clock-navigation.py")),
+                    "--adb", args.adb, "--serial", args.serial], check=True, timeout=185)
+
+
+if __name__ == "__main__":
+    main()
