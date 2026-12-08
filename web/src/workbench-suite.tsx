@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from 'react';
 import type { ContextUsage } from '../../src/shared/context-compaction';
 import type { TurnProgress } from '../../src/shared/turn-progress';
 import type { CollabProject } from '../../src/shared/collaboration';
@@ -6,15 +6,21 @@ import { isAutoRoomResponder } from '../../src/shared/agent-mentions';
 import { AccountQuota, type QuotaState, type RateLimits } from './account-quota';
 import {
   getDensity,
+  getImportedTheme,
   getPalette,
+  GITHUB_THEME_PALETTES,
+  removeImportedTheme,
   setDensity,
+  setImportedTheme,
   setPalette,
   subscribeAppearance,
   THEME_PALETTES,
+  type ThemePalette,
 } from './appearance';
 import type { ExecutionState } from './app-types';
 import { t } from './i18n';
 import { contextRingTone, contextUsagePresentation } from './presence-indicator';
+import { MAX_THEME_IMPORT_LENGTH, parseThemeImport } from './theme-import';
 
 function formatCompactTokens(value: number) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
@@ -22,13 +28,63 @@ function formatCompactTokens(value: number) {
   return String(value);
 }
 
+function ThemePaletteChip({ id, label, swatch, active }: { id: ThemePalette; label: string; swatch: string; active: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`suite-palette-chip${active ? ' active' : ''}`}
+      aria-pressed={active}
+      onClick={() => setPalette(id)}
+    >
+      <i className="suite-palette-swatch" style={{ background: swatch }} aria-hidden="true" />
+      <span>{label}</span>
+    </button>
+  );
+}
+
 export function ThemePaletteControls({ compactLabel = false }: { compactLabel?: boolean }) {
   const palette = useSyncExternalStore(subscribeAppearance, getPalette, getPalette);
   const density = useSyncExternalStore(subscribeAppearance, getDensity, getDensity);
+  const importedTheme = useSyncExternalStore(subscribeAppearance, getImportedTheme, getImportedTheme);
+  const [themeInput, setThemeInput] = useState('');
+  const [importError, setImportError] = useState('');
+  const inputId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const importSummaryRef = useRef<HTMLElement>(null);
   const compact = density === 'compact';
+  const activeGitHubTheme = GITHUB_THEME_PALETTES.find(item => item.id === palette);
+
+  function submitTheme(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const theme = parseThemeImport(themeInput);
+    if (!theme) {
+      setImportError(t('无法识别主题，请检查主题代码或 JSON 文件。', 'Could not read this theme. Check the theme code or JSON file.'));
+      return;
+    }
+    setImportedTheme(theme);
+    setThemeInput('');
+    setImportError('');
+  }
+
+  async function readThemeFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    if (file.size > MAX_THEME_IMPORT_LENGTH) {
+      const maxKiB = MAX_THEME_IMPORT_LENGTH / 1024;
+      setImportError(t(`主题文件不能超过 ${maxKiB} KB。`, `Theme files must be ${maxKiB} KB or smaller.`));
+      return;
+    }
+    try {
+      setThemeInput(await file.text());
+      setImportError('');
+    } catch {
+      setImportError(t('无法读取所选文件。', 'Could not read the selected file.'));
+    }
+  }
 
   return (
-    <div className="suite-section">
+    <div className="suite-section suite-theme-controls">
       <div className="suite-section-head">
         <strong>{t('光学主题与排版', 'Optical theme & layout')}</strong>
         <button
@@ -42,18 +98,69 @@ export function ThemePaletteControls({ compactLabel = false }: { compactLabel?: 
       </div>
       <div className="suite-palette-grid" role="group" aria-label={t('选择光学主题', 'Choose optical theme')}>
         {THEME_PALETTES.map(item => (
-          <button
-            key={item.id}
-            type="button"
-            className={`suite-palette-chip${palette === item.id ? ' active' : ''}`}
-            aria-pressed={palette === item.id}
-            onClick={() => setPalette(item.id)}
-          >
-            <i className="suite-palette-swatch" style={{ background: item.swatch }} aria-hidden="true" />
-            <span>{t(item.labelZh, item.labelEn)}</span>
-          </button>
+          <ThemePaletteChip key={item.id} id={item.id} label={t(item.labelZh, item.labelEn)} swatch={item.swatch} active={palette === item.id} />
         ))}
       </div>
+      <details className="suite-theme-details">
+        <summary>
+          <span>{t('GitHub 主题', 'GitHub themes')}</span>
+          {activeGitHubTheme && <small>{t(`当前：${activeGitHubTheme.labelZh}`, `Current: ${activeGitHubTheme.labelEn}`)}</small>}
+        </summary>
+        <div className="suite-github-themes">
+          <div className="suite-palette-grid" role="group" aria-label={t('选择 GitHub 主题', 'Choose a GitHub theme')}>
+            {GITHUB_THEME_PALETTES.map(item => {
+              const label = t(item.labelZh, item.labelEn);
+              return (
+                <div key={item.id}>
+                  <ThemePaletteChip id={item.id} label={label} swatch={item.swatch} active={palette === item.id} />
+                  <a href={item.source} target="_blank" rel="noopener noreferrer" aria-label={t(`查看 ${label} 的 GitHub 来源`, `View ${label} source on GitHub`)}>
+                    {t('来源', 'Source')} <span aria-hidden="true">↗</span>
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+          <a href="/licenses/github-themes.txt" target="_blank" rel="noopener">{t('主题授权', 'Theme licenses')}</a>
+        </div>
+      </details>
+      <details className="suite-theme-details">
+        <summary ref={importSummaryRef}>
+          <span>{t('导入主题', 'Import theme')}</span>
+          {palette === 'imported' && importedTheme && <small>{t(`当前：${importedTheme.name}`, `Current: ${importedTheme.name}`)}</small>}
+        </summary>
+        <div className="suite-theme-import">
+          {importedTheme && (
+            <div className="suite-imported-theme">
+              <ThemePaletteChip id="imported" label={importedTheme.name} active={palette === 'imported'}
+                swatch={`linear-gradient(140deg, ${importedTheme.colors.background} 30%, ${importedTheme.colors.accent})`} />
+              <button type="button" className="suite-mini-btn" onClick={() => {
+                removeImportedTheme();
+                importSummaryRef.current?.focus();
+              }}>{t('移除', 'Remove')}</button>
+            </div>
+          )}
+          <form className="suite-theme-form" onSubmit={submitTheme}>
+            <label htmlFor={inputId}>{t('粘贴主题代码或 JSON', 'Paste a theme code or JSON')}</label>
+            <textarea
+              id={inputId}
+              value={themeInput}
+              onChange={event => { setThemeInput(event.currentTarget.value); setImportError(''); }}
+              placeholder="codex-theme-v1:…"
+              autoComplete="off"
+              spellCheck={false}
+              rows={2}
+              aria-invalid={!!importError}
+              aria-describedby={importError ? `${inputId}-error` : undefined}
+            />
+            {importError && <p id={`${inputId}-error`} role="alert">{importError}</p>}
+            <div className="suite-inline-actions">
+              <input ref={fileRef} type="file" accept=".json,.txt,application/json,text/plain" hidden onChange={readThemeFile} />
+              <button type="button" className="suite-mini-btn" onClick={() => fileRef.current?.click()}>{t('选择文件', 'Choose file')}</button>
+              <button type="submit" className="suite-mini-btn" disabled={!themeInput.trim()}>{t('应用主题', 'Apply theme')}</button>
+            </div>
+          </form>
+        </div>
+      </details>
     </div>
   );
 }

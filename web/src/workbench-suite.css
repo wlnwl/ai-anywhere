@@ -145,7 +145,7 @@
 }
 .suite-density-toggle.active {
   border-color: transparent;
-  color: #fff;
+  color: var(--theme-accent-ink, #fff);
   background: var(--appearance-accent, #0a84ff);
 }
 
@@ -171,14 +171,115 @@
 }
 .suite-palette-chip.active {
   border-color: var(--appearance-accent, #0a84ff);
-  box-shadow: 0 0 0 1px var(--appearance-accent, #0a84ff);
+  box-shadow: inset 0 0 0 1px var(--appearance-accent, #0a84ff);
 }
+.suite-palette-chip > span { min-width: 0; overflow-wrap: anywhere; }
+
 .suite-palette-swatch {
   width: 14px;
   height: 14px;
   flex: none;
   border-radius: 50%;
   border: 1px solid rgba(128, 128, 128, .45);
+}
+
+.suite-theme-controls { min-width: 0; }
+.suite-theme-controls .suite-density-toggle { flex: none; }
+
+.suite-theme-details {
+  min-width: 0;
+  border: 1px solid var(--appearance-border);
+  border-radius: 10px;
+}
+
+.suite-theme-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  color: var(--appearance-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.suite-theme-details > summary::-webkit-details-marker { display: none; }
+
+.suite-theme-details > summary::before {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  color: var(--appearance-muted);
+  content: '';
+  transform: rotate(-45deg);
+}
+
+.suite-theme-details[open] > summary::before { transform: rotate(45deg); }
+.suite-theme-details > summary > span { flex: none; }
+.suite-theme-details > summary > small {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  color: var(--appearance-muted);
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suite-theme-import, .suite-github-themes { padding: 0 7px 7px; }
+.suite-github-themes, .suite-github-themes .suite-palette-grid > div { min-width: 0; display: grid; align-content: start; }
+.suite-github-themes a {
+  justify-self: end;
+  min-height: 24px;
+  padding: 4px 3px;
+  border-radius: 5px;
+  color: var(--appearance-muted);
+  font-size: 11px;
+  text-underline-offset: 2px;
+}
+
+.suite-theme-import, .suite-theme-form { display: grid; min-width: 0; gap: 6px; }
+.suite-imported-theme { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.suite-theme-form label { color: var(--appearance-muted); font-size: 11.5px; }
+.suite-theme-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--appearance-border);
+  border-radius: 8px;
+  color: var(--appearance-text);
+  background: var(--appearance-field);
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.suite-theme-form textarea::placeholder { color: var(--appearance-muted); opacity: .85; }
+.suite-theme-form textarea[aria-invalid='true'] { border-color: var(--appearance-error); }
+.suite-theme-form p { margin: 0; color: var(--appearance-error); font-size: 11.5px; }
+.suite-theme-form .suite-inline-actions { justify-content: space-between; }
+
+.suite-theme-controls :is(button, summary, a, textarea):focus-visible {
+  outline: 2px solid var(--appearance-accent);
+  outline-offset: -2px;
+}
+
+.suite-theme-controls .suite-density-toggle.active:focus-visible {
+  outline-color: var(--theme-accent-ink, var(--appearance-surface));
+}
+
+.suite-theme-controls .suite-palette-chip.active:focus-visible { outline-offset: -4px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .suite-theme-controls :is(summary, .suite-palette-chip:not(.active), .suite-mini-btn:enabled):hover { background: var(--appearance-control-hover); }
+  .suite-github-themes a:hover { color: var(--appearance-text); }
 }
 
 .suite-quota-wrap .account-dialog-quota {
@@ -216,12 +317,13 @@
   border-radius: 10px;
   font-size: 12px;
   font-weight: 600;
-  color: #fff;
+  color: var(--theme-accent-ink, #fff);
   background: var(--appearance-accent, #0a84ff);
 }
 
 @media (max-width: 760px) {
   .suite-vial-trigger { min-height: 32px; padding-inline: 8px 9px; }
+  .suite-theme-form textarea { font-size: 16px; }
   .suite-popover {
     position: fixed;
     top: auto;

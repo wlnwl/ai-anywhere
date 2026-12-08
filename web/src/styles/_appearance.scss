@@ -363,4 +363,78 @@ $day-colors: ();
     .conversation, .app-shell, .login-shell, .startup-shell { background: #f6f4ee; }
     .workspace-page.collab-board { background: #f6f4ee; }
   }
+
+  :root[data-external-palette] {
+    --appearance-surface: var(--theme-background);
+    --appearance-card: var(--theme-panel);
+    --appearance-sidebar: var(--theme-sidebar);
+    --appearance-border: color-mix(in srgb, var(--theme-border) 70%, var(--theme-text) 30%);
+    --appearance-text: var(--theme-text);
+    --appearance-muted: var(--theme-muted);
+    --appearance-accent: var(--theme-accent);
+    --appearance-field: color-mix(in srgb, var(--theme-panel) 75%, var(--theme-background));
+    --appearance-control: color-mix(in srgb, var(--theme-panel) 92%, var(--theme-text));
+    --appearance-control-hover: color-mix(in srgb, var(--theme-panel) 84%, var(--theme-text));
+    --muted: var(--appearance-muted);
+
+    body { background: var(--theme-background); }
+
+    :is(.app-shell, .login-shell, .startup-shell, .workspace-page.collab-board) {
+      color: var(--appearance-text);
+      background: radial-gradient(ellipse at 88% 0%,
+        color-mix(in srgb, var(--theme-secondary-accent) 14%, transparent), transparent 54%),
+        var(--appearance-surface);
+    }
+
+    .app-shell > .sidebar,
+    .workspace-page .collab-head {
+      color: var(--appearance-text);
+      background: var(--appearance-sidebar);
+      border-color: var(--appearance-border);
+    }
+
+    :is(.login-card, .model-config-popover, .custom-select-menu, .suite-popover, .composer, .room-composer) {
+      color: var(--appearance-text);
+      background: var(--appearance-card);
+      border-color: var(--appearance-border);
+    }
+
+    :is(.login-card input, .composer textarea, .room-composer textarea) { color: var(--appearance-text); }
+    .login-card input { background-color: var(--appearance-field); }
+    :is(.login-card label, .login-copy),
+    :is(.composer, .room-composer) textarea::placeholder { color: var(--appearance-muted); }
+
+    :is(.composer, .room-composer):focus-within { border-color: var(--theme-accent); }
+    :is(.dm-composer-toolbar .send-button, .collab-board .collab-primary, .login-card .pair-device-button,
+        .login-card .primary) {
+      color: var(--theme-accent-ink);
+      background: var(--theme-accent);
+      border-color: transparent;
+      box-shadow: none;
+    }
+
+    .workspace-page.collab-board {
+      --workspace-chrome: var(--appearance-sidebar);
+      --workspace-rail: var(--appearance-sidebar);
+      --workspace-tabstrip: var(--appearance-field);
+      --workspace-menu: var(--appearance-card);
+      --workspace-pane: var(--appearance-surface);
+      --workspace-surface: var(--appearance-surface);
+      --workspace-field: var(--appearance-field);
+      --workspace-border: var(--appearance-border);
+      --workspace-muted: var(--appearance-muted);
+      --workspace-hover: color-mix(in srgb, var(--theme-accent) 12%, transparent);
+    }
+
+    @media (prefers-contrast: more) {
+      --appearance-border: color-mix(in srgb, var(--theme-border) 35%, var(--theme-text));
+      --appearance-muted: var(--appearance-text);
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      :is(.app-shell, .login-shell, .startup-shell, .workspace-page.collab-board) {
+        background: var(--appearance-surface);
+      }
+    }
+  }
 }

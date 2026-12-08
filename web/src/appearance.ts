@@ -1,5 +1,10 @@
+import { GITHUB_THEME_PALETTES, type GitHubPaletteId } from './github-theme-palettes';
+import { parseThemeImport, themeLuminance, type ImportedTheme, type ThemeColors } from './theme-import';
+
+export { GITHUB_THEME_PALETTES };
+
 export type Appearance = 'day' | 'night';
-export type ThemePalette = 'night-owl' | 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster';
+export type ThemePalette = 'night-owl' | 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster' | GitHubPaletteId | 'imported';
 export type LayoutDensity = 'comfortable' | 'compact';
 
 export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance; swatch: string; color: string; labelZh: string; labelEn: string }[] = [
@@ -17,16 +22,28 @@ const workspaceOwnedKey = 'codex-anywhere.workspace.surface';
 const directAppearanceKey = 'codex-anywhere.direct.appearance';
 const directPaletteKey = 'codex-anywhere.direct.palette';
 const densityKey = 'codex-anywhere.density';
+const themeProperties = {
+  background: 'background', sidebar: 'sidebar', panel: 'panel', border: 'border',
+  text: 'text', muted: 'muted', accent: 'accent', secondaryAccent: 'secondary-accent',
+} satisfies Record<keyof ThemeColors, string>;
 const listeners = new Set<() => void>();
 const modes = ['day', 'night'] as const;
 let preferredPalettes: Partial<Record<Appearance, ThemePalette>> = {};
 let workspaceSurface = false;
+let importedTheme: ImportedTheme | null = null;
 let current: Appearance = 'night';
 let currentPalette: ThemePalette = 'night-owl';
 let currentDensity: LayoutDensity = 'comfortable';
 
-function paletteMeta(id: string | null) {
-  return THEME_PALETTES.find(item => item.id === id);
+function paletteMeta(id: string | null): { id: ThemePalette; appearance: Appearance; color: string; colors?: ThemeColors } | undefined {
+  if (id === 'imported' && importedTheme) {
+    return { id, appearance: importedTheme.appearance, color: importedTheme.colors.background, colors: importedTheme.colors };
+  }
+  return THEME_PALETTES.find(item => item.id === id) ?? GITHUB_THEME_PALETTES.find(item => item.id === id);
+}
+
+function importedThemeKey() {
+  return (workspaceSurface ? paletteKey : directPaletteKey) + '.import.v1';
 }
 
 function paletteFor(appearance: Appearance): ThemePalette {
@@ -38,19 +55,34 @@ function paletteFor(appearance: Appearance): ThemePalette {
 
 function applyAppearance(appearance: Appearance, palette = currentPalette, density = currentDensity) {
   if (typeof document === 'undefined') return;
-  document.documentElement.dataset.theme = appearance;
-  document.documentElement.dataset.palette = palette;
-  document.documentElement.dataset.density = density;
-  document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', paletteMeta(palette)!.color);
+  const root = document.documentElement;
+  const meta = paletteMeta(palette)!;
+  root.dataset.theme = appearance;
+  root.dataset.palette = palette;
+  root.dataset.density = density;
+  if (meta.colors) {
+    root.dataset.externalPalette = '';
+    for (const [key, property] of Object.entries(themeProperties)) {
+      root.style.setProperty('--theme-' + property, meta.colors[key as keyof ThemeColors]);
+    }
+    root.style.setProperty('--theme-accent-ink', themeLuminance(meta.colors.accent) > .179 ? '#000000' : '#FFFFFF');
+  } else if ('externalPalette' in root.dataset) {
+    delete root.dataset.externalPalette;
+    for (const property of Object.values(themeProperties)) root.style.removeProperty('--theme-' + property);
+    root.style.removeProperty('--theme-accent-ink');
+  }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', meta.color);
 }
 
 export function initializeAppearance(workspace = false) {
   workspaceSurface = workspace;
+  importedTheme = null;
   preferredPalettes = {};
   current = 'night';
   currentDensity = 'comfortable';
   try {
+    const data = localStorage.getItem(importedThemeKey());
+    if (data) importedTheme = parseThemeImport(data);
     if (workspace) {
       for (const mode of modes) {
         const preferred = paletteMeta(localStorage.getItem(`${paletteKey}.${mode}`));
@@ -75,7 +107,7 @@ export function initializeAppearance(workspace = false) {
           if (preferred?.appearance === mode) {
             migrated = true;
             // Older versions saved the default Prism palette in the shared keys.
-            if (preferred.id !== 'prism') preferredPalettes[mode] = preferred.id;
+            if (preferred.id !== 'prism' && preferred.id !== 'imported') preferredPalettes[mode] = preferred.id;
           }
         }
         const savedPalette = paletteMeta(localStorage.getItem(paletteKey));
@@ -83,7 +115,7 @@ export function initializeAppearance(workspace = false) {
         if (savedPalette) {
           migrated = true;
           current = savedPalette.appearance;
-          if (savedPalette.id !== 'prism') preferredPalettes[current] = savedPalette.id;
+          if (savedPalette.id !== 'prism' && savedPalette.id !== 'imported') preferredPalettes[current] = savedPalette.id;
         } else if (savedTheme === 'day' || savedTheme === 'night') {
           migrated = true;
           current = savedTheme;
@@ -112,6 +144,7 @@ export function initializeAppearance(workspace = false) {
 export const getAppearance = () => current;
 export const getPalette = () => currentPalette;
 export const getDensity = () => currentDensity;
+export const getImportedTheme = () => importedTheme;
 
 export function subscribeAppearance(listener: () => void) {
   listeners.add(listener);
@@ -146,10 +179,37 @@ export function setAppearance(appearance: Appearance) {
 }
 
 export function setPalette(palette: ThemePalette) {
-  const appearance = paletteMeta(palette)!.appearance;
+  const appearance = paletteMeta(palette)?.appearance;
+  if (!appearance) return;
   if (workspaceSurface && palette === currentPalette && preferredPalettes[appearance] === palette) return;
   preferredPalettes[appearance] = palette;
   selectPalette(appearance, palette, true);
+}
+
+export function setImportedTheme(theme: ImportedTheme) {
+  const previousMode = importedTheme?.appearance;
+  importedTheme = theme;
+  if (previousMode && previousMode !== theme.appearance && preferredPalettes[previousMode] === 'imported') {
+    delete preferredPalettes[previousMode];
+  }
+  try { localStorage.setItem(importedThemeKey(), JSON.stringify(theme)); }
+  catch { /* Keep the theme active for this page when storage is blocked. */ }
+  preferredPalettes[theme.appearance] = 'imported';
+  selectPalette(theme.appearance, 'imported', true);
+}
+
+export function removeImportedTheme() {
+  if (!importedTheme) return;
+  const mode = importedTheme.appearance;
+  importedTheme = null;
+  if (preferredPalettes[mode] === 'imported') delete preferredPalettes[mode];
+  try {
+    localStorage.removeItem(importedThemeKey());
+    const preference = `${workspaceSurface ? paletteKey : directPaletteKey}.${mode}`;
+    if (localStorage.getItem(preference) === 'imported') localStorage.removeItem(preference);
+  } catch { /* Remove the in-memory theme when storage is blocked. */ }
+  if (currentPalette === 'imported') selectPalette(current, paletteFor(current), true);
+  else for (const listener of listeners) listener();
 }
 
 export function setDensity(density: LayoutDensity) {
