@@ -122,7 +122,12 @@ const agySettings = { toolPermission: 'strict', allowNonWorkspaceAccess: false, 
 async function sampleAgy(bin: string, model: string, prompt: string, cwd: string, appDataDir?: string) {
   const customizations = join(cwd, '.agents');
   await mkdir(join(customizations, 'agents'), { recursive: true });
-  const guard = 'node .agents/deny.cjs';
+  // Hooks may run from the user's profile. Use absolute paths to the running Node binary and our guard.
+  const guard = [process.execPath, join(customizations, 'deny.cjs')].map(path => {
+    if (process.platform !== 'win32') return "'" + path.replaceAll("'", "'\\''") + "'";
+    if (/[%"!\r\n]/.test(path)) throw new Error('phone_model_runtime_unsupported');
+    return '"' + path + '"';
+  }).join(' ');
   const guardName = 'aia-phone-deny-' + randomUUID();
   const privateFile = { flag: 'wx', mode: 0o600 };
   await Promise.all([
