@@ -28,6 +28,12 @@ final class MikaTaskApi {
     }
 
     String status(String id) throws IOException { return request("GET", "/tasks/" + taskId(id), null); }
+    /** Read-only history accepts Mika's route IDs, independently of our UUID-only mutation IDs. */
+    String history(int limit) throws IOException {
+        if (limit < 1 || limit > 50) throw new IllegalArgumentException("任务条数应为 1–50");
+        return request("GET", "/tasks?limit=" + limit, null);
+    }
+    String historyStatus(String id) throws IOException { return request("GET", "/tasks/" + historyId(id), null); }
     String metadata() throws IOException { return request("GET", "", null); }
     String cancel(String id) throws IOException { return request("POST", "/tasks/" + taskId(id) + "/cancel", "{}"); }
 
@@ -61,6 +67,11 @@ final class MikaTaskApi {
 
     private static String taskId(String id) {
         if (id == null || !UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException("无效任务编号");
+        return id;
+    }
+
+    static String historyId(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_-]{1,160}")) throw new IllegalArgumentException("无效的 Mika 任务编号");
         return id;
     }
 
@@ -101,6 +112,7 @@ final class MikaTaskApi {
         ApiException(int status) {
             super(status == 401 || status == 403 ? "Mika 未接受访问令牌，请检查其电脑连接设置"
                     : status == 404 ? "Mika 尚未找到这个任务，或此版本未提供任务接口"
+                    : status == 410 ? "Mika 已移除此任务记录，或对应会话已删除"
                     : status == 409 ? "Mika 拒绝了冲突的任务请求"
                     : status == 429 ? "Mika 暂时限制了连接，请稍后重试"
                     : status >= 300 && status < 400 ? "已拒绝 Mika 接口重定向"

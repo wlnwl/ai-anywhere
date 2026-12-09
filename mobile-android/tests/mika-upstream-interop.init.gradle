@@ -1,0 +1,27 @@
+// Invoked by test-mika-upstream.ps1 against a checkout of Mika. Its production HTTP host and
+// JSON encoder are used unchanged. Only the device task backend is replaced by Mika's test fixture.
+gradle.beforeProject { project ->
+    if (project.path != ':core') return
+    project.plugins.withId('java') {
+        def phone = new File(project.providers.gradleProperty('aiAnywhereMobile').get())
+        def json = new File(project.providers.gradleProperty('aiAnywhereJson').get())
+        def classes = new File(phone, 'out/mika-upstream-tests/classes')
+        def testRuntime = project.sourceSets.test.runtimeClasspath
+        def compileCheck = project.tasks.register('compileAiAnywhereTaskInterop', JavaCompile) {
+            dependsOn project.tasks.named('testClasses')
+            source new File(phone, 'src/local/ai/anywhere/MikaTaskApi.java'),
+                   new File(phone, 'src/local/ai/anywhere/MikaTaskHistory.java'),
+                   new File(phone, 'src/local/ai/anywhere/MikaClockRequest.java'),
+                   new File(phone, 'tests/MikaUpstreamInteropTest.java')
+            classpath = project.files(json) + testRuntime
+            destinationDirectory.set(classes)
+            options.encoding = 'UTF-8'
+            options.release.set(17)
+        }
+        project.tasks.register('testAiAnywhereTaskInterop', JavaExec) {
+            dependsOn compileCheck
+            classpath = project.files(classes, json) + testRuntime
+            mainClass.set('local.ai.anywhere.MikaUpstreamInteropTest')
+        }
+    }
+}

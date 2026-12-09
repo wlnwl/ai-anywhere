@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -38,11 +39,15 @@ final class MikaCredentials {
         cipher.init(Cipher.ENCRYPT_MODE, key());
         String encrypted = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + ":"
                 + Base64.encodeToString(cipher.doFinal(token.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-        prefs.edit().putInt("port", port).putBoolean("development", development).putString("token", encrypted).apply();
+        if (!prefs.edit().putInt("port", port).putBoolean("development", development)
+                .putString("token", encrypted).commit()) {
+            throw new IOException("未能将 Mika 连接写入本机配置");
+        }
     }
 
     void clear() throws Exception {
-        prefs.edit().clear().apply();
+        // On immediate process termination the old ciphertext must not outlive its key.
+        if (!prefs.edit().clear().commit()) throw new IOException("未能清除 Mika 本机连接配置");
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         store.deleteEntry(ALIAS);

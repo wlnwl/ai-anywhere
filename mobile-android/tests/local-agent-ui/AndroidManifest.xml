@@ -31,6 +31,7 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentProfileAppsSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated work-profile model round trip"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentModelDiscoverySmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated model directory selection and actual probe/chat"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentNetworkSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated native network checks and model settings return"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMikaHistorySmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated Mika task history, explicit import and fixed clock handoff"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentContextSmoke" android:targetPackage="local.ai.anywhere" android:label="Context compression and memory search isolated QA"/>

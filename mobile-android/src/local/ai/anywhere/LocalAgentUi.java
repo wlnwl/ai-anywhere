@@ -46,6 +46,7 @@ final class LocalAgentUi {
     private final LocalAgentMemoryUi memory;
     private final LocalAgentAppsUi appsUi;
     private final LocalAgentNetworkUi networkUi;
+    private final LocalAgentMikaUi mikaUi;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
     private final LocalAgentQueue queue;
@@ -95,6 +96,7 @@ final class LocalAgentUi {
         memory = new LocalAgentMemoryUi(activity);
         appsUi = new LocalAgentAppsUi(activity);
         networkUi = new LocalAgentNetworkUi(activity);
+        mikaUi = new LocalAgentMikaUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
         queue = new LocalAgentQueue(activity);
@@ -247,6 +249,7 @@ final class LocalAgentUi {
 
     private void send() {
         if(input==null)return;
+        if(LocalAgentMikaUi.matches(input.getText().toString())){openMikaTasks(input.getText().toString());return;}
         if(queueUi.queueing()){queueUi.enqueueDraft();return;}
         startMessage(input.getText().toString().trim(),selectedImage,null);
     }
@@ -255,6 +258,11 @@ final class LocalAgentUi {
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
     private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+        if (LocalAgentMikaUi.matches(draft)) {
+            if (claim == null) openMikaTasks(draft);
+            else banner("Mika 任务不能从队列执行。请在当前对话中输入 /Mika 查看；队列已暂停。", true);
+            return false;
+        }
         if (running || input == null || sessionId.equals(deletingSession)) return false;
         if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return false; }
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
@@ -509,7 +517,8 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
-        sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openSettings(); }));
+        sheet.content.addView(activity.popupUi.actionLink("Mika 任务", "查看公开任务、预览答复并保存到本地对话", () -> { sheet.dismiss(); openMikaTasks("/Mika"); }));
+        sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openHistorySettings(); }));
         sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览并分享文字", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
@@ -531,6 +540,20 @@ final class LocalAgentUi {
         if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
         Dialog owner = dialog; String id = sessionId;
         networkUi.open(() -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), this::networkReceipt);
+    }
+    private void openMikaTasks(String command) {
+        if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
+        Dialog owner = dialog; String id = sessionId;
+        mikaUi.open(command, () -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), text -> {
+            if (dialog != owner || !owner.isShowing() || !id.equals(sessionId) || id.equals(deletingSession) || !activity.foreground) return false;
+            try {
+                JSONObject updated = LocalAgentMikaUi.withReceipt(session, text);
+                if (!store.edit().putString("chat:" + id, updated.toString()).commit()) return false;
+                session = updated; transcript = updated.getJSONArray("transcript"); render();
+                banner("已保存 Mika 预览 · 仅在当前本地对话显示，未加入模型上下文", false);
+                return true;
+            } catch (org.json.JSONException invalid) { return false; }
+        });
     }
     void networkReceipt(String text) {
         if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession) || text == null || text.isEmpty()) return;
@@ -866,10 +889,10 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { mikaUi.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
-    void pause() { queueUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
+    void pause() { queueUi.pause(); mikaUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
     void resume() { tools.onResume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
     boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         return tools.onRequestPermissionsResult(request, permissions, results);

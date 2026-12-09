@@ -59,6 +59,9 @@ def main():
     else:
         print("Skipping radio changes: requires dedicated emulator-5588 / mika-ui-api31; continuing read-only network and other checks.", flush=True)
         run("LocalAgentNetworkSmoke")
+    run("LocalAgentMikaHistorySmoke")
+    adb("shell", "am", "force-stop", "local.ai.anywhere")
+    run("LocalAgentMikaHistorySmoke", "verify_clear", "credentials")
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")

@@ -41,7 +41,11 @@ final class MikaAppControl {
         catch (Exception error) { return "无法验证连接，请在连接设置核对 Mika 服务和已保存的端口。"; }
     }
 
-    void openSettings() {
+    void openSettings() { openSettings(false); }
+
+    DialogUi.Sheet openHistorySettings() { return openSettings(true); }
+
+    private DialogUi.Sheet openSettings(boolean phoneHistory) {
         DialogUi.Sheet sheet = activity.popupUi.create("手机应用操作", "连接 Mika",
                 "在 Mika 的「电脑连接」中启用本机连接，把访问令牌粘贴到这里。AI Anywhere 使用这部手机的 127.0.0.1 连接 Mika。");
         sheet.content.addView(activity.popupUi.label("访问令牌使用 Android 密钥库加密保存。它允许创建和管理 Mika 任务；可随时在这里清除，或在 Mika 中重新生成。"));
@@ -72,7 +76,9 @@ final class MikaAppControl {
             }, "mika-connection-check").start();
         }));
         sheet.content.addView(connectionStatus);
-        sheet.content.addView(activity.popupUi.label("在当前对话输入 /Mika 打开时钟并查看闹钟。任务交给 Mika 执行，需要确认时在 Mika 内处理；这里只回传任务状态。不要用它读取私人聊天、凭据或受保护内容。"));
+        sheet.content.addView(activity.popupUi.label(phoneHistory
+                ? "手机 Agent 中输入 /Mika 查看公开任务和答复。明确的闹钟或倒计时请求会先显示目标，只有你点“交给 Mika”才提交；其他目标请到 Mika 亲自创建。保存预览只保留在本地对话。"
+                : "在当前对话输入 /Mika 打开时钟并查看闹钟。任务交给 Mika 执行，需要确认时在 Mika 内处理；这里只回传任务状态。不要用它读取私人聊天、凭据或受保护内容。"));
         sheet.content.addView(activity.popupUi.actionLink("打开 Mika", "启用连接、查看权限和处理任务", () -> openMika(development.isChecked(), "")));
         sheet.content.addView(activity.popupUi.actionLink("清除连接令牌", "请求停止当前任务，并删除此应用保存的凭据", () -> {
             close();
@@ -86,12 +92,33 @@ final class MikaAppControl {
                 credentials.save(Integer.parseInt(port.getText().toString().trim()), value, development.isChecked());
                 token.setText("");
                 sheet.dismiss();
-                activity.notice("已保存；回到对话发送 /Mika 加操作目标");
+                activity.notice(phoneHistory ? "已保存 Mika 连接，可以查看公开任务" : "已保存；回到对话发送 /Mika 加操作目标");
             } catch (IllegalArgumentException invalid) { sheet.setError("请检查端口（1024–65535）和完整访问令牌"); }
             catch (Exception error) { sheet.setError("无法保存加密令牌，请清除连接后重试"); }
         });
         sheet.setSecondary("关闭", sheet::dismiss);
         sheet.show();
+        return sheet;
+    }
+
+    /** Read-only client plus the selected package, captured together for a local preview. */
+    ReadConnection readConnection() throws Exception {
+        String token = credentials.token();
+        if (token.isEmpty()) throw new NoReadConnection();
+        return new ReadConnection(new MikaTaskHistory(new MikaTaskApi(credentials.port(), token)), credentials.packageName().endsWith(".dev"));
+    }
+    static final class ReadConnection {
+        final MikaTaskHistory history;
+        final boolean development;
+        ReadConnection(MikaTaskHistory history, boolean development) { this.history = history; this.development = development; }
+    }
+    static final class NoReadConnection extends IOException {
+        NoReadConnection() { super("尚未配置 Mika 连接。请点“连接设置”保存本机访问令牌；不会因此提交任务。"); }
+    }
+    void openSavedMika() { openMika(credentials.packageName().endsWith(".dev"), ""); }
+    void openReadConversation(boolean development, String conversation) {
+        if (!MikaTaskHistory.validConversation(conversation)) { activity.notice("此任务没有可打开的 Mika 对话编号"); return; }
+        openMika(development, conversation);
     }
 
     void prepare(String text, BooleanSupplier current, Consumer<String> send) {
@@ -99,6 +126,10 @@ final class MikaAppControl {
     }
 
     void prepare(String text, BooleanSupplier current, Consumer<String> send, String resultAction) {
+        prepare(text, current, send, resultAction, null);
+    }
+
+    void prepare(String text, BooleanSupplier current, Consumer<String> send, String resultAction, Consumer<String> inspectTask) {
         if (!current.getAsBoolean() || !activity.foreground) return;
         if (active != null) { activity.notice("已有 Mika 任务，请先处理或停止当前任务"); return; }
         String goal = text.trim().substring(5).trim();
@@ -115,8 +146,12 @@ final class MikaAppControl {
                 "操作目标：" + goal + "\n需要确认时请到 Mika 处理。此处不会保存或转发应用画面、聊天内容或任务回答。");
         TextView status = activity.popupUi.label("正在提交任务…");
         sheet.content.addView(status);
-        Job job = new Job(text, goal, api, credentials.packageName().endsWith(".dev"), current, send, sheet, status, resultAction);
+        Job job = new Job(text, goal, api, credentials.packageName().endsWith(".dev"), current, send, sheet, status, resultAction, inspectTask);
         active = job;
+        if (inspectTask != null) {
+            job.localSave = activity.popupUi.actionLink(resultAction, "仅保存目标和终态；完整答复可点“查看任务答复”", () -> sendStatus(job));
+            job.localSave.setEnabled(false); sheet.content.addView(job.localSave);
+        }
         sheet.content.addView(activity.popupUi.actionLink("打开 Mika 查看或处理", "保留 Mika 原生确认和接管流程", () -> openMika(job.development, job.conversation)));
         sheet.setSecondary("停止任务", () -> cancel(job));
         sheet.dialog.setOnDismissListener(dialog -> abandon(job));
@@ -152,12 +187,19 @@ final class MikaAppControl {
                     String state = task.getString("status");
                     String label = MikaTaskApi.statusLabel(state);
                     String conversation = task.optString("conversation");
-                    if (conversation.equals("mcp-" + job.id)) job.conversation = conversation;
+                    if (MikaTaskHistory.validConversation(conversation)) job.conversation = conversation;
                     job.state = state;
                     job.terminal = MikaTaskApi.isTerminal(state);
                     job.status.setText("任务状态：" + label + (state.startsWith("waiting_") ? "\n请打开 Mika，完成它提出的确认或接管操作。" : ""));
                     if (job.terminal) {
-                        job.sheet.setPrimary(job.resultAction, () -> sendStatus(job));
+                        if (job.inspectTask == null) job.sheet.setPrimary(job.resultAction, () -> sendStatus(job));
+                        else {
+                            job.localSave.setEnabled(true);
+                            job.sheet.setPrimary("查看任务答复", () -> {
+                                if (!live(job) || !activity.foreground || !job.terminal) return;
+                                finish(job); job.inspectTask.accept(job.id);
+                            });
+                        }
                         job.sheet.setSecondary("关闭", () -> finish(job));
                     } else {
                         job.sheet.setPrimary(state.startsWith("waiting_") ? "打开 Mika 处理" : "查询状态",
@@ -248,6 +290,7 @@ final class MikaAppControl {
     }
 
     void close() { if (active != null) abandon(active); }
+    void closeOwned(BooleanSupplier owner) { if (active != null && active.current == owner) abandon(active); }
 
     private final class Job {
         final String id = UUID.randomUUID().toString();
@@ -256,6 +299,8 @@ final class MikaAppControl {
         final boolean development;
         final BooleanSupplier current;
         final Consumer<String> send;
+        final Consumer<String> inspectTask;
+        android.view.View localSave;
         final DialogUi.Sheet sheet;
         final TextView status;
         final Runnable poll;
@@ -263,9 +308,10 @@ final class MikaAppControl {
         boolean busy, cancelRequested, terminal;
         String state = "starting", conversation = "";
         Job(String text, String goal, MikaTaskApi api, boolean development, BooleanSupplier current,
-                Consumer<String> send, DialogUi.Sheet sheet, TextView status, String resultAction) {
+                Consumer<String> send, DialogUi.Sheet sheet, TextView status, String resultAction, Consumer<String> inspectTask) {
             this.text = text; this.goal = goal; this.api = api; this.development = development;
             this.current = current; this.send = send; this.sheet = sheet; this.status = status; this.resultAction = resultAction;
+            this.inspectTask = inspectTask;
             poll = new Runnable() {
                 @Override public void run() {
                     if (!live(Job.this)) return;

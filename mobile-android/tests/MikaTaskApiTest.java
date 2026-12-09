@@ -89,13 +89,26 @@ public final class MikaTaskApiTest {
             check(requests.get(3).startsWith("POST /api/v1/tasks/" + ID + "/cancel\n") && requests.get(3).endsWith("\n{}"), "cancel only own id empty body");
             api.metadata();
             check(requests.get(4).startsWith("GET /api/v1\nBearer " + TOKEN + "\n"), "pairing check uses authenticated discovery without task creation");
+            api.history(20);
+            check(requests.get(5).startsWith("GET /api/v1/tasks?limit=20\nBearer " + TOKEN + "\n") && requests.get(5).endsWith("\n"), "history fixed GET with bounded integer limit and no body");
+            api.historyStatus("Mcp_task-09_A");
+            check(requests.get(6).startsWith("GET /api/v1/tasks/Mcp_task-09_A\n"), "read history accepts official non-UUID route IDs");
             int count = requests.size();
             expect(IllegalArgumentException.class, () -> api.status("../../device"));
             expect(IllegalArgumentException.class, () -> api.cancel(ID.toUpperCase()));
             expect(IllegalArgumentException.class, () -> api.start("", ID));
+            expect(IllegalArgumentException.class, () -> api.start("合法目标", "Mcp_task-09_A"));
+            expect(IllegalArgumentException.class, () -> api.cancel("Mcp_task-09_A"));
+            expect(IllegalArgumentException.class, () -> api.status("Mcp_task-09_A"));
+            for (String invalid : new String[]{"", null, "../tasks", "id?limit=50", "id/answer", "%2e%2e", "id\\\\next", "id\r\nX: y", "任务", String.join("", Collections.nCopies(161, "a"))})
+                expect(IllegalArgumentException.class, () -> api.historyStatus(invalid));
+            expect(IllegalArgumentException.class, () -> api.history(0));
+            expect(IllegalArgumentException.class, () -> api.history(51));
             check(requests.size() == count, "invalid boundaries produce no network request");
             mode.set(1);
             expect(MikaTaskApi.ApiException.class, () -> api.status(ID));
+            expect(MikaTaskApi.ApiException.class, () -> api.history(20));
+            expect(MikaTaskApi.ApiException.class, () -> api.historyStatus("Mcp_task-09_A"));
             check(redirected.get() == 0, "redirect not followed, token not forwarded");
             mode.set(2);
             try { api.status(ID); throw new AssertionError("401 expected"); }
@@ -103,6 +116,7 @@ public final class MikaTaskApiTest {
             mode.set(3); expect(IOException.class, () -> api.status(ID));
             mode.set(4); expect(IOException.class, () -> api.status(ID));
             mode.set(5); expect(IOException.class, () -> api.status(ID));
+            check(new MikaTaskApi.ApiException(410).getMessage().contains("已删除"), "removed history has an explicit unavailable reason");
         } finally { ProxySelector.setDefault(previous); server.stop(0); }
         System.out.println("MikaTaskApiTest: " + assertions + " assertions passed (actual local HTTP, no device)");
     }

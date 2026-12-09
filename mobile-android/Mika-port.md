@@ -1,5 +1,15 @@
 # Mika 能力迁移范围
 
+## 0.8.31 手机对话里的 Mika 任务
+
+「手机 Agent」接入 Mika 的本机任务接口。可以在对话中查阅近期任务和最终答复，也可以预览并提交查看闹钟、设置倒计时或设置一次性闹钟的请求。它们对应 Mika 的 `phone_show_alarms`、`phone_set_timer` 和 `phone_set_alarm` 使用场景。AI Anywhere 向同机的 Mika 提交规范化的中文目标，实际工具选择和执行结果由 Mika 决定。
+
+任务列表使用 `GET /api/v1/tasks?limit=…`，选中任务后再按编号读取单项。数据来源是 Mika 的远程任务回执，Mika 原生聊天可能有另外的记录。用户选择的详情可以保存在手机聊天记录中，后续的模型请求使用独立的消息历史。此功能需要安装 Mika 或 Mika Dev，启用其本机服务，并在 AI Anywhere 保存连接。任务协议可在 Mika 的 `core/remote/RemoteTaskApi.kt`、`RemoteTasks.kt` 及 Android 的 `task/RemoteTaskHub.kt` 中核对。
+
+协议兼容测试可用 `./mobile-android/test-mika-upstream.ps1 -MikaCheckout <Mika源码目录>` 复现，需先准备 Mika 的 Gradle 构建环境及本项目测试用的 JSON 库。测试启动 Mika 原版 `RemoteHost`，用 AI Anywhere 客户端验证提交、列表、按编号读取、核验说明和鉴权。任务后端使用 Mika 自带的测试夹具。此测试验证两个项目的实际协议，手机时钟的执行效果需另行验收。
+
+Android 12 模拟器从 0.8.30 原位升级到 0.8.31。安卓界面专项使用独立的本机任务服务，记录了 26 次 GET 和 1 次 POST。打开预览或取消均未提交任务，点「交给 Mika」后才发出唯一一次 POST。随后按原编号读取答复并保存到原聊天。专项也核对了草稿、待办队列、模型历史及切换对话后的行为，共通过 212 项检查。
+
 ## 0.8.30 手机上的联网排查
 
 Mika 的 `knowledge/apps/android-settings/APP.md` 涵盖 Wi-Fi 等系统设置操作。AI Anywhere 通过 Android 的网络管理接口实现其中的联网排查场景。在手机 Agent 对话输入 `/手机 网络` 可以离线采样；「设备工具 → 网络检查」支持重新检查。连接模型后，`read_device_status` 的 `network` 主题返回同一组系统读数。模型可经用户确认打开系统网络设置，手机在返回原聊天后重新读取并比较两次结果。

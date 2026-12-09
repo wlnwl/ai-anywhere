@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="57" android:versionName="0.8.30">
+    package="local.ai.anywhere" android:versionCode="58" android:versionName="0.8.31">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <intent>
