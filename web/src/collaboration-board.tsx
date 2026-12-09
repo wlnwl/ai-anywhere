@@ -697,6 +697,9 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
         ? t('负责新任务的规划，也接收总指挥聊天室里接下来的任务。', 'Plans new runs and leads new tasks in the coordinator room.')
         : t('负责规划新发布的任务。普通群聊仍由下方的默认回复者回复。', 'Plans newly published tasks. The default responders below handle regular chat.')}</p>
       {!projectAgents.length && <p className="collab-help">{t('先在本项目中启用一个 Agent，即可选择它或绑定到它的 Bot。', 'Enable an agent in this project to select it or one of its bots.')}</p>}
+      {canManageChannels && !project.bots?.length && <div className="collab-channel-actions">
+        <button type="button" disabled={busy} onClick={() => setBotEditor('new')}>{t('新建 Bot', 'New bot')}</button>
+      </div>}
       {!canManageChannels && <p className="collab-help">{t('仅团队管理员可更改总指挥。', 'Only the team owner can change the coordinator.')}</p>}
     </section>
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}

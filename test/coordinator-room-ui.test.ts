@@ -139,5 +139,14 @@ test('create a coordinator room from the workbench and send the coordinator an o
       await open(true);
       assert.equal(picker().value, id);
     }
+    team.bots = [];
+    await open(true);
+    const emptyGroup = element('select[name=projectCoordinatorId] optgroup[label="项目 Bot"]');
+    assert.match(emptyGroup.querySelector('option[disabled]')?.textContent ?? '', /还没有 Bot/);
+    const createBot = element<HTMLButtonElement>('section:has(>h3>label[for=project-coordinator]) button');
+    await import('../web/src/project-bot-dialog.js');
+    await act(async () => createBot.click());
+    assert.ok(document.querySelector('dialog.project-bot-dialog[open]'));
+    assert.ok(document.querySelector('dialog.workspace-tool-drawer[open]'));
   } finally { await act(async () => root.unmount()); }
 });

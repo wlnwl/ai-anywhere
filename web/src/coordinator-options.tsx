@@ -15,14 +15,16 @@ export function CoordinatorOptions({ bots = [], routes }: {
     return <option key={id} value={id} disabled={!!reason}>{label}{reason && ' · ' + reason}</option>;
   }
   return <>
-    {bots.length > 0 && <optgroup label={t('项目 Bot', 'Project bots')}>
+    <optgroup label={t('项目 Bot', 'Project bots')}>
+      {!bots.length && <option disabled>{t('本项目还没有 Bot', 'No bots in this project yet')}</option>}
       {bots.map(bot => {
         const route = routes.find(agent => agent.id === bot.routeId);
         return option(bot.id, route ? bot.name + ' · ' + route.name : bot.name, route);
       })}
-    </optgroup>}
-    {routes.length > 0 && <optgroup label="Agent">
+    </optgroup>
+    <optgroup label="Agent">
+      {!routes.length && <option disabled>{t('本项目还没有启用 Agent', 'No enabled agents in this project yet')}</option>}
       {routes.map(route => option(route.id, route.name, route))}
-    </optgroup>}
+    </optgroup>
   </>;
 }
