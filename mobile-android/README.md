@@ -1,5 +1,7 @@
 # AI Anywhere 安卓版
 
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.43 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.43)
+
 ## 手机上直接用 Agent
 
 从首页打开「手机 Agent」，也可以长按桌面的 AI Anywhere 图标，选择「手机 Agent」回到上次的本机对话。问「这台手机还剩多少内存」可以直接拿到带采样时间的 Android 系统读数。聊天、草稿和选用的资料保存在本机。这个入口可以在连接电脑和登录团队之前使用。
