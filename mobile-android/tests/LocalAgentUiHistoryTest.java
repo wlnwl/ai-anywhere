@@ -9,6 +9,7 @@ public final class LocalAgentUiHistoryTest {
     public static void main(String[] args) throws Exception {
         mikaNaturalRoutes();
         appLinkRoutes();
+        performanceRoutes();
         check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
         check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
                 && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
@@ -82,6 +83,38 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
         recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+    private static void performanceRoutes() {
+        String[][] commands = {{"/手机 性能复查","overview"},{"/手机 内存复查","memory"},{"/手机 温度复查","thermal"},
+                {"/手机 发热复查","thermal"},{"/手机 耗电复查","power"},{"/手机 电池复查","power"},{" /手机　状态复查 ","overview"}};
+        for (String[] item : commands) {
+            check(item[1].equals(PhonePerformanceQuery.explicit(item[0])), "explicit command maps to a fixed focus");
+            check(item[1].equals(PhonePerformanceQuery.localFocus(item[0], false)) && item[1].equals(PhonePerformanceQuery.localFocus(item[0], true)), "explicit offline command stays local with or without model for chat and queue");
+            check(LocalAgentUi.nativeKind(item[0]) == null, "trend command is not replaced by an instantaneous read");
+        }
+        String[][] natural = {{"手机最近很卡","overview"},{"我的手机发热严重","thermal"},{"手机耗电太快了","power"},
+                {"这台手机内存不够用","memory"},{"我的手机最近特别卡，帮我找原因","overview"},{"这部手机电量掉得很快，怎么回事？","power"},
+                {"请读取本机两次性能状态，完成后再回答","overview"},{"再测一次手机性能","overview"},{"比较两次手机性能读数","overview"},
+                {"请帮我复查手机内存","memory"},{"对比本机两次温度读数","thermal"},{"读取两次手机电池状态","power"}};
+        for (String[] item : natural) {
+            check(item[1].equals(PhonePerformanceQuery.localFocus(item[0], false)), "unconfigured short complaint is a useful offline query");
+            check(PhonePerformanceQuery.localFocus(item[0], true) == null, "configured model keeps control of multi-step diagnosis and queued model binding");
+            check(LocalAgentUi.nativeKind(item[0]) == null, "natural complaint never leaks into old immediate-sample shortcut");
+            check(item[1].equals(PhonePerformanceQuery.localFocus(item[0], true, false, "LOCAL")), "previously LOCAL queue item stays offline after a model is configured");
+            check(PhonePerformanceQuery.localFocus(item[0], false, false, "OPENAI_COMPATIBLE") == null, "model-bound queue item cannot change to native when configuration disappears");
+            check(PhonePerformanceQuery.localFocus(item[0], false, true, null) == null, "an attached image is never silently discarded by a natural-language fallback");
+        }
+        check(PhonePerformanceQuery.localFocus("/手机 性能复查", true, true, null) == null, "explicit command with attachment must retain the draft for correction rather than ignore media");
+        check(PhonePerformanceQuery.localFocus("/手机 性能复查", true, false, "OPENAI_COMPATIBLE") == null, "a legacy model-bound queue command never silently changes its saved execution channel");
+        for (String text : new String[]{null, "", "/手机 状态", "/手机 耗电复查然后清理", "不要查手机耗电", "朋友的手机最近很卡",
+                "我的电脑最近很卡", "帮我写手机耗电很快的文章", "手机最近很卡，帮我卸载应用", "手机卡顿如何优化", "手机最近很卡\n并打开设置"})
+            check(PhonePerformanceQuery.explicit(text) == null && PhonePerformanceQuery.natural(text) == null, "unrelated or compound actions retain existing routing");
+        for (String text : new String[]{"请读取本机两次性能状态，然后打开设置", "复查手机内存，并删除后台应用", "再测一次手机性能，接着截图",
+                "教我比较两次手机性能读数", "不要读取本机两次性能状态", "写一篇复查手机性能的教程", "比较两次朋友手机性能读数"}) {
+            check(PhonePerformanceQuery.natural(text) == null, "compound instructions, tutorials and negations do not trigger offline sampling");
+            check(LocalAgentUi.nativeKind(text) == null, "an unmatched recheck cannot be silently consumed by the old single-sample route");
+        }
+        check(LocalAgentUi.nativeKind("/手机 状态") == PhoneChatDiagnostics.Kind.PERFORMANCE, "existing explicit instantaneous status remains unchanged");
     }
     private static void appLinkRoutes() {
         String url = "https://example.test/path?q=%E4%B8%AD%E6%96%87&x=1#part-2";

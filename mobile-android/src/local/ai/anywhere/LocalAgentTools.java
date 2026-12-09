@@ -97,6 +97,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             return owner == appTurn && activity.foreground ? result : "原提问已结束或已离开手机 Agent。";
         }
         if ("read_media_status".equals(name)) return LocalAgentMedia.status(activity);
+        if ("read_performance_trend".equals(name)) {
+            String focus = performanceFocus(args);
+            return performanceTrend(cancellation, () -> PhonePerformanceTrend.collect(activity, focus));
+        }
         if ("read_device_status".equals(name)) {
             String topic = LocalAgentToolCatalog.string(args, "topic", 16);
             if (!Arrays.asList(LocalAgentToolCatalog.STATUS).contains(topic)) throw new IllegalArgumentException("未知手机读数");
@@ -447,6 +451,25 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             cancellation.throwIfCancelled();
             if (closed) throw new java.io.InterruptedIOException("原提问已结束，请在当前对话重新发起。");
         }
+    }
+
+    static String performanceFocus(JSONObject args) {
+        if (args.length() != 1 || !args.has("focus")) throw new IllegalArgumentException("性能复查只接受 focus 参数。");
+        String focus = LocalAgentToolCatalog.string(args, "focus", 16);
+        if (!Arrays.asList(LocalAgentToolCatalog.PERFORMANCE_FOCUS).contains(focus)) throw new IllegalArgumentException("未知性能复查范围。");
+        return focus;
+    }
+    interface PerformanceSample { PhoneChatDiagnostics.Result read() throws InterruptedException; }
+    static String performanceTrend(LocalAgentRunner.Cancellation cancellation, PerformanceSample sample) throws Exception {
+        cancellation.throwIfCancelled();
+        Thread worker = Thread.currentThread();
+        cancellation.onCancel(worker::interrupt);
+        try {
+            cancellation.throwIfCancelled();
+            PhoneChatDiagnostics.Result result = sample.read();
+            cancellation.throwIfCancelled();
+            return result.text;
+        } finally { cancellation.onCancel(null); }
     }
 
     private static int appPage(JSONObject args) {

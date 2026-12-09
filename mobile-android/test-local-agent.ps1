@@ -19,6 +19,8 @@ if (!(Test-Path -LiteralPath $jsonJar)) {
 }
 if ((Get-FileHash -LiteralPath $jsonJar -Algorithm SHA256).Hash -ne $jsonSha256) { throw 'Test JSON library checksum mismatch.' }
 $sources = @(
+    'src/local/ai/anywhere/PhonePerformanceTrend.java', 'tests/PhonePerformanceTrendTest.java',
+    'src/local/ai/anywhere/PhoneChatDiagnostics.java', 'tests/PhoneChatDiagnosticsTest.java', 'src/local/ai/anywhere/PhoneNetworkStatus.java', 'src/local/ai/anywhere/LocalShell.java',
     'src/local/ai/anywhere/MikaClockRequest.java', 'src/local/ai/anywhere/MikaTaskApi.java', 'tests/MikaClockRequestTest.java',
     'src/local/ai/anywhere/MikaTaskHistory.java', 'src/local/ai/anywhere/MikaTaskQuery.java', 'src/local/ai/anywhere/MikaTaskTurn.java',
     'src/local/ai/anywhere/MikaTaskConsent.java', 'src/local/ai/anywhere/MikaTaskScope.java', 'tests/MikaTaskToolsTest.java',
@@ -38,7 +40,7 @@ $sources = @(
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & (Join-Path $JavaHome 'bin/javac.exe') -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jsonJar;$AndroidJar" -d $testOutput @sources
 if ($LASTEXITCODE -ne 0) { throw 'Local Agent test compilation failed.' }
-foreach ($test in @('MikaClockRequestTest', 'MikaTaskToolsTest', 'LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest', 'LocalAgentQueueTest', 'LocalAgentContextTest', 'LocalAgentHistoryReadTest', 'LocalAgentTokenUsageTest', 'LocalAgentModelCatalogTest', 'LocalAgentModelProbeTest')) {
+foreach ($test in @('PhonePerformanceTrendTest', 'PhoneChatDiagnosticsTest', 'MikaClockRequestTest', 'MikaTaskToolsTest', 'LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest', 'LocalAgentQueueTest', 'LocalAgentContextTest', 'LocalAgentHistoryReadTest', 'LocalAgentTokenUsageTest', 'LocalAgentModelCatalogTest', 'LocalAgentModelProbeTest')) {
     & (Join-Path $JavaHome 'bin/java.exe') "-Djava.io.tmpdir=$temporary" -cp "$testOutput;$jsonJar;$AndroidJar" "local.ai.anywhere.$test"
     if ($LASTEXITCODE -ne 0) { throw "$test failed." }
 }

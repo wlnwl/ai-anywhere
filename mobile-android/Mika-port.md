@@ -1,5 +1,15 @@
 # Mika 能力迁移范围
 
+## 0.8.37 在手机对话中复查卡顿、发热和耗电
+
+手机 Agent 增加了 Android 本机的短时性能采样。原有 `read_device_status` 可以先查看即时状态，新工具 `read_performance_trend` 允许模型根据上一步的读数选择内存、温度、电池或综合复查。输入 `/手机 性能复查` 则直接在当前设备做两次采样，适合没有网络时使用。此功能直接调用 Android 接口，独立于 Mika Dev 的连接状态。
+
+读数用于观察采样期间的变化。电池电流是整块电池两次采样时的瞬时净电流，短时读数不足以计算某个应用的耗电量。电池温度来自电池传感器，系统的温控等级另行显示。设备没有提供的读数会在结果中标明。[Android 电池接口](https://developer.android.com/reference/android/os/BatteryManager#BATTERY_PROPERTY_CURRENT_NOW)
+
+即时查询和短时复查共用电池属性读取函数。Android 8.1 的整数接口会在缩窄类型时丢失“设备不支持”标志。新版在转换前先检查原始长整数，这样读不到电流会显示“未获取”，设备实际报告的零值仍可显示为零。[Android 8.1 电池接口实现](https://android.googlesource.com/platform/frameworks/base/+/android-8.1.0_r1/core/java/android/os/BatteryManager.java)
+
+Android 12 隔离模拟器上，受控模型先读综合结果，看到两个时点的低内存告警均为“否”、热限制均为 0，随后请求了电池复查。性能专项通过 388 项检查，16 份结果的实测间隔为 3.000 至 3.003 秒。输入「请读取本机两次性能状态，完成后再回答」时，无模型流程取得两次读数；模型流程在采样时停止或离开原聊天后，均未发出后续请求。运行 `tests/test-agent-upgrade.py --suite performance` 可在专用模拟器复验。
+
 ## 0.8.36 在指定应用打开链接与系统设置页
 
 对应 Mika 的 `phone_open_link`（`core/cap/phone/OpenLink.kt`、`core/tool/LinkPolicy.kt`）。手机 Agent 的 `open_app_link` 接受目标包名与 HTTPS 网址。Android 在当前用户资料中匹配可浏览的接收页面，用户看到完整网址与目标后决定是否打开；出现多个入口时可以选择具体入口。接收端按原网址取得路径、查询参数及片段。回执记录 Android 是否接受交接，网页是否加载、用户是否登录或完成后续操作需要在目标应用内查看。当前覆盖 HTTPS 应用链接；Mika 的其他自定义协议仍待迁入。

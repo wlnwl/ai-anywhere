@@ -181,10 +181,10 @@ final class PhoneChatDiagnostics {
     }
 
     private static void battery(Context context, Report report) {
-        int capacity = -1;
+        Integer capacity = null;
         try {
             BatteryManager manager = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
-            if (manager != null) capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            capacity = batteryProperty(manager, BatteryManager.BATTERY_PROPERTY_CAPACITY);
         } catch (RuntimeException ignored) { /* The sticky battery broadcast is the independent fallback. */ }
         Intent intent;
         try { intent = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); }
@@ -194,7 +194,19 @@ final class PhoneChatDiagnostics {
         Integer temperature = extra(intent, BatteryManager.EXTRA_TEMPERATURE);
         Integer voltage = extra(intent, BatteryManager.EXTRA_VOLTAGE);
         Integer status = extra(intent, BatteryManager.EXTRA_STATUS);
-        report.include(batteryReading(capacity, level, scale, temperature, voltage, status));
+        report.include(batteryReading(capacity == null ? -1 : capacity, level, scale, temperature, voltage, status));
+    }
+
+    /** Android 8.x getIntProperty narrows the unsupported Long.MIN_VALUE to a misleading zero. */
+    static Integer batteryProperty(BatteryManager manager, int property) {
+        if (manager == null) return null;
+        try { return batteryPropertyValue(manager.getLongProperty(property)); }
+        catch (RuntimeException unavailable) { return null; }
+    }
+
+    static Integer batteryPropertyValue(long value) {
+        if (value == Long.MIN_VALUE || value == Integer.MIN_VALUE || value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) return null;
+        return Integer.valueOf((int) value);
     }
 
     private static Integer extra(Intent intent, String key) {

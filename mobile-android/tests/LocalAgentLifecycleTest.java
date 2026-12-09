@@ -21,8 +21,34 @@ public final class LocalAgentLifecycleTest {
     private static int checks;
     private static void check(boolean value,String why) { if(!value)throw new AssertionError(why); checks++; }
     public static void main(String[] args) throws Exception {
-        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries(); historyTurnBoundaries();
+        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries(); historyTurnBoundaries(); performanceCancellation();
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
+    }
+    private static void performanceCancellation() throws Exception {
+        for (String focus : LocalAgentToolCatalog.PERFORMANCE_FOCUS)
+            check(focus.equals(LocalAgentTools.performanceFocus(new JSONObject().put("focus", focus))), "performance focus uses exact known values");
+        for (JSONObject args : new JSONObject[]{new JSONObject(), new JSONObject().put("focus", 1), new JSONObject().put("focus", "cpu"), new JSONObject().put("focus", "memory").put("duration", "999")}) {
+            boolean rejected = false;
+            try { LocalAgentTools.performanceFocus(args); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "invalid scope or extra sampling parameters are rejected before collection");
+        }
+        Cancel stopped = new Cancel(); stopped.cancel(); boolean[] sampled = {false};
+        try { LocalAgentTools.performanceTrend(stopped, () -> { sampled[0] = true; return new PhoneChatDiagnostics.Result("late", false); }); throw new AssertionError("cancelled sample accepted"); }
+        catch (InterruptedIOException expected) { check(!sampled[0], "already cancelled tool never starts sampling"); }
+        Cancel cancel = new Cancel(); CountDownLatch entered = new CountDownLatch(1); AtomicReference<Throwable> result = new AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try { LocalAgentTools.performanceTrend(cancel, () -> { entered.countDown(); Thread.sleep(30000); return new PhoneChatDiagnostics.Result("unexpected", false); }); }
+            catch (Throwable error) { result.set(error); }
+        });
+        worker.start(); check(entered.await(2, TimeUnit.SECONDS), "sampling started on a real worker"); cancel.cancel(); worker.join(2000);
+        check(!worker.isAlive() && result.get() instanceof InterruptedException, "tool cancellation interrupts a real sample wait promptly");
+        Cancel complete = new Cancel();
+        check(LocalAgentTools.performanceTrend(complete, () -> new PhoneChatDiagnostics.Result("actual first/second sample", true)).equals("actual first/second sample"), "complete partial receipt is preserved verbatim");
+        complete.cancel(); check(!Thread.currentThread().isInterrupted(), "completed tool removes its thread interrupt callback");
+        Cancel late = new Cancel();
+        try { LocalAgentTools.performanceTrend(late, () -> { late.cancel(); return new PhoneChatDiagnostics.Result("late", false); }); throw new AssertionError("late sample accepted"); }
+        catch (InterruptedIOException expected) { check(true, "cancellation between sample and delivery suppresses the receipt"); }
+        finally { Thread.interrupted(); }
     }
     private static void historyTurnBoundaries() throws Exception {
         JSONArray source = new JSONArray()

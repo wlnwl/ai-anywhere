@@ -114,7 +114,11 @@ final class LocalAgentUi {
             public List<String> skills(){return new ArrayList<>(selectedSkills);}
             public List<String> memories(){return new ArrayList<>(selectedMemory);}
             public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
-            public boolean localText(String text){return LocalAgentAppQuery.keyword(text) != null || LocalAgentAppStatus.packageArgument(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
+            public boolean localText(String text){
+                if(PhonePerformanceQuery.explicit(text)!=null)return true;
+                if(PhonePerformanceQuery.natural(text)!=null){try{return credentials.load()==null;}catch(Exception unavailable){return false;}}
+                return LocalAgentAppQuery.keyword(text) != null || LocalAgentAppStatus.packageArgument(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;
+            }
             public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
             public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
             public void notice(String text,boolean error){banner(text,error);}
@@ -266,6 +270,7 @@ final class LocalAgentUi {
     }
     static PhoneChatDiagnostics.Kind nativeKind(String text) {
         if (MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE) return null;
+        if (PhonePerformanceQuery.explicit(text) != null || PhonePerformanceQuery.natural(text) != null || PhonePerformanceQuery.avoidsSingleSample(text)) return null;
         PhoneChatDiagnostics.Kind kind = PhoneChatDiagnostics.match(text);
         if (kind == PhoneChatDiagnostics.Kind.MIKA && text.contains("任务")) return null;
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
@@ -281,13 +286,21 @@ final class LocalAgentUi {
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
         String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
         if (text.isEmpty() || (claim==null && imageRead != null)) return false;
+        if (attachment != null && PhonePerformanceQuery.explicit(text) != null) { banner("性能复查命令只读取本机状态。请先移除图片后再发送，草稿与附件已保留。", false); return false; }
         boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
         String appKeyword = mayReadLocally ? LocalAgentAppQuery.keyword(text) : null;
         String statusPackage = mayReadLocally ? LocalAgentAppStatus.packageArgument(text) : null;
         boolean localApp = appKeyword != null || statusPackage != null;
         LocalAgentUsageLedger.Range usageRange = mayReadLocally ? LocalAgentUsageLedger.chatRange(text) : null;
+        LocalAgentCredentials.Snapshot selectedModels = null;
+        if (mayReadLocally && claim == null && PhonePerformanceQuery.explicit(text) == null && PhonePerformanceQuery.natural(text) != null) {
+            try { selectedModels = credentials.snapshot(); }
+            catch (Exception unavailable) { banner("模型凭据无法读取，尚未采样或发送。草稿已保留。", true); return false; }
+        }
+        final String trendFocus = PhonePerformanceQuery.localFocus(text, selectedModels != null && selectedModels.active() != null,
+                attachment != null, claim == null ? null : claim.item.provider);
         PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null && !localApp ? nativeKind(text) : null;
-        boolean localRead = kind != null || usageRange != null || localApp;
+        boolean localRead = trendFocus != null || kind != null || usageRange != null || localApp;
         if (claim != null && claim.item.provider.equals("LOCAL") && !localRead) {
             banner("这项消息不再是可确定的本机查询，队列已暂停。", true); return false;
         }
@@ -295,7 +308,7 @@ final class LocalAgentUi {
         String modelLabel = "";
         if (!localRead) {
             try {
-                LocalAgentCredentials.Snapshot models = credentials.snapshot();
+                LocalAgentCredentials.Snapshot models = selectedModels == null ? credentials.snapshot() : selectedModels;
                 LocalAgentCredentials.Profile profile = attachment == null ? models.active() : models.vision();
                 if (attachment != null && profile == null) {
                     banner(visionUnavailable(models) + "。草稿和附件已保留。", false);
@@ -329,6 +342,7 @@ final class LocalAgentUi {
             if(claim!=null)claim.attach(user);
             if (localApp) user.put("content", "用户在本机查询了应用。");
             if (kind == PhoneChatDiagnostics.Kind.NETWORK) user.put("content", "用户在本机查看了网络状态。");
+            if (trendFocus != null) user.put("content", "用户在本机做了一次性能短时复查。");
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
@@ -345,20 +359,26 @@ final class LocalAgentUi {
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
-        banner(appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        banner(trendFocus != null ? "正在做约 3 秒短时复查… 可随时停止" : appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
         if (localRead) {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
                 try {
                     String result;
-                    if (appKeyword != null) result = LocalAgentAppQuery.answer(activity.getApplicationContext(), appKeyword);
+                    if (trendFocus != null) result = PhonePerformanceTrend.collect(activity.getApplicationContext(), trendFocus).text;
+                    else if (appKeyword != null) result = LocalAgentAppQuery.answer(activity.getApplicationContext(), appKeyword);
                     else if (statusPackage != null) result = LocalAgentAppStatus.offline(activity.getApplicationContext(), statusPackage);
                     else if (usageRange != null) result = usageLedger.chatReport(usageRange);
                     else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
                     else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
-                    request.put(message("assistant", localApp ? "已在本机显示这次应用查询的结果。"
+                    request.put(message("assistant", trendFocus != null ? "已在本机显示这次性能短时复查的结果。" : localApp ? "已在本机显示这次应用查询的结果。"
                             : sampleKind == PhoneChatDiagnostics.Kind.NETWORK ? "已在本机显示这次网络检查的结果。" : result));
                     activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,"",sampleKind == PhoneChatDiagnostics.Kind.NETWORK));
+                } catch (InterruptedException stopped) {
+                    activity.syncHandler.post(() -> {
+                        if (current(activeRun, activeSession)) { failed("短时复查已停止，没有继续采样。", draft, null, submittedRevision, LocalAgentRunner.Code.CANCELLED); queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED); }
+                        else if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);
+                    });
                 } catch (Exception error) {
                     activity.syncHandler.post(() -> {
                         if (current(activeRun, activeSession)) { failed("本机采样未完成，请重试。", draft, null, submittedRevision, null); queueUi.failed(claim,LocalAgentQueue.Reason.FAILED); }
@@ -548,6 +568,7 @@ final class LocalAgentUi {
         }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
+        sheet.content.addView(activity.popupUi.actionLink("性能短时复查", "将 /手机 性能复查 填入草稿；发送后比较约 3 秒内的实际变化", () -> { sheet.dismiss(); fill("/手机 性能复查"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
         sheet.content.addView(activity.popupUi.actionLink("系统设置", "打开声音、省电模式、日期和时间等页面", () -> { sheet.dismiss(); openSystemScreens(); }));
         sheet.content.addView(activity.popupUi.actionLink("Mika 任务", "查看公开任务与答复。也可直接问“Mika 最后一个任务怎么样？”；未配置模型时仅在本机预览。", () -> { sheet.dismiss(); openMikaTasks("/Mika"); }));

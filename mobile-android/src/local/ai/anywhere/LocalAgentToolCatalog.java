@@ -15,12 +15,14 @@ import org.json.JSONObject;
 final class LocalAgentToolCatalog {
     static final int TEXT_BYTES = 16384;
     static final String[] STATUS = {"device", "memory", "storage", "battery", "thermal", "performance", "network"};
+    static final String[] PERFORMANCE_FOCUS = {"memory", "thermal", "power", "overview"};
     static final String[] SCREENS = LocalAgentSystemScreen.keys();
 
     static JSONArray definitions() {
         try {
             return new JSONArray()
                     .put(tool("read_device_status", "读取本手机的一项即时设备状态。network 读取 Android 提供给本应用的默认网络、传输方式、联网验证、门户、计费及后台省流量状态。读数计入本轮对话；特定网站或服务是否可达需要单独验证。", "topic", STATUS))
+                    .put(tool("read_performance_trend", "在本手机后台做约3秒的两次实际采样，比较内存、发热或电池读数；focus可选memory、thermal、power、overview。仅报告这段短时间内可观察到的变化和缺失项，不能单独证明卡顿成因、长期耗电速度或电池健康；不修改设备设置。用户停止时取消采样。", "focus", PERFORMANCE_FOCUS))
                     .put(tool("read_media_status", "读取本机媒体音频是否活跃以及当前媒体音量。", null, null))
                     .put(tool("control_media_playback", "让 Android 向当前播放器发送播放、暂停、下一首或上一首按键。回执只确认按键已分派。", "action", new String[]{"play","pause","next","previous"}))
                     .put(tool("open_phone_screen", "经用户确认打开 Android 系统页面。battery 是电池用量，battery_saver 是省电模式，device_info 是关于手机。network 用于用户希望调整联网设置时，返回原对话后重新读取系统状态并与打开前对比。只查询时用 read_device_status，不需要打开设置。其他页面只报告是否打开。", "screen", SCREENS))
