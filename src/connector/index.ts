@@ -37,6 +37,7 @@ import { ConnectorSecureChannels } from './secure-channels.js';
 import { connectorSessionModelSettingsPath } from './session-model-settings.js';
 import { ManagedSessions, connectorManagedSessionsPath } from './managed-sessions.js';
 import { PhoneShell } from './phone-shell.js';
+import { PhoneModel } from './phone-model.js';
 import { startPhoneShellEndpoint } from './phone-shell-endpoint.js';
 import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof } from '../shared/auth.js';
 import { createDeviceAuthProof } from '../shared/device-auth.js';
@@ -196,7 +197,11 @@ const protectedInstallPaths = await Promise.all([
 }));
 const terminals = createNativeTerminals({ stateDir });
 const android = createAndroidDevices({ stateDir });
+const phoneModel = collaborationAgent === agent ? new PhoneModel(agent,
+  antigravity ? antigravityBin : codexBin, () => (antigravity ?? accountCodex!).listBotModels(),
+  undefined, antigravityAppDataDir) : undefined;
 const handleRequest = createRequestHandler({
+  phoneModel,
   turnReceipts: await TurnReceipts.open(join(stateDir, `connector-${deviceId}-turn-receipts.sqlite`)).catch((error) => {
     console.warn('Codex turn receipts unavailable:', (error as Error).message);
     return undefined;
@@ -343,6 +348,7 @@ function connect() {
           allowedRoots, collaborationRoots,
           relayUrl: url,
           runtimeName: collaborationAgent,
+          phoneModelInference: !!phoneModel,
           antigravityBin,
           collaborationPermissionMode: collaborationAgent === 'claude-code' ? undefined : collaborationPermissionMode,
           publicationWrite: collaborationPermissionMode !== 'ask',

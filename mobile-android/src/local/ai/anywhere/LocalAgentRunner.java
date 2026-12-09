@@ -1163,8 +1163,10 @@ final class LocalAgentRunner {
             if (call.hasImage && (status == 400 || status == 422) && rejectsVision(detail)) {
                 throw new AgentException(new Failure(Code.VISION_UNSUPPORTED, "所选模型或接口不支持图片输入，请选择支持视觉的模型。", status));
             }
-            String message = status == 401 || status == 403 ? "AI Anywhere 上游模型服务拒绝认证，请在工作台检查该渠道配置。"
-                    : status == 429 ? "上游模型服务正在限流或额度不足，请稍后重试。"
+            String message = status == 401 || status == 403 ? "上游模型服务拒绝认证或访问（HTTP " + status + "）。请检查该渠道的账号和模型权限。"
+                    : status == 402 ? "上游模型服务要求付费或余额不足（HTTP 402）。请检查额度或切换模型。"
+                    : status == 404 ? "上游模型接口或模型不存在（HTTP 404）。请检查工作台中的接口地址和模型名称。"
+                    : status == 429 ? "上游模型服务正在限流或额度不足（HTTP 429）。请稍后重试或检查额度。"
                     : "AI Anywhere 上游模型返回 HTTP " + status + "，请检查工作台渠道配置或切换其他模型。";
             throw new AgentException(new Failure(Code.HTTP, message, status));
         }

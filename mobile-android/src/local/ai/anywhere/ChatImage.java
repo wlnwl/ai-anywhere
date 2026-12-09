@@ -12,14 +12,16 @@ import org.json.JSONObject;
 import java.io.*;
 import java.util.UUID;
 
-/** One private copy per attachment draft. Only the selected image is accessible to the relay engine. */
+/** Private draft bytes, scoped to one conversation. */
 final class ChatImage {
     // Base64 expands by a third. Leave room for the thumbnail in the 5 MiB secure frame.
     static final int MAX = 3 * 1024 * 1024;
     static final int CHUNK = 48 * 1024; // multiple of three: Base64 chunks concatenate without padding
+    static final int FILE_MAX = 100 * 1024 * 1024, FILE_CHUNK = 256 * 1024;
     final File file;
     final String name, mime;
-    String path = "", turnRequest = "";
+    String path = "", turnRequest = "", documentReceipt = "";
+    boolean document;
 
     ChatImage(File file, String name, String mime) { this.file = file; this.name = name; this.mime = mime; }
 
@@ -31,6 +33,8 @@ final class ChatImage {
             if (!file.isFile()) return null;
             ChatImage image = new ChatImage(file, value.getString("name"), value.getString("mime"));
             image.path = value.optString("path");
+            image.document = value.optBoolean("document");
+            image.documentReceipt = value.optString("receipt");
             image.turnRequest = value.optString("turn");
             return image;
         } catch (JSONException | IllegalArgumentException invalid) { return null; }
@@ -38,13 +42,14 @@ final class ChatImage {
 
     String json() {
         try { return new JSONObject().put("id", file.getName().substring(6)).put("name", name)
-                .put("mime", mime).put("path", path).put("turn", turnRequest).toString(); }
+                .put("mime", mime).put("document", document).put("path", path)
+                .put("receipt", documentReceipt).put("turn", turnRequest).toString(); }
         catch (JSONException impossible) { throw new IllegalStateException(impossible); }
     }
 
     static ChatImage importFrom(ContentResolver resolver, File dir, Uri uri) throws IOException {
-        if (!"content".equals(uri.getScheme())) throw new IOException("请选择系统相册里的图片");
-        String name = "截图";
+        if (!"content".equals(uri.getScheme())) throw new IOException("请使用系统文件选择器");
+        String name = "attachment.bin";
         try (Cursor info = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (info != null && info.moveToFirst() && !info.isNull(0)) name = info.getString(0);
         }
@@ -53,7 +58,9 @@ final class ChatImage {
         try (InputStream in = resolver.openInputStream(uri)) { BitmapFactory.decodeStream(in, null, bounds); }
         String mime = bounds.outMimeType;
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !("image/png".equals(mime)
-                || "image/jpeg".equals(mime) || "image/webp".equals(mime))) throw new IOException("请选择 PNG、JPEG 或 WebP 图片");
+                || "image/jpeg".equals(mime) || "image/webp".equals(mime))) {
+            return importDocument(resolver, dir, uri, name);
+        }
         File file = new File(dir, "draft-" + UUID.randomUUID());
         boolean saved = false;
         try {
@@ -87,7 +94,29 @@ final class ChatImage {
         } finally { if (!saved) file.delete(); }
     }
 
+    private static ChatImage importDocument(ContentResolver resolver, File dir, Uri uri, String name) throws IOException {
+        File copy = new File(dir, "draft-" + UUID.randomUUID());
+        boolean saved = false;
+        try {
+            try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(copy)) {
+                if (in == null) throw new IOException("无法读取所选文件");
+                int count, total = 0;
+                byte[] buffer = new byte[32768];
+                while ((count = in.read(buffer)) != -1) {
+                    total += count;
+                    if (total > FILE_MAX) throw new IOException("单个文件不能超过 100 MiB");
+                    out.write(buffer, 0, count);
+                }
+            }
+            ChatImage draft = new ChatImage(copy, name, "application/octet-stream");
+            draft.document = true;
+            saved = true;
+            return draft;
+        } finally { if (!saved) copy.delete(); }
+    }
+
     Bitmap thumbnail() {
+        if (document) return null;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getPath(), options);
@@ -106,8 +135,9 @@ final class ChatImage {
 
     String chunk(int offset) throws IOException {
         long remaining = file.length() - offset;
-        if (offset < 0 || offset % CHUNK != 0 || remaining <= 0) throw new IOException("invalid image offset");
-        byte[] chunk = new byte[(int) Math.min(CHUNK, remaining)];
+        int chunkBytes = document ? FILE_CHUNK : CHUNK;
+        if (offset < 0 || offset % chunkBytes != 0 || remaining <= 0) throw new IOException("invalid attachment offset");
+        byte[] chunk = new byte[(int) Math.min(chunkBytes, remaining)];
         try (RandomAccessFile reader = new RandomAccessFile(file, "r")) {
             reader.seek(offset); reader.readFully(chunk);
         }

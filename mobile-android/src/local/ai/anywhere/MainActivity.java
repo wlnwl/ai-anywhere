@@ -21,6 +21,7 @@ public class MainActivity extends Activity {
  private String phoneShellAccount = "";
  private String authenticatedDraftOrigin="", activeDraftKey="";
  private final Map<String,String> sendDraftKeys=new HashMap<>();
+ private final Map<String,String> fileDraftText=new HashMap<>();
  DialogUi.Sheet teamDialog;
  AssistantChats assistantChats;
  DialogUi.Sheet phoneQuerySheet;
@@ -276,7 +277,7 @@ public class MainActivity extends Activity {
    composerTools.setGravity(Gravity.CENTER_VERTICAL);
    imageButton = button("＋", images::pick);
    imageButton.setTextSize(22); imageButton.setPadding(0,0,0,0);
-   imageButton.setContentDescription("添加图片"); imageButton.setTooltipText("添加图片");
+   imageButton.setContentDescription("添加图片或文件"); imageButton.setTooltipText("添加图片或文件");
    composerTools.addView(imageButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
    phoneShell = new LocalShellUi(this, popupUi, (action, payload) -> ready ? call(action, payload) : null,
        (connection, nonce, query) -> diagnosticSession.claimRemote(connection, nonce, query));
@@ -978,7 +979,7 @@ public class MainActivity extends Activity {
      Integer requestGeneration=requestGenerations.remove(id);
      if(action==null)return;
      android.util.Log.i("AIAnywhere","response "+action+" ok="+frame.optBoolean("ok"));
-     if(action.equals("attachment.upload")) {
+     if(action.equals("attachment.upload") || action.equals("attachment.file.upload")) {
        if (diagnosticScreenshot != null && diagnosticScreenshot.owns(id)) {
          diagnosticScreenshot.uploaded(frame.optBoolean("ok"),frame.optJSONObject("data")); return;
        }
@@ -1066,7 +1067,7 @@ public class MainActivity extends Activity {
          if (id.equals(computerDiagnosticRequest) && !uncertain) endComputerDiagnostic();
          restoreRejectedDraft(device,target,id);
        }
-       sendDraftKeys.remove(id);
+       fileDraftText.remove(id);sendDraftKeys.remove(id);
        if(selectedDeviceId.equals(device)&&thread.equals(target)) {
          renderConversation(false);
          notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
@@ -1178,6 +1179,8 @@ public class MainActivity extends Activity {
    requestDevices.put(id,selectedDeviceId);requestGenerations.put(id,generation);
    android.util.Log.i("AIAnywhere","request "+action);
    js("request("+JSONObject.quote(id)+","+JSONObject.quote(action)+","+payload.toString()+")");
+   // Each step of a document upload already has its own secure-channel timeout.
+   if (action.equals("attachment.file.upload")) return id;
    syncHandler.postDelayed(()->{
      if(pending.containsKey(id))failRequest(id,"请求尚未确认，请查看同步状态；不会自动重复发送。",true);
    },action.equals("session.read")?25000:60000);
@@ -1203,7 +1206,7 @@ public class MainActivity extends Activity {
      if (selectedDeviceId.equals(device) && id.equals(projectListRequest)) showDesktopProjects(null, message);
      return;
    }
-   if(action.equals("attachment.upload")) {
+   if(action.equals("attachment.upload") || action.equals("attachment.file.upload")) {
      if (diagnosticScreenshot != null && diagnosticScreenshot.owns(id)) diagnosticScreenshot.uploaded(false, null);
      else images.uploadFailed(id,message);
      return;
@@ -1234,7 +1237,7 @@ public class MainActivity extends Activity {
      }
      if(uncertain)sends.uncertain(id,message);else sends.fail(id,message);
      if(!uncertain)restoreRejectedDraft(device,target,id);
-     sendDraftKeys.remove(id);
+     fileDraftText.remove(id);sendDraftKeys.remove(id);
      if(thread.equals(target)&&selectedDeviceId.equals(device)){renderConversation(false);notice(message);}
    } else if(id.equals(historyRequestId)) {
      historyRequestId="";
@@ -1270,7 +1273,7 @@ public class MainActivity extends Activity {
    if(accounts!=null)accounts.close();
    models.select("",false);
    cancelHistoryPoll();historyRequestId="";historyDirty=false;
-   sends.disconnect(selectedDeviceId);pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+   sends.disconnect(selectedDeviceId);pending.clear();sendDraftKeys.clear();fileDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
  }
 
  void invalidateRelay() {
@@ -1383,7 +1386,7 @@ public class MainActivity extends Activity {
      renderSessionRows(false);
      contextTokens=-1;contextWindow=0;
      taskInbox.clear();
-     bindComposerDraft();pending.clear();sendDraftKeys.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+     bindComposerDraft();pending.clear();sendDraftKeys.clear();fileDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
      notice("正在连接 "+label+"…");
@@ -1887,7 +1890,7 @@ public class MainActivity extends Activity {
    if(!existing.isEmpty())return;
    for(SendLedger.Entry entry:sends.entries(device,target)) {
      if(entry.id.equals(id)&&SendLedger.FAILED.equals(entry.state)) {
-       String original = ChatDiagnosticSession.visibleText(entry.text);
+       String original = fileDraftText.containsKey(id) ? fileDraftText.get(id) : ChatDiagnosticSession.visibleText(entry.text);
        prefs.edit().putString(key,original).apply();
        if(current)draft.setText(original);
        return;
@@ -2234,7 +2237,7 @@ public class MainActivity extends Activity {
      return;
    }
    String value=draft.getText().toString().trim();
-   if((value.isEmpty()&&!images.selected())||thread.isEmpty()){notice("先选择会话并输入指令或添加图片");return;}
+   if((value.isEmpty()&&!images.selected())||thread.isEmpty()){notice("先选择会话并输入指令或添加附件");return;}
    if(!ready){notice("电脑连接已断开，草稿已保留");return;}
    if(!historyLoaded){notice("正在读取会话，请加载完成后发送");return;}
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
@@ -2275,7 +2278,18 @@ public class MainActivity extends Activity {
    return sendTurn(value,imagePath,true);
  }
 
+ String sendFileTurn(String wireText,String visibleText) throws JSONException {
+   String original = draft.getText().toString();
+   String id = sendTurn(wireText, "", true, visibleText);
+   if (id != null) fileDraftText.put(id, original);
+   return id;
+ }
+
  private String sendTurn(String value,String imagePath,boolean fromComposer) throws JSONException {
+   return sendTurn(value, imagePath, fromComposer, value);
+ }
+
+ private String sendTurn(String value,String imagePath,boolean fromComposer,String visibleText) throws JSONException {
      Set<String> baseline=new HashSet<>();for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))baseline.add(row.id);
      JSONObject payload=new JSONObject().put("threadId",thread).put("text",value);
      if(imagePath.isEmpty())payload.put("allowDesktopTextFallback",true);
@@ -2283,8 +2297,8 @@ public class MainActivity extends Activity {
      String id=call("turn.start",payload);
      if(id==null)return null;
      if (!computerDiagnosticScope.isEmpty() && value.equals(computerDiagnosticMessage)) computerDiagnosticRequest=id;
-     sends.discardRejectedText(selectedDeviceId,thread,value);
-     sends.begin(id,selectedDeviceId,thread,value,baseline);
+     sends.discardRejectedText(selectedDeviceId,thread,visibleText);
+     sends.begin(id,selectedDeviceId,thread,visibleText,baseline);
      if (fromComposer) {
        sendDraftKeys.put(id,activeDraftKey);
        draft.setText("");saveComposerDraft();

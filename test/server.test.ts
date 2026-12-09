@@ -487,6 +487,12 @@ test('only the approved connector supplies Bot models and project host; missing 
   const catalog = async () => (await rpc(client, 'collab.list', { projectId })).data.agentCatalog.find((row: { id: string }) => row.id === 'worker');
   assert.equal((await rpc(connector, 'collab.claim', { ...caps, botModels: [{ id: '', efforts: [] }] })).error, 'invalid_bot_model_catalog');
   assert.equal((await rpc(connector, 'collab.claim', caps)).ok, true);
+  const phoneModels = async (includeComputerModels: boolean) =>
+    (await rpc(client, 'phoneAgent.models', { includeComputerModels })).data.channels.filter((row: { id: string }) => row.id.startsWith('pc-model:'));
+  assert.deepEqual(await phoneModels(true), []);
+  assert.equal((await rpc(connector, 'collab.claim', { ...caps, phoneModelInference: true })).ok, true);
+  assert.deepEqual((await phoneModels(true)).map((row: {id: string; models: string[]}) => [row.id, row.models]), [['pc-model:worker', ['fast']]]);
+  assert.deepEqual(await phoneModels(false), []);
   assert.equal((await catalog()).host, undefined);
   assert.equal((await rpc(client, 'collab.configureMember', { projectId, deviceId: 'worker', workspace: '/repo', enabled: true })).ok, true);
   assert.deepEqual((await catalog()).botModels, caps.botModels);

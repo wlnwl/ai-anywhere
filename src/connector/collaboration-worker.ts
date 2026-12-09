@@ -33,6 +33,7 @@ type WorkerOptions = {
   antigravityBin?: string;
   collaborationPermissionMode?: PermissionMode;
   publicationWrite?: boolean;
+  phoneModelInference?: boolean;
   listBotModels?(signal: AbortSignal): Promise<BotModelOption[]>;
   createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean, botModel?: BotTurnModel): CollaborationRuntime;
   isBusy(): boolean;
@@ -224,6 +225,7 @@ export class CollaborationWorker {
         }
         const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
           botHost: hostname(), ...(botModels === undefined ? { botModelsPending: true } : { botModels }),
+          ...(this.options.phoneModelInference && botModels?.length ? { phoneModelInference: true } : {}),
           publicationRead: true, publicationWrite, workerReplies: true, workerArtifacts: !!this.options.relayUrl, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,

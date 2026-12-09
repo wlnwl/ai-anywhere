@@ -63,6 +63,7 @@ type AliveWebSocket = WebSocket & { isAlive?: boolean };
 type AuthenticatedDevice = Pick<DeviceAuthProof, 'id' | 'publicKey'>;
 type ReportedWorkspace = { projectId: string; workspace: string; head?: string; blocker?: string };
 type WorkerSettings = {
+  phoneModelInference: boolean;
   runtime: string; botHost?: string; botModels?: BotModelOption[]; collaborationPermissionMode?: string; webSearch: boolean;
   publicationRead: boolean; publicationWrite: boolean; publicationDelivery: boolean; baselines: ReportedWorkspace[];
 };
@@ -469,7 +470,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     if (typeof head === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) baselines.push({ projectId, workspace, head });
                     else if (blocker === 'git_baseline_missing' || blocker === 'workspace_unavailable') baselines.push({ projectId, workspace, blocker });
                   }
-                  const settings = { runtime: payload.runtimeName, botHost, botModels: botModelsPending ? previous?.botModels : botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
+                  const settings = { runtime: payload.runtimeName, phoneModelInference: payload.phoneModelInference === true, botHost, botModels: botModelsPending ? previous?.botModels : botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
                     publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
@@ -533,7 +534,16 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (action === 'phoneAgent.models' || action === 'phoneAgent.complete') {
               if (!channels || !meta.account) throw new Error('account_login_required');
               if (action === 'phoneAgent.models') {
-                data = { accountId: meta.account.accountId, channels: channels.phoneAgentModels() };
+                const computers = payload.includeComputerModels === true ? deviceRegistry.listApproved().flatMap(device => {
+                  if (device.role !== 'connector' || !device.routeDeviceId) return [];
+                  const peer = connectors.get(device.routeDeviceId);
+                  const settings = peer && workerSettings.get(peer);
+                  if (!settings?.phoneModelInference || !['codex', 'antigravity'].includes(settings.runtime) || !settings.botModels?.length) return [];
+                  const models = settings.botModels.map(model => model.id);
+                  return [{ id: 'pc-model:' + device.routeDeviceId, name: device.label || settings.botHost || device.routeDeviceId,
+                    provider: settings.runtime, protocol: 'OPENAI_COMPATIBLE', online: true, model: models[0], models }];
+                }) : [];
+                data = { accountId: meta.account.accountId, channels: [...computers, ...channels.phoneAgentModels()] };
               } else {
                 const controller = new AbortController();
                 const abort = () => controller.abort();

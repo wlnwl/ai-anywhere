@@ -32,7 +32,9 @@ final class LocalAgentModelProbe {
             messages.put(new JSONObject().put("role", "user").put("content",
                     "请调用 check_model_connection；收到回执后逐字回复其中的标记。"));
         } catch (JSONException invalidDefinition) { throw new IllegalStateException(invalidDefinition); }
-        LocalAgentRunner runner = new LocalAgentRunner(config, challenge, connections, 25000, 60000, LocalAgentRunner.Mode.MODEL_TEST);
+        // A relay completion can take 125 seconds. The tool challenge needs two completions.
+        int turnTimeoutMs = config.isRelay() ? 260_000 : 60_000;
+        LocalAgentRunner runner = new LocalAgentRunner(config, challenge, connections, 25_000, turnTimeoutMs, LocalAgentRunner.Mode.MODEL_TEST);
         return runner.run(messages, new LocalAgentRunner.Listener() {
             boolean usageWriteFailed;
             public void onStatus(String ignored) { }

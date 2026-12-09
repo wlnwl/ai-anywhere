@@ -8,6 +8,7 @@ import type { FileUploadManager } from './file-uploads.js';
 import type { BrowserSessionBroker } from '../browser-control/session-broker.js';
 import type { AccountControls } from './account-controls.js';
 import type { PhoneShell } from './phone-shell.js';
+import type { PhoneModel } from './phone-model.js';
 import type { DotBridge } from './dot-bridge.js';
 import { SESSION_STATUS_MAX_AGE_MS, type SessionStatusSnapshot } from '../shared/session-status.js';
 import {
@@ -83,6 +84,7 @@ type Dependencies = {
   accounts?: Pick<AccountControls, 'dispatch'>;
   readAgentQuota?(): Promise<unknown>;
   phoneShell?: Pick<PhoneShell, 'dispatch'>;
+  phoneModel?: Pick<PhoneModel, 'complete'>;
   dot?: Pick<DotBridge, 'send' | 'read'>;
   onSessionStatuses?(snapshot: SessionStatusSnapshot): void;
   watchDesktopNotifications?(target: { clientId: string; channelId: string }, payload: Payload): unknown;
@@ -139,7 +141,7 @@ async function headerModelCatalog(codex: CodexGateway) {
 export function createRequestHandler({
   turnReceipts,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, browser, accounts, readAgentQuota,
-  phoneShell, dot, agent, allowedRoots, agentStatus, workspaceTools,
+  phoneShell, phoneModel, dot, agent, allowedRoots, agentStatus, workspaceTools,
   deviceLabel = deviceId, mode = desktop ? 'desktop' : 'headless',
   networkAccess = false, allowFullAccess = false, defaultPermissionMode, collaborationPermissionMode, onSessionStatuses, watchDesktopNotifications,
 }: Dependencies) {
@@ -176,7 +178,7 @@ export function createRequestHandler({
       const run = () => dispatchAction({
         action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
         codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-        agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota,
+        agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota, phoneModel,
         networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
       });
       const dispatch = () => MEASURED_ACTIONS.has(action) ? measureOperation(action, run) : run();
@@ -197,11 +199,16 @@ export function createRequestHandler({
 async function dispatchAction({
   action, payload, requestId, clientId, clientDeviceId, clientChannelId, turnReceipts,
   codex, desktop, attachments, fileUploads, visualizations, downloads, deviceId, deviceLabel, mode, browser, accounts, phoneShell, dot,
-  agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota,
+  agent, allowedRoots, agentStatus, workspaceTools, readAgentQuota, phoneModel,
   networkAccess, allowFullAccess, defaultPermissionMode, collaborationPermissionMode, desktopModelSelections, getDesktopStatuses, refreshDesktopThreads, watchDesktopNotifications,
 }: DispatchContext) {
   const managedSession = mode === 'desktop'
     && codex.ownsManagedSession?.(String(payload.threadId || '').trim()) === true;
+  if (action === 'phoneModel.complete') {
+    if (!clientId || !clientDeviceId || !clientChannelId) throw new Error('authentication_failed');
+    if (!phoneModel) throw new Error('phone_model_runtime_unsupported');
+    return phoneModel.complete(payload);
+  }
   if (action === 'turn.delivery.status') {
     if (!turnReceipts) throw new Error('turn_receipts_unavailable');
     return turnReceipts.lookup(clientDeviceId, payload);

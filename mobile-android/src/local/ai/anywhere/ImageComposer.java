@@ -46,7 +46,7 @@ final class ImageComposer {
         label.setEllipsize(TextUtils.TruncateAt.END);
         chip.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         remove = new Button(activity, null, android.R.attr.borderlessButtonStyle);
-        remove.setText("×"); remove.setContentDescription("移除图片"); remove.setOnClickListener(v -> remove());
+        remove.setText("×"); remove.setContentDescription("移除附件"); remove.setOnClickListener(v -> remove());
         chip.addView(remove, activity.dp(44), activity.dp(44));
         chip.setOnClickListener(v -> pick());
         chip.setVisibility(View.GONE);
@@ -82,13 +82,13 @@ final class ImageComposer {
 
     void pick() {
         bind();
-        if (scope.isEmpty()) { activity.notice("请先连接并选择会话，再添加图片"); return; }
-        if (image != null && !image.turnRequest.isEmpty()) { activity.notice("上一张图片送达待核实"); return; }
+        if (scope.isEmpty()) { activity.notice("请先连接并选择会话，再添加附件"); return; }
+        if (image != null && !image.turnRequest.isEmpty()) { activity.notice("上一条附件消息送达待核实"); return; }
         pickerScope = scope;
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/png", "image/jpeg", "image/webp"});
+                .setType("*/*");
         try { activity.startActivityForResult(pick, PICK); }
-        catch (ActivityNotFoundException missing) { activity.notice("未找到系统图片选择器"); }
+        catch (ActivityNotFoundException missing) { activity.notice("未找到系统文件选择器"); }
     }
 
     void result(int result, Intent data) {
@@ -97,7 +97,7 @@ final class ImageComposer {
         pickerScope = null;
         Uri uri = data == null ? null : data.getData();
         if (result != Activity.RESULT_OK || uri == null || !same) return;
-        upload = ""; loading = true; progress = "正在读取图片…"; render();
+        upload = ""; loading = true; progress = "正在读取附件…"; render();
         final int version = ++revision;
         new Thread(() -> {
             try {
@@ -113,8 +113,8 @@ final class ImageComposer {
             } catch (IOException | RuntimeException error) {
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed() || version != revision) return;
-                    loading = false; progress = ""; render(); activity.notice("图片未添加：" +
-                            (error instanceof IOException ? error.getMessage() : "无法读取所选图片"));
+                    loading = false; progress = ""; render(); activity.notice("附件未添加：" +
+                            (error instanceof IOException ? error.getMessage() : "无法读取所选文件"));
                 });
             }
         }, "image-draft-import").start();
@@ -128,6 +128,7 @@ final class ImageComposer {
     void render() {
         chip.setVisibility(image == null && !loading ? View.GONE : View.VISIBLE);
         thumb.setImageBitmap(thumbnail);
+        thumb.setVisibility(image != null && image.document ? View.GONE : View.VISIBLE);
         label.setText((image == null ? "" : image.name) + (progress.isEmpty() ?
                 (image != null && !image.turnRequest.isEmpty() ? "\n送达待核实" : "") : "\n" + progress));
         remove.setEnabled(image == null || image.turnRequest.isEmpty() || !activity.pending.containsKey(image.turnRequest));
@@ -150,16 +151,17 @@ final class ImageComposer {
 
     void send(String text) throws JSONException {
         if (busy() || image == null) return;
-        if (!activity.supportsChatImage()) {
+        if (!image.document && !activity.supportsChatImage()) {
             progress = "此会话暂不支持图片，请更新或选择支持图片的连接器"; render(); return;
         }
         sourceDraft = activity.draft.getText().toString().trim();
-        caption = text.isEmpty() ? "请查看这张图片。" : text;
+        caption = text.isEmpty() ? (image.document ? "请查看这个文件。" : "请查看这张图片。") : text;
         JSONObject meta = new JSONObject().put("name", image.name).put("size", image.file.length()).put("mimeType", image.mime);
+        if (image.document) meta.put("caption", caption);
         if (thumbnail != null) meta.put("preview", ChatImage.previewMetadata(thumbnail));
-        progress = "正在上传图片…";
+        progress = image.document ? "正在上传文件…" : "正在上传图片…";
         upload = java.util.UUID.randomUUID().toString();
-        if (activity.call("attachment.upload", meta, upload) == null) upload = "";
+        if (activity.call(image.document ? "attachment.file.upload" : "attachment.upload", meta, upload) == null) upload = "";
         render();
     }
 
@@ -172,13 +174,13 @@ final class ImageComposer {
 
     void progress(String id, int percent) {
         if (!id.equals(upload) || image == null) return;
-        progress = percent >= 100 ? "图片已传输，等待电脑确认…" : "正在上传 " + percent + "%";
+        progress = percent >= 100 ? "已传输，等待电脑确认…" : "正在上传 " + percent + "%";
         render();
     }
 
     void uploadFailed(String id, String error) {
         if (!id.equals(upload)) return;
-        upload = ""; progress = "上传失败，重新发送可重试 · " + error; render();
+        upload = ""; progress = "上传失败，重新发送可重试 · " + ("file_upload_unsupported".equals(error) ? "请更新电脑连接器以支持文件上传" : error); render();
     }
 
     void interrupted() {
@@ -189,7 +191,8 @@ final class ImageComposer {
     void uploaded(String id, boolean ok, JSONObject data, String error) throws JSONException {
         if (!id.equals(upload) || image == null) return;
         upload = "";
-        if (!ok || data == null || data.optString("path").isEmpty() || data.optLong("size") != image.file.length()) {
+        if (!ok || data == null || data.optString("path").isEmpty() || data.optLong("size", -1) != image.file.length()
+                || (image.document && data.optString("turnText").isEmpty())) {
             progress = "上传失败，重新发送可重试" + (error.isEmpty() ? "" : " · " + error);
             render(); return;
         }
@@ -198,10 +201,12 @@ final class ImageComposer {
             progress = "文字已更新，请重新确认发送"; render(); return;
         }
         image.path = data.getString("path");
-        String turn = activity.sendTurn(caption, image.path);
+        image.documentReceipt = image.document ? data.getString("visibleText") : "";
+        String turn = image.document ? activity.sendFileTurn(data.getString("turnText"), image.documentReceipt)
+                : activity.sendTurn(caption, image.path);
         if (turn == null) { progress = "电脑已断开，草稿已保留"; render(); return; }
         image.turnRequest = turn; turns.put(turn, scope);
-        persist(); progress = "正在发送图文…"; render();
+        persist(); progress = "正在发送附件消息…"; render();
     }
 
     boolean ownsTurn(String id) { return turns.containsKey(id); }
@@ -217,14 +222,15 @@ final class ImageComposer {
         } else {
             if (!uncertain) stored.turnRequest = "";
             activity.prefs.edit().putString(key, stored.json()).apply();
-            if (scope.equals(key)) { progress = uncertain ? "送达待核实" : "图文未发送，可重试"; render(); }
+            if (scope.equals(key)) { progress = uncertain ? "送达待核实" : "附件消息未发送，可重试"; render(); }
         }
     }
 
     void reconcile(java.util.List<ConversationHistory.Message> rows) {
         if (image == null || image.turnRequest.isEmpty()) return;
         for (ConversationHistory.Message row : rows) {
-            if ("user".equals(row.kind) && !image.path.isEmpty() && image.path.equals(row.imagePath)) {
+            if ("user".equals(row.kind) && !image.path.isEmpty() && (image.document
+                    ? !image.documentReceipt.isEmpty() && row.text.endsWith(image.documentReceipt) : image.path.equals(row.imagePath))) {
                 turns.remove(image.turnRequest); clear(); return;
             }
         }

@@ -68,6 +68,21 @@ function request(action, payload = {}) {
   return { action, payload, requestId: 'request-1', clientId: 'client-1' };
 }
 
+test('phone model completion requires an authenticated device and its secure channel', async () => {
+  let calls = 0;
+  const handle = createRequestHandler({ ...createDependencies(), phoneModel: { complete: async () => {
+    calls++;
+    return { status: 200, body: { model: 'test', choices: [] } };
+  } } });
+  const message = request('phoneModel.complete', { model: 'test' });
+  for (const identity of [{}, { clientDeviceId: 'phone' }, { clientChannelId: 'secure' }]) {
+    assert.equal((await handle({ ...message, ...identity })).error, 'authentication_failed');
+  }
+  assert.equal(calls, 0);
+  assert.equal((await handle({ ...message, clientDeviceId: 'phone', clientChannelId: 'secure' })).ok, true);
+  assert.equal(calls, 1);
+});
+
 test('agent quota is readable without account-switch capability and still requires an authenticated phone', async () => {
   let reads = 0;
   const value = { provider: 'antigravity', rateLimits: null, rateLimitsByLimitId: {}, unavailableReason: 'no_windows' };

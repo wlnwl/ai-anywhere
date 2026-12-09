@@ -8,7 +8,7 @@ public final class LocalAgentModelEditorTest {
         try { action.run(); throw new AssertionError(why); }
         catch (IllegalArgumentException expected) { checks++; }
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         LocalAgentRunner.Provider openai = LocalAgentRunner.Provider.OPENAI_COMPATIBLE;
         LocalAgentRunner.Config original = new LocalAgentRunner.Config(openai, "https://models.example.invalid/v1", "manual-model", "saved-test-key");
         check(LocalAgentModelProfilesUi.editorKey(openai, original.endpoint, "", original).equals("saved-test-key"), "same saved editor may query with blank key");
@@ -64,6 +64,37 @@ public final class LocalAgentModelEditorTest {
         check(LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.OFF, "", text.id).contains("已关闭"),
                 "disabled and deleted-dedicated configuration state is visible");
         check(LocalAgentModelRolesUi.mainLabel(roles, "").contains("本机查询仍可使用"), "no main model does not imply offline features are disabled");
+        org.json.JSONArray relayChannels = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("id", "api:demo").put("name", "API")
+                        .put("protocol", "ANTHROPIC").put("model", "api-default"))
+                .put(new org.json.JSONObject().put("id", "pc-model:pc-A").put("name", "Codex · Desktop A")
+                        .put("protocol", "OPENAI_COMPATIBLE").put("provider", "codex")
+                        .put("models", new org.json.JSONArray().put("first").put("second")))
+                .put(new org.json.JSONObject().put("id", "pc-model:pc-B").put("name", "agy · Desktop B")
+                        .put("protocol", "OPENAI_COMPATIBLE").put("provider", "antigravity")
+                        .put("online", false).put("model", "last-seen"));
+        java.util.List<LocalAgentRelay.ModelOption> options = LocalAgentRelay.modelOptions(relayChannels);
+        check(options.size() == 4 && options.get(0).computer() && options.get(1).model.equals("second"),
+                "computer models appear together, preserving source model order");
+        check(options.get(2).channelName.equals("agy · Desktop B") && !options.get(2).online, "offline computer keeps its model and identity");
+        check(!options.get(3).computer() && options.get(3).online && options.get(3).protocol == LocalAgentRunner.Provider.ANTHROPIC,
+                "legacy API list without presence still works");
+        LocalAgentRelay.ModelOption pc = options.get(0);
+        LocalAgentRunner.Config saved = LocalAgentRunner.Config.forRelay(pc.protocol, "https://relay.example.test:8443", pc.channelId, pc.model);
+        LocalAgentRunner.Config restored = new LocalAgentRunner.Config(saved.provider, saved.endpoint, saved.model, saved.apiKey);
+        check(restored.isRelay() && restored.relayChannelId().equals("pc-model:pc-A") && restored.relayOrigin().equals("https://relay.example.test:8443"),
+                "saved computer model binds to the same computer and relay after reloading");
+        check(LocalAgentRelay.friendlyError("phone_model_auth_required").contains("登录")
+                && LocalAgentRelay.friendlyError("phone_model_offline").contains("离线")
+                && LocalAgentRelay.friendlyError("phone_model_timeout").contains("时限"), "node diagnostics distinguish sign-in, offline and timeout");
+        String[][] connectorErrors = {
+                {"unavailable", "重新选择"}, {"busy", "另一条请求"}, {"media_unsupported", "只接受文字"},
+                {"invalid_request", "本次输入"}, {"invalid_tools", "工具定义"}, {"invalid_output", "格式"},
+                {"no_final_text", "没有返回文字"}, {"runtime_unsupported", "版本"},
+                {"seed_failed", "启动"}, {"runtime_failed", "运行失败"}
+        };
+        for (String[] error : connectorErrors)
+            check(LocalAgentRelay.friendlyError("phone_model_" + error[0]).contains(error[1]), "diagnose " + error[0]);
         System.out.println("LocalAgentModelEditorTest: " + checks + " checks passed");
     }
 }

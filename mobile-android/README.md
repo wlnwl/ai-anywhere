@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.46 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.46)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.47 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.47)
 
 ## 手机上直接用 Agent
 
@@ -27,6 +27,8 @@
 「设备工具 → 系统设置」可以直接进入声音、省电模式、应用管理、日期和时间、系统语言、关于手机、位置信息、无障碍等安卓页面。也可以让已配置的手机 Agent 在聊天里打开相应页面。设置值由你在系统页面中调整。
 
 手机 Agent 支持分别选择文字和图片使用的模型。打开聊天顶栏的模型设置，点「模型分工」并选择已保存的配置。文字聊天使用主模型。图片和选取的 PDF 页面默认也用主模型，你可以指定另一项配置或关闭图片理解。附件预览会显示接收它的配置名称与模型 ID。图片任务中的工具往返使用同一模型；下一条纯文字消息回到主模型，之前的图片只保留文字占位和聊天答复。要让模型再次看原图，请重新选择附件。
+
+要让电脑上的模型处理手机 Agent 的文字对话，登录团队后从模型设置打开「AI Anywhere 模型通道」。在「电脑上的 Codex 和 agy」分组选择已上线电脑的模型。模型通过这台电脑已有的登录调用，电脑断开时手机会提示重连。图片与 PDF 页面理解可在「模型分工」里选用支持图片的 API 配置。
 
 在同一个长对话中，可以说「找出上一份分析第三部分的原文」或「根据刚才那次检查的结果继续比较」。手机 Agent 可以按页回读先前已完成的问答和工具结果，即使较早内容在模型请求里已经缩成摘录。回读使用当时保存的文字，能查回的范围取决于当前对话和模型配置。需要核对手机现在的状态时，可以明确要求重新检查。
 
@@ -214,6 +216,8 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 支持 `sessions.list`、`session.read`、`turn.start`、`turn.stop`、当前会话权限读取与修改，以及 `approval.requested` / `approval.pending` / `approval.respond` 交互式工具权限审批弹窗（支持一键允许或拒绝）。停止桌面所有者任务仍可能需要更完整的轮次参数。未确认的消息不自动重发。
 
 直聊输入框的「＋」可从系统文件选择器添加 PNG、JPEG 或 WebP 截图，连同问题发送。超过 3 MB 的图片会缩小后上传。点附件可换图，点「×」可移除；上传失败后图文保留在该会话，点击发送重试。需要宿主连接器支持原生图像输入（Codex App Server、支持图片的 Codex 桌面通道或 Antigravity）。历史中点图片可查看预览。
+
+在 Codex 直聊中，「＋」也可添加 PDF、TXT 等普通文件，每条消息支持一个，最大 100 MiB。文件通过当前电脑的加密连接分块上传，电脑保存原始文件并返回路径，App 再把该路径和你的问题发到当前会话。需要电脑连接器支持文件上传。Codex 能否读取某种格式，取决于电脑上可用的工具。
 
 其他文件可通过手机网页上传。设备私钥保存在 App 私有设置中，Android 备份关闭。系统浏览器与 App 配对身份独立。
 

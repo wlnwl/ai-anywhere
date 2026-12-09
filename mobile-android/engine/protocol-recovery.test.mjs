@@ -38,6 +38,9 @@ function harness({ autoSelect = false } = {}) {
     frames = [];
     constructor(url) { this.url = url; sockets.push(this); }
     send(raw) { this.frames.push(JSON.parse(raw)); }
+    addEventListener(type, listener) {
+      if (type === 'close') this.closeListener = listener;
+    }
     close(code = 1000) { this.readyState = 3; this.onclose?.({ code }); }
     server(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
   }
@@ -106,6 +109,101 @@ test('screenshot transfer reads bounded chunks into one attachment frame and rej
   assert.ok(h.events.some(e=>e.type==='requestFailed'&&e.requestId==='removed'));
 });
 
+test('direct chat transfers document bytes in bounded chunks and references only the host receipt', async () => {
+  const h = harness();
+  h.connect();
+  h.context.selectDevice('pc');
+  const channel = h.channels[0];
+  channel.becomeReady();
+  const bytes = Buffer.alloc(300000, 0xab);
+  const chunkSize = 256 * 1024;
+  h.context.Native.imageChunk = (id, offset) => {
+    assert.equal(id, 'doc');
+    return bytes.subarray(offset, offset + chunkSize).toString('base64');
+  };
+  const next = async (action, respond) => {
+    await new Promise(resolve => setImmediate(resolve));
+    const frame = channel.frames.at(-1);
+    assert.equal(frame.action, action);
+    const data = respond(frame.payload);
+    channel.incoming({ type: 'response', requestId: frame.requestId, ok: true, data });
+  };
+  h.context.request('doc', 'attachment.file.upload', { name: 'review.pdf', size: bytes.length, caption: 'Read this' });
+  await next('connector.status', () => ({ capabilities: { fileUpload: true } }));
+  await next('file.upload.begin', payload => {
+    assert.equal(payload.name, 'review.pdf');
+    assert.equal(payload.size, bytes.length);
+    assert.equal(payload.path, undefined);
+    return { uploadId: 'issued-id', chunkBytes: chunkSize };
+  });
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    await next('file.upload.chunk', payload => {
+      assert.equal(payload.uploadId, 'issued-id');
+      assert.equal(payload.offset, offset);
+      const slice = bytes.subarray(offset, offset + chunkSize);
+      assert.deepEqual(Buffer.from(payload.data, 'base64'), slice);
+      return { nextOffset: offset + slice.length };
+    });
+  }
+  const receipt = { name: 'review.pdf', path: '/tmp/host/random-review.pdf', size: bytes.length, sha256: 'a'.repeat(64) };
+  await next('file.upload.complete', payload => {
+    assert.equal(payload.uploadId, 'issued-id');
+    return receipt;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const result = h.events.find(event => event.frame?.requestId === 'doc');
+  assert.equal(result.deviceId, 'pc');
+  assert.ok(result.frame.ok);
+  assert.ok(result.frame.data.turnText.includes('## review.pdf: ' + receipt.path));
+  assert.ok(result.frame.data.visibleText.includes('Read this'));
+});
+
+test('restarting a WebView on the same phone uses fresh connector receipt IDs for uploads and model calls', async () => {
+  const requests = async (id) => {
+    const h = harness();
+    const ws = loginForChats(h);
+    ws.server({ type: 'presence', ...h.devices(['pc']) });
+    h.context.selectDevice('pc');
+    const channel = h.channels.at(-1);
+    channel.becomeReady();
+    h.context.request(id, 'attachment.file.upload', { name: id + '.pdf', size: 21 });
+    const status = channel.frames.at(-1);
+    channel.incoming({ type: 'response', requestId: status.requestId, ok: true, data: { capabilities: {fileUpload: true} } });
+    await new Promise(resolve => setImmediate(resolve));
+    const begin = channel.frames.at(-1);
+    assert.equal(begin.action, 'file.upload.begin');
+    assert.notEqual(begin.requestId, status.requestId);
+    h.context.phoneAgentRequest('phoneAgent.complete',
+      {channelId:'pc-model:pc', model:'test', payload:{messages:[]}}, 'pa-call-' + id, 'member-a', chatRelay);
+    const model = channel.frames.at(-1);
+    assert.equal(model.action, 'phoneModel.complete');
+    return [begin.requestId, model.requestId];
+  };
+  const first = await requests('first-native-id');
+  const second = await requests('second-native-id');
+  assert.notEqual(first[0], second[0]);
+  assert.notEqual(first[1], second[1]);
+});
+
+test('switching computers during an Android document upload never forwards file bytes to the new computer', async () => {
+  const h = harness();
+  const ws = h.connect();
+  ws.server({ type: 'presence', ...h.devices(['pc','other']) });
+  h.context.selectDevice('pc');
+  const source = h.channels.at(-1);
+  source.becomeReady();
+  h.context.request('doc', 'attachment.file.upload', { name: 'report.txt', size: 30, caption: 'Read' });
+  const first = source.frames.at(-1);
+  assert.equal(first.action, 'connector.status');
+  h.context.selectDevice('other');
+  const other = h.channels.at(-1);
+  other.becomeReady();
+  source.incoming({ type: 'response', requestId: first.requestId, ok: true, data: { capabilities: {fileUpload: true} } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.events.some(event => event.type === 'requestFailed' && event.requestId === 'doc'));
+  assert.ok(other.frames.every(frame => !frame.action.startsWith('file.upload.')));
+});
+
 const chatRelay = 'https://chat.test';
 function loginForChats(h, id = 'member-a', origin = chatRelay) {
   h.context.connect(origin, '');
@@ -113,6 +211,41 @@ function loginForChats(h, id = 'member-a', origin = chatRelay) {
   socket.server({ type: 'auth.ok', teamAuth: { required: true, account: { id, username: 'user' } }, ...h.devices([]) });
   return socket;
 }
+
+test('phone model requests reuse the selected secure channel and use another host without changing chats', async () => {
+  const h = harness();
+  const ws = loginForChats(h);
+  ws.server({ type:'presence', ...h.devices(['codex','agy']) });
+  h.context.selectDevice('codex');
+  const main = h.channels.at(-1);
+  main.becomeReady();
+  const call = (id, route) => h.context.phoneAgentRequest('phoneAgent.complete',
+    {channelId:'pc-model:'+route,model:'test',payload:{messages:[{role:'user',content:'test'}]}}, id, 'member-a', chatRelay);
+  const latest = (id) => h.events.find(event=>event.type==='phoneAgentResponse' && event.requestId===id);
+  for (const id of ['codex','agy']) {
+    call(id, id);
+    const target = h.channels.at(-1);
+    if(id==='agy') target.becomeReady();
+    await new Promise(resolve=>setImmediate(resolve));
+    const frame=target.frames.at(-1);
+    assert.equal(frame.action,'phoneModel.complete');
+    assert.equal(target.options.routeDeviceId,id);
+    assert.equal(frame.payload.model,'test');
+    assert.equal(target.options.identity.id,'test-client');
+    target.incoming({type:'response',requestId:frame.requestId,ok:true,data:{body:{id}}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(latest(id)?.data.body.id,id);
+  }
+  assert.equal(h.channels.length,2);
+  assert.ok(main.isReady());
+  assert.ok(ws.frames.every(frame=>frame.action!=='phoneAgent.complete'));
+  call('wrong','absent');
+  assert.equal(latest('wrong').error,'phone_model_offline');
+  call('pending','codex');
+  h.context.selectDevice('agy');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(latest('pending').error,'phone_model_offline');
+});
 
 function inboxSession() {
   const h = harness();

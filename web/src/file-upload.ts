@@ -17,6 +17,13 @@ type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<
 export async function uploadFile(
   file: File, request: Request, onProgress: (state: ImageUploadState) => void, isCurrent: () => boolean,
 ): Promise<UploadedFile> {
+  return uploadFileChunks(file, (start, end) => fileToBase64(new File([file.slice(start, end)], file.name)), request, onProgress, isCurrent);
+}
+
+export async function uploadFileChunks(
+  file: Pick<File, 'name' | 'size'>, readChunk: (start: number, end: number) => Promise<string>,
+  request: Request, onProgress: (state: ImageUploadState) => void, isCurrent: () => boolean,
+): Promise<UploadedFile> {
   if (file.size > MAX_UPLOAD_BYTES) throw new Error('file_upload_too_large');
   const check = () => { if (!isCurrent()) throw new Error('file_upload_cancelled'); };
   check();
@@ -31,7 +38,7 @@ export async function uploadFile(
     for (let offset = 0; offset < file.size;) {
       check();
       const end = Math.min(file.size, offset + chunkBytes);
-      const data = await fileToBase64(new File([file.slice(offset, end)], file.name));
+      const data = await readChunk(offset, end);
       check();
       const result = await request<{ nextOffset: number }>('file.upload.chunk', { uploadId, offset, data });
       if (result.nextOffset !== end) throw new Error('file_upload_offset_mismatch');

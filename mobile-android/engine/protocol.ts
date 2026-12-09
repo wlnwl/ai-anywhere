@@ -6,6 +6,10 @@ import {
   DEVICE_KEY_AUTH_CONTEXT,
 } from '../../src/shared/pairing-auth';
 import { BrowserSecureChannel } from '../../web/src/secure-channel-client';
+import { BridgeRequestManager } from '../../web/src/bridge-request-manager';
+import { WorkspaceHostConnection } from '../../web/src/workspace-host-connection';
+import type { BridgeMessage } from '../../web/src/app-types';
+import { buildFileMessage, uploadFileChunks } from '../../web/src/file-upload';
 import { TaskInbox } from './task-inbox';
 import { researchRecipients } from './research-recipients';
 
@@ -19,9 +23,14 @@ const CHANNEL_TIMEOUT_MS = 8_000;
 const MAX_RELAY_ATTEMPTS = 5;
 const TASK_WATCH_INTERVAL_MS = 15_000;
 const TASK_WATCH_REQUEST_PREFIX = 'native-task-watch-';
+const FILE_REQUEST_PREFIX = 'native-file-upload-';
 const TRANSIENT_RELAY_CLOSE_CODES = new Set([1000, 1001, 1006, 1011, 1012, 1013, 1014, 4005]);
 let socket: WebSocket | null = null;
 let channel: BrowserSecureChannel | null = null;
+const fileRequests = new BridgeRequestManager({
+  isConnected: () => canConnectDevice() && !!channel?.isReady(),
+  send: frame => !!channel?.sendFrame(frame),
+});
 let identity: ReturnType<typeof createDeviceIdentity>;
 let route = '', relayOrigin = '', epoch = 0, channelEpoch = 0;
 let authenticated = false, channelAttempts = 0;
@@ -29,6 +38,11 @@ let teamGate: 'team.bootstrap' | 'team.login' | null = null;
 let teamAccount = '', teamAccountId = '', teamRequestId = '', teamSequence = 0;
 let chatSequence = 0;
 const chatResponses = new Map<string, (frame?: Frame) => void>();
+let otherModelHosts: WorkspaceHostConnection | undefined;
+const selectedModelRequests = new BridgeRequestManager({
+  isConnected: () => channel?.isReady() === true,
+  send: frame => channel?.sendFrame(frame) === true,
+});
 let devices: any[] = [], onlineDevices = new Set<string>(), inventoryComplete = false;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -66,6 +80,8 @@ function clearTimers() {
 }
 
 function clearChannel() {
+  selectedModelRequests.rejectAll('phone_model_offline');
+  fileRequests.rejectAll('file_upload_interrupted');
   ++channelEpoch;
   inbox.reset();
   taskWatchPeers = [];
@@ -105,6 +121,34 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
     emit(responseType, { ...fields, ok: false, error: isRelayReady() ? 'account_login_required' : 'relay_disconnected' });
     return;
   }
+  if (action === 'phoneAgent.complete' && typeof payload.channelId === 'string' && payload.channelId.startsWith('pc-model:')) {
+    const target = payload.channelId.slice('pc-model:'.length);
+    if (!socket || !onlineDevices.has(target)) {
+      emit(responseType, { ...fields, ok: false, error: 'phone_model_offline' });
+      return;
+    }
+    const generation = epoch;
+    const options = { requestId: 'phone-inference-' + requestId, timeoutMs: 125_000 };
+    const input = { model: payload.model, payload: payload.payload };
+    const finish = (result: Frame) => {
+      if (generation === epoch && accountId === teamAccountId && origin === relayOrigin) emit(responseType, { ...fields, ...result });
+    };
+    if (target === route && !channel?.isReady()) {
+      finish({ ok: false, error: 'phone_model_connection_pending' });
+      return;
+    }
+    // Share the active chat channel on its route. A second handshake for the
+    // same phone and host would invalidate an in-flight desktop conversation.
+    const result = target === route ? selectedModelRequests.request('phoneModel.complete', input, options)
+      : (otherModelHosts ??= new WorkspaceHostConnection(socket, () => identity)).request(target, 'phoneModel.complete', input, options);
+    void result.then(data => finish({ ok: true, data }), (failure: Error) => {
+      const error = failure.message;
+      finish({ ok: false, error: error === 'request_timeout' ? 'phone_model_timeout'
+        : error.startsWith('workspace_host_') ? 'phone_model_offline' : error });
+    });
+    return;
+  }
+  if (action === 'phoneAgent.models') payload = { ...payload, includeComputerModels: true };
   const wireId = 'native-chat-' + (++chatSequence);
   const expire = () => chatResponses.get(wireId)?.();
   const timer = setTimeout(expire, action === 'phoneAgent.complete' ? 125_000 : 20_000);
@@ -130,6 +174,9 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
 }
 
 function interruptChatRequests() {
+  selectedModelRequests.rejectAll('phone_model_offline');
+  otherModelHosts?.clear();
+  otherModelHosts = undefined;
   for (const finish of chatResponses.values()) finish();
 }
 
@@ -218,6 +265,10 @@ function startChannel() {
     send: (frame, options) => current() && send(frame, options),
     onFrame: frame => {
       if (!current()) return;
+      if (String(frame.requestId || '').startsWith(FILE_REQUEST_PREFIX)) {
+        fileRequests.handle(frame as BridgeMessage);
+        return;
+      }
       if ((frame.type === 'response' || frame.type === 'ack')
         && String(frame.requestId || '').startsWith(TASK_WATCH_REQUEST_PREFIX)) {
         if (frame.type === 'response' && frame.requestId === watchRequestId && !frame.ok &&
@@ -226,6 +277,7 @@ function startChannel() {
       }
       if (frame.type === 'event' && frame.event === 'task.notification'
         && !requestedWatchIds.includes(frame.payload?.threadId)) return;
+      if (String(frame.requestId ?? '').startsWith('phone-inference-') && selectedModelRequests.handle(frame as BridgeMessage)) return;
       if (inbox.accept(frame)) return;
       if (frame.type === 'response' && !frame.ok) {
         frame.definitelyNotSent = definitelyNotSubmitted(String(frame.error ?? ''));
@@ -273,6 +325,7 @@ function updatePresence(message: Frame) {
     : devices.filter(item => typeof item === 'string' || item?.online === true)
       .map(item => typeof item === 'string' ? item : item.id));
   const online = Boolean(route) && onlineDevices.has(route);
+  otherModelHosts?.updatePresence([...onlineDevices]);
   if (route && !online) {
     const hadChannel = channel !== null || retryTimer !== null;
     clearChannel();
@@ -388,8 +441,8 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
       } else if (authenticated && teamAccountId && !teamRequestId && message.type === 'collab.changed') {
         emit('researchChanged', { teamAccountId });
         emit('directChanged', { teamAccountId, channelId: '' });
-      } else if (authenticated && channel) {
-        channel.handle(message);
+      } else if (authenticated && !otherModelHosts?.handle(message as any)) {
+        channel?.handle(message);
       }
     } catch {
       emit('error', { message: '协议处理失败' });
@@ -486,6 +539,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 (globalThis as any).selectDevice = (id: string) => {
   const selected = String(id || '').trim();
   if (!selected) return;
+  otherModelHosts?.release(selected);
   if (selected !== route) clearTaskWatch();
   route = selected;
   clearChannel();
@@ -512,6 +566,24 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 };
 
 (globalThis as any).request = (requestId: string, action: string, payload: any) => {
+  if (action === 'attachment.file.upload') {
+    const connection = channelEpoch;
+    // The connector retains receipts across WebView restarts. Scope every step to the native upload UUID.
+    let step = 0;
+    const sameConnection = () => connection === channelEpoch && canConnectDevice();
+    void uploadFileChunks(payload, async (start, end) => {
+      const data = Native.imageChunk(requestId, start);
+      if (data.length !== Math.ceil((end - start) / 3) * 4) throw new Error('file_upload_cancelled');
+      return data;
+    }, (op, body) => sameConnection()
+      ? fileRequests.request(op, body, { requestId: FILE_REQUEST_PREFIX + requestId + '-' + (++step) })
+      : Promise.reject(new Error('file_upload_interrupted')),
+    state => emit('imageUploadProgress', {requestId, percent: state.percent}), sameConnection).then(file => {
+      const message = buildFileMessage(String(payload.caption || ''), file);
+      emit('frame', {frame: {type: 'response', requestId, ok: true, data: {...file, ...message}}, deviceId: route});
+    }).catch(error => emit('requestFailed', {requestId, message: error instanceof Error ? error.message : 'file_upload_failed'}));
+    return;
+  }
   // Requests are sent once only. Recovery must never replay commands with an uncertain result.
   let options: FrameSendOptions | undefined;
   if (action === 'attachment.upload') {

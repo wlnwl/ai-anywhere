@@ -23,14 +23,18 @@ final class LocalAgentRelay {
         final String provider;
         final String model;
         final LocalAgentRunner.Provider protocol;
+        final boolean online;
 
-        ModelOption(String channelId, String channelName, String provider, String model, LocalAgentRunner.Provider protocol) {
+        ModelOption(String channelId, String channelName, String provider, String model, LocalAgentRunner.Provider protocol, boolean online) {
             this.channelId = channelId;
             this.channelName = channelName;
             this.provider = provider;
             this.model = model;
             this.protocol = protocol;
+            this.online = online;
         }
+
+        boolean computer() { return channelId.startsWith("pc-model:"); }
     }
 
     interface ModelsListener {
@@ -62,10 +66,6 @@ final class LocalAgentRelay {
 
     boolean isConnected() {
         return online && !account.isEmpty() && !origin.isEmpty();
-    }
-
-    String currentOrigin() {
-        return origin;
     }
 
     void authenticated(String accountId, String relayOrigin) {
@@ -204,29 +204,36 @@ final class LocalAgentRelay {
         }
         JSONObject data = e.optJSONObject("data");
         JSONArray rawChannels = data == null ? null : data.optJSONArray("channels");
+        if (rawChannels == null) {
+            listListener.onError("模型列表响应缺少渠道信息，请更新 AI Anywhere 中继后重试。");
+            return;
+        }
+        listListener.onModels(origin, modelOptions(rawChannels));
+    }
+
+    static List<ModelOption> modelOptions(JSONArray rawChannels) {
         List<ModelOption> options = new ArrayList<>();
-        if (rawChannels != null) {
-            for (int i = 0; i < rawChannels.length(); i++) {
-                JSONObject channel = rawChannels.optJSONObject(i);
-                if (channel == null) continue;
-                String id = channel.optString("id", "").trim();
-                String name = channel.optString("name", id).trim();
-                String provider = channel.optString("provider", "").trim();
-                String defaultModel = channel.optString("model", "").trim();
-                LocalAgentRunner.Provider protocol = parseProtocol(channel.optString("protocol", ""));
-                if (id.isEmpty() || protocol == null) continue;
-                JSONArray models = channel.optJSONArray("models");
-                if (models != null && models.length() > 0) {
-                    for (int m = 0; m < models.length(); m++) {
-                        String modelId = models.optString(m, "").trim();
-                        if (!modelId.isEmpty()) options.add(new ModelOption(id, name, provider, modelId, protocol));
-                    }
-                } else if (!defaultModel.isEmpty()) {
-                    options.add(new ModelOption(id, name, provider, defaultModel, protocol));
+        for (int i = 0; i < rawChannels.length(); i++) {
+            JSONObject channel = rawChannels.optJSONObject(i);
+            if (channel == null) continue;
+            String id = channel.optString("id", "").trim();
+            String name = channel.optString("name", id).trim();
+            String provider = channel.optString("provider", "").trim();
+            String defaultModel = channel.optString("model", "").trim();
+            LocalAgentRunner.Provider protocol = parseProtocol(channel.optString("protocol", ""));
+            if (id.isEmpty() || protocol == null) continue;
+            boolean online = channel.optBoolean("online", true);
+            JSONArray models = channel.optJSONArray("models");
+            if (models == null || models.length() == 0) models = new JSONArray().put(defaultModel);
+            for (int m = 0; m < models.length(); m++) {
+                String modelId = models.optString(m, "").trim();
+                if (!modelId.isEmpty()) {
+                    options.add(new ModelOption(id, name, provider, modelId, protocol, online));
                 }
             }
         }
-        listListener.onModels(origin, options);
+        options.sort((left, right) -> Boolean.compare(right.computer(), left.computer()));
+        return options;
     }
 
     private void failAll(String message) {
@@ -254,7 +261,7 @@ final class LocalAgentRelay {
         catch (JSONException impossible) { return new JSONObject(); }
     }
 
-    private static String friendlyError(String code) {
+    static String friendlyError(String code) {
         if ("account_login_required".equals(code) || "account_mismatch".equals(code))
             return "请先登录 AI Anywhere 团队账号后再使用线上模型。";
         if ("relay_disconnected".equals(code) || "relay_request_interrupted".equals(code))
@@ -265,6 +272,40 @@ final class LocalAgentRelay {
             return "该 AI Anywhere 模型渠道已被禁用或移除，请重新选择模型。";
         if ("agent_model_not_in_list".equals(code))
             return "该渠道的模型列表已更新，请重新选择模型。";
+        if ("phone_model_offline".equals(code))
+            return "电脑连接器已离线，请在电脑上启动连接器，恢复在线后再试。";
+        if ("phone_model_connection_pending".equals(code))
+            return "正在建立到所选电脑的连接，请等电脑连接完成后重试。";
+        if ("phone_model_not_available".equals(code) || "phone_model_unavailable".equals(code))
+            return "该模型已不可用，请刷新模型列表，重新选择这台电脑上的模型。";
+        if ("phone_model_auth_required".equals(code))
+            return "电脑模型需要登录或授权，请在该电脑的 Codex 或 agy 中完成登录后重试。";
+        if ("account_forbidden".equals(code))
+            return "当前团队账号无权使用这个模型通道，请确认设备授权。";
+        if ("phone_model_timeout".equals(code))
+            return "电脑模型未在时限内返回，请检查电脑连接和模型服务状态。";
+        if ("phone_model_busy".equals(code))
+            return "电脑模型正在处理另一条请求，请等它完成后重试。";
+        if ("phone_model_media_unsupported".equals(code))
+            return "该电脑模型通道只接受文字，请移除图片或改用支持图片的模型。";
+        if ("phone_model_invalid_request".equals(code))
+            return "电脑连接器无法处理本次输入，请缩短对话或精简附件后重试。";
+        if ("phone_model_invalid_tools".equals(code))
+            return "电脑连接器无法识别手机发来的工具定义，请更新 App 和电脑连接器。";
+        if ("phone_model_invalid_output".equals(code))
+            return "电脑模型的回复格式有误，请重试或选择其他模型。";
+        if ("phone_model_no_final_text".equals(code))
+            return "电脑模型结束了任务，但没有返回文字，请重试或更换模型。";
+        if ("phone_model_runtime_unsupported".equals(code))
+            return "电脑上的智能体版本不支持模型调用，请更新电脑上的 Codex 或 agy。";
+        if ("phone_model_seed_failed".equals(code))
+            return "电脑上的 Codex 未能启动测试会话，请检查该电脑的 Codex 登录和服务状态。";
+        if ("phone_model_runtime_failed".equals(code))
+            return "电脑上的智能体运行失败，请检查电脑端的登录状态和模型服务。";
+        if ("phone_model_unsupported_input".equals(code))
+            return "该电脑模型不支持本次输入或工具格式，请改用支持它的模型。";
+        if ("phone_agent_payload_too_large".equals(code))
+            return "本次输入超过中继请求的大小上限，请缩小图片或减少附带资料后重试。";
         if ("agent_api_timeout".equals(code))
             return "AI Anywhere 中继调用上游模型超时，请稍后重试。";
         if ("agent_api_response_too_large".equals(code))
