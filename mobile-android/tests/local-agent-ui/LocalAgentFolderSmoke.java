@@ -115,17 +115,21 @@ public final class LocalAgentFolderSmoke extends Instrumentation {
     private void click(String... labels) {
         long deadline=SystemClock.elapsedRealtime()+9000;
         do {
-            AccessibilityNodeInfo hit=findNode(getUiAutomation().getRootInActiveWindow(),labels);
-            while(hit!=null){if(hit.isClickable() && hit.isEnabled() && hit.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;hit=hit.getParent();}
+            if(clickNode(getUiAutomation().getRootInActiveWindow(),labels))return;
             SystemClock.sleep(80);
         } while(SystemClock.elapsedRealtime()<deadline);
         throw new IllegalStateException("missing control "+labels[0]);
     }
-    private static AccessibilityNodeInfo findNode(AccessibilityNodeInfo node,String[] labels) {
-        if(node==null)return null;
-        for(String label:labels) if(label.equalsIgnoreCase(String.valueOf(node.getText()))||label.equalsIgnoreCase(String.valueOf(node.getContentDescription())))return node;
-        for(int i=0;i<node.getChildCount();i++){AccessibilityNodeInfo child=findNode(node.getChild(i),labels);if(child!=null)return child;}
-        return null;
+    private static boolean clickNode(AccessibilityNodeInfo node,String[] labels) {
+        if(node==null)return false;
+        for(String label:labels) if(label.equalsIgnoreCase(String.valueOf(node.getText()))||label.equalsIgnoreCase(String.valueOf(node.getContentDescription()))) {
+            // DocumentsUI can retain the same provider name in a covered breadcrumb and the drawer.
+            // A non-actionable match must not hide the actual, clickable drawer entry.
+            AccessibilityNodeInfo hit=node;
+            while(hit!=null){if(hit.isVisibleToUser()&&hit.isClickable()&&hit.isEnabled()&&hit.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;hit=hit.getParent();}
+        }
+        for(int i=0;i<node.getChildCount();i++)if(clickNode(node.getChild(i),labels))return true;
+        return false;
     }
     private static void require(boolean okay,String reason){if(!okay)throw new IllegalStateException(reason);}
 }
