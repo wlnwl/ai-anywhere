@@ -14,12 +14,30 @@ public final class LocalAgentUiHistoryTest {
         check(LocalAgentAppQuery.keyword("  /应用　音乐 ").equals("音乐"), "accept Android keyboard spaces");
         check(LocalAgentAppQuery.keyword("/应用程序") == null && LocalAgentAppQuery.keyword("帮我找音乐") == null,
                 "natural questions still use the model");
+        check(!LocalAgentAppQuery.includeWork(LocalAgentAppQuery.keyword("/应用 时钟")), "ordinary offline search stays in the current profile");
+        String workQuery = LocalAgentAppQuery.keyword("/应用 --含工作　时钟");
+        check(LocalAgentAppQuery.includeWork(workQuery) && LocalAgentAppQuery.searchText(workQuery).equals("时钟"),
+                "explicit scope switch includes work profiles without changing the actual keyword");
+        check(LocalAgentAppQuery.includeWork(LocalAgentAppQuery.keyword("/工作应用"))
+                && LocalAgentAppQuery.searchText(LocalAgentAppQuery.keyword("/工作应用")).isEmpty(), "bare work alias includes work in first-page browsing");
+        check(LocalAgentAppQuery.searchText(LocalAgentAppQuery.keyword(" /工作应用 音乐 ")).equals("音乐"), "work alias supports an exact search term");
+        check(LocalAgentAppQuery.keyword("/工作应用程序") == null && !LocalAgentAppQuery.includeWork("--含工作时钟"),
+                "scope flag and alias require boundaries rather than silently expanding a search prefix");
         JSONObject page = new JSONObject().put("total", 2).put("apps", new JSONArray()
                 .put(new JSONObject().put("label", "时钟").put("package", "sample.clock")));
         String apps = LocalAgentAppQuery.format(page);
-        check(apps.contains("2 个") && apps.contains("前 1 个") && apps.contains("时钟\nsample.clock") && apps.contains("翻页"),
+        check(apps.contains("2 个") && apps.contains("前 1 个") && apps.contains("时钟 · 当前资料\nsample.clock") && apps.contains("翻页"),
                 "offline chat names the app, identifies its package and explains partial coverage");
         check(LocalAgentAppQuery.format(new JSONObject().put("total", 0)).contains("没有匹配项"), "empty search is explicit");
+        JSONObject profiles = new JSONObject().put("total", 2).put("profile_notice", "本次明确包含系统可访问的工作资料。")
+                .put("apps", new JSONArray().put(new JSONObject().put("label", "时钟").put("package", "sample.clock").put("profile_label", "当前资料"))
+                        .put(new JSONObject().put("label", "时钟").put("package", "sample.clock").put("profile_label", "工作/其他资料 · 10")))
+                .put("profiles", new JSONArray().put(new JSONObject().put("label", "工作/其他资料 · 11").put("available", false).put("reason", "资料已暂停")));
+        String copies = LocalAgentAppQuery.format(profiles);
+        check(copies.contains("时钟 · 当前资料\nsample.clock") && copies.contains("时钟 · 工作/其他资料 · 10\nsample.clock"),
+                "same package in different profiles remains visibly distinguishable");
+        check(copies.contains("本次明确包含") && copies.contains("工作/其他资料 · 11：资料已暂停"), "scope and unavailable profiles remain explicit");
+        check(copies.contains("/工作应用") && copies.contains("默认只查当前资料"), "local replies teach opt-in without silently expanding the next search");
         String marker = "【当前对话主动选用的本机技能与知识】\n";
         JSONArray history = new JSONArray()
                 .put(new JSONObject().put("role", "system").put("content", "persistent instructions"))

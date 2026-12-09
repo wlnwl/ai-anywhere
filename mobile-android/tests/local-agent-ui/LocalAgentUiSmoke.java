@@ -626,18 +626,27 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         } while (!pickerVisible && SystemClock.uptimeMillis() < openedBy);
         require(pickerVisible, "system PDF picker is the foreground window before pressing Back");
         // DocumentsUI may remember a nested folder visited by an earlier picker. Back first climbs
-        // that provider's directory tree. Never send Back once the selected file picker has closed.
+        // that provider's directory tree. Wait for each actual window transition before another Back;
+        // a cached accessibility root can outlive the picker and otherwise dismiss the chat beneath it.
         for (int step = 0; step < 12; step++) {
-            if (ui(() -> (Boolean) field(activity, "foreground"))) break;
+            if (ui(() -> (Boolean) field(activity, "foreground") || !(Boolean) field(field(local,"pdf"),"picking"))) break;
             android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
             if (root == null || !String.valueOf(root.getPackageName()).endsWith(".documentsui")) break;
-            require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK), "Android picker accepts Back");
-            SystemClock.sleep(300);
+            try {
+                getUiAutomation().executeAndWaitForEvent(
+                        () -> require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK), "Android picker accepts Back"),
+                        event -> event.getEventType() == android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                                || event.getEventType() == android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED, 4000);
+            } catch (java.util.concurrent.TimeoutException sameWindowFolderNavigation) {
+                // Folder navigation can change contents without changing the DocumentsUI window.
+            }
+            getUiAutomation().waitForIdle(300, 4000);
         }
         long deadline = SystemClock.uptimeMillis() + 8000;
         while (!ui(() -> (Boolean) field(activity, "foreground")) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
         waitForIdleSync();
         require((Boolean) field(activity, "foreground"), "chat foreground after PDF picker cancel");
+        require(field(local,"input") != null, "PDF cancel preserves the original chat dialog");
         require(draft.equals(((EditText) field(local, "input")).getText().toString()), "PDF picker cancel leaves draft unchanged");
         ContentValues details = new ContentValues();
         details.put(MediaStore.Downloads.DISPLAY_NAME, "local-agent-ui-qa-" + SystemClock.uptimeMillis() + ".pdf");

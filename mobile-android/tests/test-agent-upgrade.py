@@ -54,6 +54,13 @@ def main():
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")
     run("LocalAgentAppsSmoke")
+    if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
+        subprocess.run([sys.executable, str(Path(__file__).with_name("local-agent-ui") / "test-profile-apps.py"),
+                        "--adb", args.adb, "--serial", args.serial, "--qa-apk", str(args.qa_apk),
+                        "--record", str(args.apk.parent / ("publish-" + args.apk.stem.removeprefix("AIAnywhere-")) / "profile-fixture.json"),
+                        "--component", "LocalAgentProfileAppsSmoke"], check=True, timeout=480)
+    else:
+        print("Skipping managed-profile creation/removal: requires dedicated emulator-5588 / mika-ui-api31; continuing all other checks.", flush=True)
     run("LocalAgentRecurringSmoke")
     run("LocalAgentOrganizerSmoke")
     calendar_permissions = ("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR")

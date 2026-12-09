@@ -76,6 +76,8 @@ public final class LocalAgentCheckpointTest {
             check(LocalAgentCheckpoint.readOnly("read_device_status"), "known reads may be requested again as fresh observations");
             check(LocalAgentCheckpoint.readOnly("search_installed_apps") && !LocalAgentCheckpoint.readOnly("open_app_package")
                     && !LocalAgentCheckpoint.readOnly("share_text_to_app"), "recovery may search again but must not replay app handoffs");
+            check(LocalAgentCheckpoint.readOnly("search_profile_apps") && LocalAgentCheckpoint.readOnly("list_app_entries") && LocalAgentCheckpoint.readOnly("read_app_status") && !LocalAgentCheckpoint.readOnly("open_profile_app")
+                    && !LocalAgentCheckpoint.readOnly("open_app_details"), "profile navigation and app settings are never replayed");
             check(LocalAgentCheckpoint.readOnly("use_clock_tab", new JSONObject().put("action", "list"))
                     && !LocalAgentCheckpoint.readOnly("use_clock_tab", new JSONObject().put("action", "alarms")), "clock list can refresh while navigation remains classified as an action");
             try { store.load("../escape"); throw new AssertionError("path traversal accepted"); } catch (IOException expected) { checks++; }

@@ -2,7 +2,6 @@ package local.ai.anywhere;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
@@ -69,6 +68,21 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             return folderResult(selectedTurn.folder, handle, offset, list, cancellation);
         }
         if ("read_clock".equals(name)) return java.time.ZonedDateTime.now().toString();
+        if ("list_app_entries".equals(name) || "read_app_status".equals(name)) {
+            AppTurn owner = appTurn;
+            if (owner == null || !activity.foreground) return "请回到手机 Agent 对话后重新发起。";
+            String profile = LocalAgentToolCatalog.string(args, "profile", 64);
+            boolean status = name.equals("read_app_status");
+            if (!Boolean.TRUE.equals(owner.allowProfileSearch) && !(status && profile.equals("current") && Boolean.TRUE.equals(owner.allowSearch)))
+                return profile.equals("current") && status ? "请先用 search_installed_apps 取得本轮应用查询授权。"
+                        : "请先通过 search_profile_apps 取得本轮资料和入口查询授权。";
+            String target = LocalAgentToolCatalog.string(args, "package", 255);
+            String result;
+            try { result = status ? LocalAgentAppStatus.read(activity, target, profile) : owner.apps.activities(target, profile, appPage(args)); }
+            catch (IllegalArgumentException unavailable) { return unavailable.getMessage(); }
+            cancellation.throwIfCancelled();
+            return owner == appTurn && activity.foreground ? result : "原提问已结束或已离开手机 Agent。";
+        }
         if ("read_media_status".equals(name)) return LocalAgentMedia.status(activity);
         if ("read_device_status".equals(name)) {
             String topic = LocalAgentToolCatalog.string(args, "topic", 16);
@@ -80,24 +94,47 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         Pending request = new Pending(name, cancellation);
         switch (name) {
             case "search_installed_apps":
+            case "search_profile_apps":
             case "open_app_package":
+            case "open_profile_app":
+            case "open_app_details":
             case "share_text_to_app":
                 request.appTurn = appTurn;
                 if (request.appTurn == null || !activity.foreground) return "请回到手机 Agent 对话后重新发起。";
-                if (name.equals("search_installed_apps")) {
+                if (name.equals("search_installed_apps") || name.equals("search_profile_apps")) {
+                    request.profileSearch = name.equals("search_profile_apps");
                     request.appQuery = optionalText(args, "query", LocalAgentApps.MAX_QUERY_CHARS).trim();
-                    String page = LocalAgentToolCatalog.string(args, "page", 8);
-                    if (!page.matches("[1-9][0-9]{0,7}")) throw new IllegalArgumentException("应用列表页码从 1 开始。");
-                    request.appPage = Integer.parseInt(page);
-                    if (Boolean.FALSE.equals(request.appTurn.allowSearch)) return "本轮已取消应用查询。";
-                    if (Boolean.TRUE.equals(request.appTurn.allowSearch)) return searchApps(request);
-                    request.detail = "允许本轮 Agent 查询手机应用？\n\n查询条件：" + (request.appQuery.isEmpty() ? "全部可启动的应用" : request.appQuery)
-                            + "\n匹配到的名称和包名会发给当前模型。本次提问内可以继续查找和翻页。";
+                    request.appPage = appPage(args);
+                    Boolean consent = request.profileSearch ? request.appTurn.allowProfileSearch : request.appTurn.allowSearch;
+                    if (Boolean.FALSE.equals(consent)) return "本轮已取消应用查询。";
+                    if (Boolean.TRUE.equals(consent)) return searchApps(request);
+                    String scope = request.profileSearch ? "允许本轮 Agent 查询工作资料里的应用？" : "允许本轮 Agent 查询手机应用？";
+                    request.detail = scope + "\n\n查询条件：" + (request.appQuery.isEmpty() ? "全部可启动的应用" : request.appQuery)
+                            + (request.profileSearch ? "\n范围包括当前资料和系统允许访问的关联资料。匹配的名称、包名、启动入口和资料标识会发给当前模型。"
+                                    : "\n匹配到的名称和包名会发给当前模型。") + "本轮还可读取指定应用的启用状态、暂停标志、目标 Android SDK 和系统提供的版本信息。";
                 } else {
                     try {
                         String target = LocalAgentToolCatalog.string(args, "package", 255);
-                        request.appAction = name.equals("open_app_package") ? request.appTurn.apps.launch(target)
-                                : request.appTurn.apps.share(target, LocalAgentToolCatalog.string(args, "text", LocalAgentApps.MAX_SHARE_CHARS));
+                        LocalAgentApps apps = request.appTurn.apps;
+                        if ((name.equals("open_app_package") || name.equals("share_text_to_app")) && args.has("profile")
+                                && !"current".equals(args.opt("profile"))) {
+                            return "这个工具仅用于当前资料。没有打开应用或交接文字；打开其他资料请用 open_profile_app。";
+                        }
+                        switch (name) {
+                            case "open_app_package":
+                                request.appAction = apps.launch(target);
+                                break;
+                            case "share_text_to_app":
+                                request.appAction = apps.share(target, LocalAgentToolCatalog.string(args, "text", LocalAgentApps.MAX_SHARE_CHARS));
+                                break;
+                            default:
+                                String profile = LocalAgentToolCatalog.string(args, "profile", 64);
+                                if (!"current".equals(profile) && !Boolean.TRUE.equals(request.appTurn.allowProfileSearch))
+                                    return "请先使用 search_profile_apps 取得本轮授权，并从结果中选取目标资料。";
+                                String component = optionalText(args, "component", 512);
+                                request.appAction = name.equals("open_profile_app") ? apps.launch(target, profile, component)
+                                        : apps.details(target, profile, component);
+                        }
                     } catch (IllegalArgumentException unavailable) {
                         return "未执行应用操作。" + unavailable.getMessage();
                     }
@@ -140,27 +177,19 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 request.detail = "打开系统页面：" + screen;
                 break;
             case "select_installed_app":
-                request.intent = new Intent(Intent.ACTION_PICK_ACTIVITY)
-                        .putExtra(Intent.EXTRA_INTENT, new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER));
-                request.detail = "从系统列表选择一个应用并打开";
-                break;
             case "open_named_app":
-                String appName = LocalAgentToolCatalog.string(args, "name", 120).trim();
-                if (appName.isEmpty()) return "请提供应用显示名称。";
-                android.content.pm.PackageManager packages = activity.getPackageManager();
-                Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                java.util.List<Intent> matches = new java.util.ArrayList<>();
-                for (android.content.pm.ResolveInfo info : packages.queryIntentActivities(launcher, 0)) {
-                    if (!info.activityInfo.exported || !appName.equalsIgnoreCase(info.loadLabel(packages).toString().trim())) continue;
-                    matches.add(new Intent(launcher).setClassName(info.activityInfo.packageName, info.activityInfo.name));
+                request.appTurn = appTurn;
+                if (request.appTurn == null || !activity.foreground) return "请回到手机 Agent 对话后重新发起。";
+                String exactName = name.equals("open_named_app") ? LocalAgentToolCatalog.string(args, "name", 120).trim() : null;
+                request.appChoices = request.appTurn.apps.currentEntries(exactName);
+                if (request.appChoices.isEmpty()) return "当前资料里没有匹配的桌面应用。";
+                if (request.appChoices.size() == 1) {
+                    LocalAgentApps.Target only = request.appChoices.get(0);
+                    request.appAction = request.appTurn.apps.launch(only.packageName, "current", only.component());
+                    request.detail = request.appAction.detail;
+                } else {
+                    request.detail = exactName == null ? "从当前资料选择要打开的应用。" : "在当前资料中选择要打开的「" + exactName + "」。";
                 }
-                if (matches.isEmpty()) return "没有找到名称完全匹配的应用。可向用户核实桌面名称，或使用系统应用选择器。";
-                request.intent = matches.remove(0);
-                if (!matches.isEmpty()) {
-                    request.intent = Intent.createChooser(request.intent, "选择要打开的「" + appName + "」")
-                            .putExtra(Intent.EXTRA_INITIAL_INTENTS, matches.toArray(new android.os.Parcelable[0]));
-                }
-                request.detail = "打开应用「" + appName + "」";
                 break;
             case "compose_calendar_event":
                 String title = LocalAgentToolCatalog.string(args, "title", 200);
@@ -266,9 +295,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         activity.runOnUiThread(() -> present(request));
         request.done.await();
         cancellation.throwIfCancelled();
-        if (name.equals("search_installed_apps")) {
+        if (request.appQuery != null) {
             if (!request.authorized) {
-                request.appTurn.allowSearch = false;
+                if (request.profileSearch) request.appTurn.allowProfileSearch = false;
+                else request.appTurn.allowSearch = false;
                 return "本轮已取消应用查询。";
             }
             return searchApps(request);
@@ -309,13 +339,22 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
     void onResume() { calendarUi.resume(); }
+    void onPause() {
+        if (pending != null && pending.choosingAppEntry) finish(pending, false);
+    }
     void endTurn() { calendarUi.close(); appTurn = null; }
+
+    private static int appPage(JSONObject args) {
+        String value = LocalAgentToolCatalog.string(args, "page", 8);
+        if (!value.matches("[1-9][0-9]{0,7}")) throw new IllegalArgumentException("应用列表页码从 1 开始。");
+        return Integer.parseInt(value);
+    }
 
     private String searchApps(Pending request) throws Exception {
         if (request.appTurn != appTurn || !activity.foreground) return "原提问已结束或已离开手机 Agent。";
         request.cancel.throwIfCancelled();
         String result;
-        try { result = request.appTurn.apps.search(request.appQuery, request.appPage); }
+        try { result = request.appTurn.apps.search(request.appQuery, request.appPage, request.profileSearch); }
         catch (IllegalArgumentException invalidQuery) { return invalidQuery.getMessage(); }
         request.cancel.throwIfCancelled();
         if (request.appTurn != appTurn || !activity.foreground) return "原提问已结束或已离开手机 Agent。";
@@ -357,14 +396,29 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         try {
             switch (request.name) {
                 case "search_installed_apps":
-                    request.appTurn.allowSearch = true;
+                case "search_profile_apps":
+                    if (request.profileSearch) request.appTurn.allowProfileSearch = true;
+                    else request.appTurn.allowSearch = true;
                     request.authorized = true;
                     finish(request, true);
                     break;
                 case "open_app_package":
                 case "share_text_to_app":
-                    activity.startActivity(request.appAction.intent);
-                    request.message = request.appAction.acceptedMessage;
+                case "open_profile_app":
+                case "open_app_details":
+                case "select_installed_app":
+                case "open_named_app":
+                    try {
+                        if (request.appAction == null || request.appAction.requiresSelection()) {
+                            showAppEntries(request);
+                            return;
+                        }
+                        request.appAction.open(activity);
+                        request.message = request.appAction.acceptedMessage;
+                    } catch (IllegalArgumentException | IllegalStateException | SecurityException
+                            | android.content.ActivityNotFoundException unavailable) {
+                        request.message = "未能打开选定的应用或设置。目标可能已移动、暂停或锁定，请核对所选资料后重试。";
+                    }
                     finish(request, true);
                     break;
                 case "control_media_playback":
@@ -404,7 +458,6 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     request.message = list.length() == 0 ? "当前没有待办提醒。" : list.toString();
                     finish(request, true);
                     break;
-                case "select_installed_app":
                 case "choose_document_folder":
                 case "pick_text_document":
                 case "save_text_document":
@@ -424,6 +477,45 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
     }
 
+    private void showAppEntries(Pending request) {
+        LocalAgentApps.Prepared prepared = request.appAction;
+        String[] labels = new String[prepared == null ? request.appChoices.size() : prepared.entries.size()];
+        for (int i = 0; i < labels.length; i++) {
+            if (prepared == null) {
+                LocalAgentApps.Target target = request.appChoices.get(i);
+                labels[i] = target.label + "\n" + target.component();
+            } else {
+                LocalAgentApps.Entry entry = prepared.entries.get(i);
+                labels[i] = entry.label + "\n" + entry.component;
+            }
+        }
+        request.choosingAppEntry = true;
+        request.dialog = new AlertDialog.Builder(activity).setTitle("选择当前资料的入口")
+                .setItems(labels, (dialog, which) -> {
+                    if (pending != request || request.cancel.isCancelled() || !activity.foreground || request.appTurn != appTurn) {
+                        finish(request, false);
+                        return;
+                    }
+                    try {
+                        if (prepared == null) {
+                            LocalAgentApps.Target target = request.appChoices.get(which);
+                            request.appAction = request.appTurn.apps.launch(target.packageName, "current", target.component());
+                        } else {
+                            request.appAction = prepared.select(prepared.entries.get(which).component);
+                        }
+                    } catch (IllegalArgumentException | IllegalStateException | SecurityException unavailable) {
+                        request.message = "选定的应用入口已不可用。请重新查询。";
+                        finish(request, true);
+                        return;
+                    }
+                    request.choosingAppEntry = false;
+                    launch(request);
+                })
+                .setNegativeButton("取消", (dialog, which) -> finish(request, false))
+                .setOnCancelListener(dialog -> finish(request, false)).create();
+        request.dialog.show();
+    }
+
     boolean onActivityResult(int requestCode, int result, Intent data) {
         Pending request = pending;
         if (request == null || request.id < 0 || requestCode != request.id) return false;
@@ -431,20 +523,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             finish(request, false);
             return true;
         }
-        if ("select_installed_app".equals(request.name)) {
-            ComponentName selected = data.getComponent();
-            Intent target = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            boolean launcher = false;
-            if (selected != null) for (android.content.pm.ResolveInfo item : activity.getPackageManager().queryIntentActivities(target.setPackage(selected.getPackageName()),0)) {
-                if (item.activityInfo.exported && item.activityInfo.name.equals(selected.getClassName())) { launcher = true; break; }
-            }
-            if (launcher) try {
-                activity.startActivity(target.setComponent(selected));
-                request.message = "已请求打开用户选中的应用：" + selected.getPackageName();
-            } catch (android.content.ActivityNotFoundException | SecurityException failure) {
-                request.message = "无法打开所选应用。";
-            } else request.message = "选择器未返回可打开的桌面应用。";
-        } else if (data.getData() != null && "content".equals(data.getData().getScheme())) request.uri = data.getData();
+        if (data.getData() != null && "content".equals(data.getData().getScheme())) request.uri = data.getData();
         finish(request, true);
         return true;
     }
@@ -523,6 +602,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private static final class AppTurn {
         final LocalAgentApps apps;
         volatile Boolean allowSearch;
+        volatile Boolean allowProfileSearch;
         AppTurn(MainActivity activity) { apps = new LocalAgentApps(activity); }
     }
 
@@ -534,7 +614,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         LocalAgentMedia.Command media;
         AppTurn appTurn;
         LocalAgentApps.Prepared appAction;
+        java.util.List<LocalAgentApps.Target> appChoices;
+        boolean choosingAppEntry;
         String appQuery;
+        boolean profileSearch;
         int appPage;
         Intent intent;
         DiagnosticTurn turn;

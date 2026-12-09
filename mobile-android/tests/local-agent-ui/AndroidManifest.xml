@@ -1,10 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.ai.anywhere.localagentqa">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.ai.anywhere.localagentqa" android:versionCode="1" android:versionName="qa-profile-1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:label="AI Anywhere QA 接收器">
         <activity android:name="local.ai.anywhere.qa.HandoffFixtureActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
         </activity>
+        <activity-alias android:name="local.ai.anywhere.qa.AlternateShare" android:label="AI Anywhere QA 备选分享入口" android:targetActivity="local.ai.anywhere.qa.HandoffFixtureActivity" android:enabled="false" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+        </activity-alias>
+        <activity-alias android:name="local.ai.anywhere.qa.AlternateLauncher" android:label="AI Anywhere QA 接收器" android:targetActivity="local.ai.anywhere.qa.HandoffFixtureActivity" android:enabled="false" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+        </activity-alias>
         <provider android:name="local.ai.anywhere.qa.HandoffFixtureProvider" android:authorities="local.ai.anywhere.qa.handoff" android:exported="true"/>
         <provider android:name="local.ai.anywhere.qa.FolderProvider" android:authorities="local.ai.anywhere.qa.documents"
             android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
@@ -21,6 +27,8 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentCalendarSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated CalendarProvider and Tools QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentCalendarChatSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated CalendarProvider model round trip QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentAppsSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated app discovery and share handoff QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentProfileProbe" android:targetPackage="local.ai.anywhere" android:label="Isolated ordinary LauncherApps profile probe"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentProfileAppsSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated work-profile model round trip"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentContextSmoke" android:targetPackage="local.ai.anywhere" android:label="Context compression and memory search isolated QA"/>

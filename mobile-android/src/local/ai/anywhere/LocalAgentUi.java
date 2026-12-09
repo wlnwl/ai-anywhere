@@ -110,7 +110,7 @@ final class LocalAgentUi {
             public List<String> skills(){return new ArrayList<>(selectedSkills);}
             public List<String> memories(){return new ArrayList<>(selectedMemory);}
             public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
-            public boolean localText(String text){return LocalAgentAppQuery.keyword(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
+            public boolean localText(String text){return LocalAgentAppQuery.keyword(text) != null || LocalAgentAppStatus.packageArgument(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;}
             public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
             public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
             public void notice(String text,boolean error){banner(text,error);}
@@ -257,9 +257,11 @@ final class LocalAgentUi {
         if (text.isEmpty() || (claim==null && imageRead != null)) return false;
         boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
         String appKeyword = mayReadLocally ? LocalAgentAppQuery.keyword(text) : null;
+        String statusPackage = mayReadLocally ? LocalAgentAppStatus.packageArgument(text) : null;
+        boolean localApp = appKeyword != null || statusPackage != null;
         LocalAgentUsageLedger.Range usageRange = mayReadLocally ? LocalAgentUsageLedger.chatRange(text) : null;
-        PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null && appKeyword == null ? nativeKind(text) : null;
-        boolean localRead = kind != null || usageRange != null || appKeyword != null;
+        PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null && !localApp ? nativeKind(text) : null;
+        boolean localRead = kind != null || usageRange != null || localApp;
         if (claim != null && claim.item.provider.equals("LOCAL") && !localRead) {
             banner("这项消息不再是可确定的本机查询，队列已暂停。", true); return false;
         }
@@ -286,7 +288,7 @@ final class LocalAgentUi {
             JSONObject user = message("user", text);
             if (attachment != null) attachment.attach(user);
             if(claim!=null)claim.attach(user);
-            if (appKeyword != null) user.put("content", "用户在本机查询了应用。");
+            if (localApp) user.put("content", "用户在本机查询了应用。");
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
@@ -310,10 +312,11 @@ final class LocalAgentUi {
                 try {
                     String result;
                     if (appKeyword != null) result = LocalAgentAppQuery.answer(activity.getApplicationContext(), appKeyword);
+                    else if (statusPackage != null) result = LocalAgentAppStatus.offline(activity.getApplicationContext(), statusPackage);
                     else if (usageRange != null) result = usageLedger.chatReport(usageRange);
                     else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
                     else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
-                    request.put(message("assistant", appKeyword != null ? "已在本机显示这次应用查询的结果。" : result));
+                    request.put(message("assistant", localApp ? "已在本机显示这次应用查询的结果。" : result));
                     activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,""));
                 } catch (Exception error) {
                     activity.syncHandler.post(() -> {
@@ -829,7 +832,7 @@ final class LocalAgentUi {
     private void closeSheets() { appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
-    void pause() { queueUi.pause(); }
+    void pause() { queueUi.pause(); appsUi.pause(); tools.onPause(); }
     void resume() { tools.onResume(); if(dialog!=null)queueUi.refresh(); }
     boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         return tools.onRequestPermissionsResult(request, permissions, results);

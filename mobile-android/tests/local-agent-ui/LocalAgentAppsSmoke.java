@@ -184,7 +184,7 @@ public final class LocalAgentAppsSmoke extends Instrumentation {
             check(!((JSONArray)field(chat,"history")).toString().contains(PACKAGE),"reopened model history remains isolated from app query keyword");
         });
         stage="native_device_tools_app_search";click("设备工具");click("手机应用");setText("按应用名称或包名查找",PACKAGE);
-        click("选择应用："+LABEL+"，"+PACKAGE);click("打开应用");
+        click("选择应用："+LABEL+"，"+PACKAGE+"，当前资料");click("打开应用");
         check(waitNode(PACKAGE,true)!=null,"native launch confirmation shows exact package");
         click("打开此应用");Bundle result=external();check(result.getInt("count")==1&&Intent.ACTION_MAIN.equals(result.getString("action")),"offline native path opens exact receiver once");
         click("返回 AI Anywhere");check(requests.get()==before&&method(credentials,"load").invoke(credentials)==null,"native app controls never required a model");
