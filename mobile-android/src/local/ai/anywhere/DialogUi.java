@@ -258,7 +258,7 @@ final class DialogUi {
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(dp(20), dp(12), dp(20), dp(20));
             panel.setFocusableInTouchMode(true);
-            panel.setBackground(DesignTokens.sheetSurface(palette,
+            FrostedSurface.attach(dialog.getWindow(), panel, DesignTokens.sheetSurface(palette,
                     dp(DesignTokens.RADIUS_PANEL_HERO), dp(DesignTokens.STROKE_RIM_DP)));
 
             grabber = new View(activity);
@@ -383,7 +383,6 @@ final class DialogUi {
             // Keep the dialog anchored while it measures and responds to the keyboard.
             boolean animate = ValueAnimator.areAnimatorsEnabled();
             panel.animate().cancel();
-            panel.setAlpha(animate ? 0f : 1f);
             panel.setTranslationY(animate && compact ? dp(24) : 0f);
             float initialScale = animate && !compact ? .97f : 1f;
             panel.setScaleX(initialScale);
@@ -391,7 +390,7 @@ final class DialogUi {
             dialog.show();
             attachKeyboardWatcher();
             if (!animate) return;
-            ViewPropertyAnimator entrance = panel.animate().alpha(1f)
+            ViewPropertyAnimator entrance = panel.animate()
                     .setDuration(compact ? 240 : 210)
                     .setInterpolator(compact ? SHEET_ENTER : MODAL_ENTER);
             if (compact) entrance.translationY(0f);

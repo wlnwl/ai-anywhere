@@ -87,11 +87,12 @@ public class MainActivity extends Activity {
  private Button secondaryWelcomeAction;
 
  @Override public void onCreate(Bundle b) {
+   palette = AppPalette.read(this);
+   FrostedSurface.applyActivityTheme(this, palette);
    super.onCreate(b);
    notifications=new TaskNotifications(this);
    LocalAgentReminders.restore(this);
    notificationTarget=notifications.readTarget(getIntent());
-   palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
    diagnosticSession = new ChatDiagnosticSession(this);
    localAgentRelay = new LocalAgentRelay(this);
@@ -534,6 +535,7 @@ public class MainActivity extends Activity {
  }
 
  private void applyPalette(AppPalette choice) {
+   if (palette.day != choice.day) FrostedSurface.applyActivityTheme(this, choice);
    palette = choice;
    popupUi.setPalette(choice);
    int padH = dp(choice.compact ? DesignTokens.SPACE_MARGIN_COMPACT : DesignTokens.SPACE_MARGIN);
@@ -1534,11 +1536,12 @@ public class MainActivity extends Activity {
    }
    boolean rtl = getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
    int corner = dp(DesignTokens.RADIUS_PANEL_HERO);
-   android.graphics.drawable.GradientDrawable panelSurface = surface(palette.sidebarSurface, 0);
+   android.graphics.drawable.GradientDrawable panelSurface =
+       DesignTokens.sheetSurface(palette, 0, dp(DesignTokens.STROKE_RIM_DP));
    panelSurface.setCornerRadii(rtl
        ? new float[]{corner, corner, 0, 0, 0, 0, corner, corner}
        : new float[]{0, 0, corner, corner, corner, corner, 0, 0});
-   panel.setBackground(panelSurface);
+   FrostedSurface.attach(drawer.getWindow(), panel, panelSurface);
    panel.setFocusableInTouchMode(true);
 
    LinearLayout heading = new LinearLayout(this);
@@ -1654,8 +1657,7 @@ public class MainActivity extends Activity {
      window.setLayout(Math.min(dp(384), Math.max(1, width - dp(40))), -1);
      if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
        panel.setTranslationX(rtl ? dp(18) : -dp(18));
-       panel.setAlpha(.92f);
-       panel.animate().translationX(0).alpha(1).setDuration(260)
+       panel.animate().translationX(0).setDuration(260)
            .setInterpolator(new android.view.animation.PathInterpolator(.32f, .72f, 0f, 1f)).start();
      }
    }

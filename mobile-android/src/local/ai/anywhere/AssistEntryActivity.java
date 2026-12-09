@@ -9,12 +9,14 @@ import android.widget.EditText;
 /** Public system ASSIST / PROCESS_TEXT entry. External text is always previewed, never executed. */
 public final class AssistEntryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
+        AppPalette palette = AppPalette.read(this);
+        FrostedSurface.applyActivityTheme(this, palette);
         super.onCreate(state);
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         if (keyguard == null || keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) { finish(); return; }
         if (Intent.ACTION_ASSIST.equals(getIntent().getAction()) && AssistVoiceService.showAssistant()) { finish(); return; }
-        DialogUi ui = new DialogUi(this, AppPalette.read(this));
+        DialogUi ui = new DialogUi(this, palette);
         DialogUi.Sheet sheet = ui.create("", "预览助理文字", "仅使用系统选中的文字。核对来源和内容后加入手机 Agent 草稿，不会自动发送。");
         CharSequence selected = Intent.ACTION_PROCESS_TEXT.equals(getIntent().getAction()) ? getIntent().getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT) : null;
         if(selected!=null && LocalCodePreview.show(this,selected.toString(),this::finish))return;

@@ -1,0 +1,6 @@
+<resources>
+    <style name="FrostedAlert" parent="@style/FrostedAlertBase">
+        <item name="android:windowBlurBehindEnabled">true</item>
+        <item name="android:windowBlurBehindRadius">24dp</item>
+    </style>
+</resources>

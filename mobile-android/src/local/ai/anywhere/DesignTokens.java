@@ -134,7 +134,7 @@ final class DesignTokens {
 
     static GradientDrawable sheetSurface(AppPalette palette, int radiusPx, int strokePx) {
         GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{palette.dialogStart, palette.dialogEnd});
+                new int[]{palette.dialogStart | 0xff000000, palette.dialogEnd | 0xff000000});
         shape.setCornerRadius(radiusPx);
         shape.setStroke(Math.max(1, strokePx), palette.rim);
         return shape;

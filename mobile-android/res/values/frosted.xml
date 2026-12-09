@@ -1,0 +1,25 @@
+<resources>
+    <attr name="frostTop" format="color" />
+    <attr name="frostBottom" format="color" />
+    <attr name="frostRim" format="color" />
+
+    <style name="AnywhereNight" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:alertDialogTheme">@style/FrostedAlert</item>
+        <item name="frostTop">#20262D</item>
+        <item name="frostBottom">#15191E</item>
+        <item name="frostRim">#30FFFFFF</item>
+    </style>
+    <style name="AnywhereDay" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:alertDialogTheme">@style/FrostedAlert</item>
+        <item name="frostTop">#F3F7FA</item>
+        <item name="frostBottom">#E6EEF4</item>
+        <item name="frostRim">#24374654</item>
+    </style>
+    <style name="FrostedAlertBase" parent="@android:style/ThemeOverlay.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/frosted_alert</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.50</item>
+    </style>
+    <style name="FrostedAlert" parent="@style/FrostedAlertBase" />
+</resources>
