@@ -1,0 +1,70 @@
+// Floating controls can sit above messages, inside a dialog, or in a body portal.
+// Resolve the opaque pigment at the root, outside translucent workspace chrome.
+:root {
+  --floating-solid: var(--theme-panel, var(--appearance-surface, #191d23));
+  --floating-fill: var(--floating-solid);
+  --floating-filter: none;
+
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (color: color-mix(in srgb, black, transparent)) {
+    --floating-fill: color-mix(in srgb, var(--floating-solid) 97%, transparent);
+    --floating-filter: blur(20px) saturate(125%);
+  }
+
+  @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    --floating-fill: var(--floating-solid);
+    --floating-filter: none;
+  }
+}
+
+@mixin floating-surface {
+  background-color: var(--floating-fill);
+  -webkit-backdrop-filter: var(--floating-filter);
+  backdrop-filter: var(--floating-filter);
+}
+
+:root[data-theme] {
+  :is(.new-session-dialog:not(dialog), .pairing-dialog, .run-details-sheet,
+      .suite-popover, .bot-agent-popup, .workspace-host-menu, .room-message-menu,
+      .orca-pane-menu, .model-config-popover, .permission-mode-popover, .custom-select-menu,
+      .presence-context-popover, .dm-shortcuts > .prompt-chips,
+      .workspace-page.collab-board .room-mention-list, .room-shortcuts-panel) {
+    @include floating-surface;
+  }
+
+  // Frost the native backdrop instead of the dialog itself so fixed-position
+  // menus inside it still use the viewport for their pointer coordinates.
+  dialog[open]:not(.team-dialog) {
+    background-color: var(--floating-fill);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  // The sticky title also crosses this drawer's own scrolling form.
+  .workspace-tool-drawer > header {
+    background-color: var(--floating-solid);
+  }
+
+  @media (max-width: 1040px) {
+    .app-shell .chat-outline { @include floating-surface; }
+  }
+
+  @media (max-width: 760px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
+    .workspace-page .fusion-rail-scroll:not([hidden]),
+    .app-shell > .sidebar.chat-sidebar {
+      @include floating-surface;
+    }
+  }
+
+  dialog[open]:not(.team-dialog)::backdrop,
+  .new-session-overlay, .pairing-dialog-backdrop, .run-details-backdrop,
+  .drawer-backdrop, .workspace-page .fusion-rail-scrim {
+    background-color: rgba(12, 16, 23, .38);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+
+    @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+}

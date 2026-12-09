@@ -67,7 +67,7 @@
   .workspace-page .fusion-rail-scroll button, .workspace-page .fusion-rail-scroll summary { min-height: 40px; }
 }
 .workspace-page .fusion-search-dialog {
-  position: fixed; inset: max(12vh, 24px) auto auto 50%; transform: translateX(-50%); margin: 0;
+  position: fixed; inset: max(12vh, 24px) 0 auto; margin: 0 auto;
   width: min(450px, calc(100vw - 24px)); max-height: 75dvh; overflow: hidden;
   border: 1px solid var(--workspace-border); border-radius: 10px; padding: 0;
   color: var(--appearance-text); background: var(--workspace-rail,var(--appearance-background, #252525));

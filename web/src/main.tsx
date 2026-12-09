@@ -16,6 +16,7 @@ import './chat-outline.css';
 import './room-message-menu.css';
 import './reply-colors.css';
 import './theme/obsidian-mist.scss';
+import './theme/floating-surfaces.scss';
 
 const researchPanel = window !== window.parent && new URLSearchParams(location.search).get('view') === 'research'
   ? sidePanelTarget(location) : null;
