@@ -1,5 +1,11 @@
 # Mika 能力迁移范围
 
+## 0.8.30 手机上的联网排查
+
+Mika 的 `knowledge/apps/android-settings/APP.md` 涵盖 Wi-Fi 等系统设置操作。AI Anywhere 通过 Android 的网络管理接口实现其中的联网排查场景。在手机 Agent 对话输入 `/手机 网络` 可以离线采样；「设备工具 → 网络检查」支持重新检查。连接模型后，`read_device_status` 的 `network` 主题返回同一组系统读数。模型可经用户确认打开系统网络设置，手机在返回原聊天后重新读取并比较两次结果。
+
+新增的普通权限 `ACCESS_NETWORK_STATE` 用于读取 AI Anywhere 所见默认网络的传输类型、互联网能力、系统验证状态、网页登录提示、计费标志及本应用的后台省流量限制。Android 10 及以上优先打开系统互联网面板，旧版 Android 或缺少相应面板的设备使用 Wi-Fi 设置。系统网络读数适用于当前应用；特定网站或模型服务的认证与可达性要另行核对。[Android 网络状态](https://developer.android.com/develop/connectivity/network-ops/reading-network-state) · [Android 系统设置面板](https://developer.android.com/reference/android/provider/Settings.Panel)
+
 ## 0.8.29 从服务选择和测试模型
 
 对应 Mika 的模型目录（`core/model/ModelCatalog.kt`）和模型设置页（`ui/ModelsScreen.kt`）。AI Anywhere 的「手机 Agent → 模型设置」支持从当前编辑的服务读取模型、按名称或 ID 搜索、选择并保存。OpenAI 兼容与 Responses 使用模型目录，Anthropic 与 Gemini 的目录支持后续页，Gemini 只列出声明支持生成内容的模型。服务商可能为同一密钥提供多种用途的模型，具体工具能力可在保存前测试。
@@ -58,7 +64,7 @@ Android 12 模拟器从签名一致的 0.8.24 原位升级，使用旧版本写�
 
 ## 0.8.24 整体迁移对照
 
-**0.8.24 已有可独立使用的手机 Agent，但尚未完成 Mika 的整体迁移。** 本节是整体范围基线；后面的版本增量和 0.8.20 表保留作历史记录，涉及当前状态时以本节为准。表中的“已本机内置”表示 AI Anywhere 自己执行所列能力，“部分”表示仅有明确子集，“仅外部”表示现有入口把任务交给另装的 Mika，“尚缺”表示手机 Agent 尚无对应实现。未按页面、工具或文件数量计算迁移百分比。
+**0.8.24 已有可独立使用的手机 Agent。** 下表记录该版本的整体迁移范围。后续版本已扩充模型管理、系统日历、应用操作与网络排查，当前范围以本文开头各版本的更新为准。表中的“已本机内置”表示 AI Anywhere 自己执行所列能力，“部分”表示实现了列出的子集，“仅外部”表示现有入口把任务交给另装的 Mika，“尚缺”表示当时的手机 Agent 尚无对应实现。
 
 核对日期：2026-12-09。AI Anywhere 源码为 `56ba35c0d31ea83a20391e0b30f8dc6251a595fa`，`AndroidManifest.xml` 为 `0.8.24 / 51`；本机 Mika 源码为 `46378d910903910b7ce1fc56de134374148b8bde`。本次只读核对注册及入口，没有重新操作设备或运行 APK。下表引用此前已记录的验收，不把源码存在视为端到端通过。
 

@@ -45,6 +45,7 @@ final class LocalAgentUi {
     private final LocalAgentSkillsUi skills;
     private final LocalAgentMemoryUi memory;
     private final LocalAgentAppsUi appsUi;
+    private final LocalAgentNetworkUi networkUi;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
     private final LocalAgentQueue queue;
@@ -93,6 +94,7 @@ final class LocalAgentUi {
         skills = new LocalAgentSkillsUi(activity);
         memory = new LocalAgentMemoryUi(activity);
         appsUi = new LocalAgentAppsUi(activity);
+        networkUi = new LocalAgentNetworkUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
         queue = new LocalAgentQueue(activity);
@@ -248,7 +250,10 @@ final class LocalAgentUi {
         if(queueUi.queueing()){queueUi.enqueueDraft();return;}
         startMessage(input.getText().toString().trim(),selectedImage,null);
     }
-    private static PhoneChatDiagnostics.Kind nativeKind(String text) { return !ChatDiagnosticSession.matches(text) ? PhoneChatDiagnostics.match(text) : null; }
+    private static PhoneChatDiagnostics.Kind nativeKind(String text) {
+        PhoneChatDiagnostics.Kind kind = PhoneChatDiagnostics.match(text);
+        return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
+    }
     private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
         if (running || input == null || sessionId.equals(deletingSession)) return false;
         if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return false; }
@@ -289,6 +294,7 @@ final class LocalAgentUi {
             if (attachment != null) attachment.attach(user);
             if(claim!=null)claim.attach(user);
             if (localApp) user.put("content", "用户在本机查询了应用。");
+            if (kind == PhoneChatDiagnostics.Kind.NETWORK) user.put("content", "用户在本机查看了网络状态。");
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
@@ -316,11 +322,12 @@ final class LocalAgentUi {
                     else if (usageRange != null) result = usageLedger.chatReport(usageRange);
                     else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
                     else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
-                    request.put(message("assistant", localApp ? "已在本机显示这次应用查询的结果。" : result));
-                    activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,""));
+                    request.put(message("assistant", localApp ? "已在本机显示这次应用查询的结果。"
+                            : sampleKind == PhoneChatDiagnostics.Kind.NETWORK ? "已在本机显示这次网络检查的结果。" : result));
+                    activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,"",sampleKind == PhoneChatDiagnostics.Kind.NETWORK));
                 } catch (Exception error) {
                     activity.syncHandler.post(() -> {
-                        if (current(activeRun, activeSession)) { failed("本机采样未完成，请重试。", draft, null, submittedRevision); queueUi.failed(claim,LocalAgentQueue.Reason.FAILED); }
+                        if (current(activeRun, activeSession)) { failed("本机采样未完成，请重试。", draft, null, submittedRevision, null); queueUi.failed(claim,LocalAgentQueue.Reason.FAILED); }
                         else if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);
                     });
                 } finally {
@@ -350,9 +357,9 @@ final class LocalAgentUi {
                     JSONObject last = transcript.optJSONObject(transcript.length() - 1);
                     if (last == null || !"event".equals(last.optString("role")) || !text.equals(last.optString("text"))) { addRow("event", text); save(); render(); }
                 }); }
-                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result.text,result.messages,claim,receipt)); }
+                public void onComplete(LocalAgentRunner.Result result) { activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result.text,result.messages,claim,receipt,false)); }
                 public void onError(LocalAgentRunner.Failure failure) { activity.syncHandler.post(() -> {
-                    if (current(activeRun, activeSession)) { failed(failure.message, draft, attachment, submittedRevision); queueUi.failed(claim,failure.code==LocalAgentRunner.Code.CANCELLED?LocalAgentQueue.Reason.CANCELLED:LocalAgentQueue.Reason.FAILED); }
+                    if (current(activeRun, activeSession)) { failed(failure.message, draft, attachment, submittedRevision, failure.code); queueUi.failed(claim,failure.code==LocalAgentRunner.Code.CANCELLED?LocalAgentQueue.Reason.CANCELLED:LocalAgentQueue.Reason.FAILED); }
                     else {refreshAfterStop(activeRun, activeSession);if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);}
                 }); }
             };
@@ -364,8 +371,8 @@ final class LocalAgentUi {
     }
 
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
-    private void finishResult(long activeRun,String activeSession,String answer,JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
-        if(current(activeRun,activeSession)){completed(answer,messages,claim,receipt);return;}
+    private void finishResult(long activeRun,String activeSession,String answer,JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
+        if(current(activeRun,activeSession)){completed(answer,messages,claim,receipt,network);return;}
         if(claim==null && receipt.isEmpty()){refreshAfterStop(activeRun,activeSession);return;}
         // A genuine final result may arrive after closing the chat. Save only its original chat,
         // keeping the currently selected chat and its latest draft untouched.
@@ -374,7 +381,9 @@ final class LocalAgentUi {
         JSONArray updated=LocalAgentImage.forStorage(withoutKnowledge(messages));
         JSONArray previous=original.optJSONArray("history"), log=original.optJSONArray("transcript");
         if(previous==null)previous=new JSONArray();if(log==null)log=new JSONArray();
-        if(!previous.toString().equals(updated.toString()))log.put(row("assistant",answer));
+        if(!previous.toString().equals(updated.toString())) {
+            JSONObject result = row("assistant", answer); if (network) put(result, "networkCheck", true); log.put(result);
+        }
         put(original,"history",updated);put(original,"transcript",log);put(original,"pending",false);
         addQueueReceipt(original,claim==null?receipt:claim.receipt);
         boolean recorded=store.edit().putString("chat:"+activeSession,original.toString()).commit();
@@ -384,17 +393,22 @@ final class LocalAgentUi {
             queueUi.completed(claim,activeSession);
         }else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
-    private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt) {
+    private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
         tools.endTurn();
         running = false; call = null; sampling = null;
         JSONArray updated = withoutKnowledge(messages);
         boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
+        Set<String> visibleNetwork = currentNetworkReceipts(transcript);
         for (int i = history.length(); i < updated.length(); i++) {
             JSONObject item = updated.optJSONObject(i);
-            if (item != null && "tool".equals(item.optString("role"))) addRow("tool", "工具返回结果\n" + item.optString("content"));
+            if (item != null && "tool".equals(item.optString("role")) && !visibleNetwork.contains(item.optString("content")))
+                addRow("tool", "工具返回结果\n" + item.optString("content"));
         }
         history = updated;
-        if (!alreadySaved) addRow("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
+        if (!alreadySaved) {
+            JSONObject result = row("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
+            if (network) put(result, "networkCheck", true); transcript.put(result);
+        }
         addQueueReceipt(session,claim==null?receipt:claim.receipt);
         put(session, "pending", false); boolean recorded = save(true);
         if (recorded) {
@@ -404,13 +418,15 @@ final class LocalAgentUi {
         render(); updateControls(); banner(recorded ? "已完成 · 记录保存在这部手机" : "结果已显示，但聊天保存失败。恢复记录已保留。", !recorded);
         if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
-    private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision) {
+    private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision, LocalAgentRunner.Code code) {
         tools.endTurn();
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
                 && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
         running = false; call = null; sampling = null;
-        addRow("error", reason); put(session, "pending", false);
+        JSONObject error = row("error", reason);
+        if (LocalAgentNetworkUi.isNetworkFailure(code)) put(error, "networkCheck", true);
+        transcript.put(error); put(session, "pending", false);
         if (restore) { input.setText(original); if (attachment != null) showImage(attachment); }
         save(); render(); updateControls(); banner(recovery != null || recoveryReadFailed ? "任务已中断，请检查恢复记录。" : "这次任务没有完成，草稿已保留。", true);
     }
@@ -445,7 +461,7 @@ final class LocalAgentUi {
         refreshRecovery();updateControls();
         if(recovery==null || !taskId.equals(recovery.taskId) || !recovery.canResume())return;
         if ("COMPLETE".equals(recovery.stage)) {
-            try { completed(recovery.finalText(), recovery.messages(),null,queueReceipt); }
+            try { completed(recovery.finalText(), recovery.messages(),null,queueReceipt,false); }
             catch (JSONException error) { banner("已完成结果无法读取，请保留恢复记录后重试。", true); }
             return;
         }
@@ -492,6 +508,7 @@ final class LocalAgentUi {
         }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
+        sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
         sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openSettings(); }));
         sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览并分享文字", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
@@ -509,6 +526,24 @@ final class LocalAgentUi {
         }));
         sheet.content.addView(activity.popupUi.label("你可以用普通语言提出任务。文件选择、应用操作和其他工具的具体范围由实际提供的工具决定；需要你操作时会显示说明。"));
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
+    }
+    private void openNetwork() {
+        if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
+        Dialog owner = dialog; String id = sessionId;
+        networkUi.open(() -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), this::networkReceipt);
+    }
+    void networkReceipt(String text) {
+        if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession) || text == null || text.isEmpty()) return;
+        addRow("network", text); save(); render();
+    }
+    static Set<String> currentNetworkReceipts(JSONArray transcript) {
+        Set<String> found = new LinkedHashSet<>();
+        for (int i = transcript.length() - 1; i >= 0; i--) {
+            JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
+            if (item.optString("role").equals("user")) break;
+            if (item.optString("role").equals("network")) found.add(item.optString("text"));
+        }
+        return found;
     }
     private void fill(String text) { if (input != null) { input.setText(text); input.setSelection(input.length()); input.requestFocus(); } }
     private void voice() {
@@ -791,6 +826,8 @@ final class LocalAgentUi {
             LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
             if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
             rows.addView(body, layout);
+            if (role.equals("network") || item.optBoolean("networkCheck"))
+                rows.addView(pill("网络检查与设置", this::openNetwork));
         }
         scroll.post(() -> { if (scroll != null && rows != null) scroll.fullScroll(View.FOCUS_DOWN); });
     }
@@ -829,15 +866,16 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
-    void pause() { queueUi.pause(); appsUi.pause(); tools.onPause(); }
-    void resume() { tools.onResume(); if(dialog!=null)queueUi.refresh(); }
+    void pause() { queueUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
+    void resume() { tools.onResume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
     boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         return tools.onRequestPermissionsResult(request, permissions, results);
     }
     boolean onActivityResult(int request, int result, Intent data) {
+        if (networkUi.onActivityResult(request, result, data)) return true;
         if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
         if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);
         String owner = imagePickerSession; imagePickerSession = null;

@@ -6,6 +6,7 @@ public final class PhoneChatDiagnosticsTest {
 
     public static void main(String[] args) {
         matching();
+        networkMatching();
         readings();
         mika();
         System.out.println("PhoneChatDiagnosticsTest passed (" + checks + " checks)");
@@ -77,6 +78,24 @@ public final class PhoneChatDiagnosticsTest {
         check(PhoneChatDiagnostics.thermalLabel(0).equals("未报告热限制"), "no thermal limitation does not mean zero degrees");
         for (int i = 0; i <= 6; i++) check(PhoneChatDiagnostics.thermalLabel(i) != null, "known thermal grade " + i);
         check(PhoneChatDiagnostics.thermalLabel(-1) == null && PhoneChatDiagnostics.thermalLabel(7) == null, "unknown thermal levels");
+    }
+
+    private static void networkMatching() {
+        for (String text : new String[] {"/手机 网络", " /手机\t网络  ", "查看手机网络", "看看手机网络状态", "帮我检查本机网络",
+                "我的手机网络正常吗？", "本机联网状态", "这台手机能上网吗", "手机有网络吗？", "手机断网了", "我的手机没网",
+                "这部手机没有网络", "为什么我的手机上不了网", "手机为什么连不上网？", "手机怎么突然断网了",
+                "WiFi连着上不了网", "Wi-Fi 连上了但是上不了网", "我的WiFi已连接却不能上网", "手机连着WiFi但上不了网",
+                "这台手机WiFi连接上了还是没网", "为什么我的手机WiFi连着却上不了网？", "请帮我查一下手机网络状态"}) {
+            match(text, PhoneChatDiagnostics.Kind.NETWORK);
+        }
+        for (String text : new String[] {"/手机 网络 深入分析", "帮我深入分析手机断网原因", "用模型检查手机网络", "手机上不了网，请分析日志",
+                "解释手机网络验证原理", "写一篇手机网络文章", "介绍wifi联网", "如果手机没网怎么办", "不要查询手机网络",
+                "别查手机网络", "如何查看手机网络", "帮我设置手机网络", "打开手机网络", "帮我切换wifi", "帮我排查手机网络",
+                "诊断手机网络并给出详细修复方案", "检查手机网络并上传日志", "查询手机网络和电池", "查服务器网络", "电脑没网了",
+                "远程手机断网了", "朋友手机断网了", "小明的手机没网", "查看小明手机网络", "他的手机WiFi连着上不了网",
+                "测试模型为什么连不上网", "为什么模型无法联网", "手机网络", "网络原理是什么", "网络安全吗？", "查询网络密码",
+                "手机的IP是多少", "查看WiFi密码", "手机WiFi连着上不了网\n发送私人文件", "手机断网了;id", "检查网络教程"}) match(text, null);
+        check(!PhoneChatDiagnostics.requiresRoot(PhoneChatDiagnostics.Kind.NETWORK), "network is ordinary API only");
     }
 
     private static void mika() {

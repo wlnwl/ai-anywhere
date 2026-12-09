@@ -14,16 +14,16 @@ import org.json.JSONObject;
 
 final class LocalAgentToolCatalog {
     static final int TEXT_BYTES = 16384;
-    static final String[] STATUS = {"device", "memory", "storage", "battery", "thermal", "performance"};
-    static final String[] SCREENS = {"settings", "wifi", "bluetooth", "display", "storage", "battery", "alarms", "calendar"};
+    static final String[] STATUS = {"device", "memory", "storage", "battery", "thermal", "performance", "network"};
+    static final String[] SCREENS = {"settings", "wifi", "bluetooth", "display", "storage", "battery", "alarms", "calendar", "network"};
 
     static JSONArray definitions() {
         try {
             return new JSONArray()
-                    .put(tool("read_device_status", "读取本手机的一项即时设备状态。读数计入本轮模型对话。", "topic", STATUS))
+                    .put(tool("read_device_status", "读取本手机的一项即时设备状态。network 读取 Android 提供给本应用的默认网络、传输方式、联网验证、门户、计费及后台省流量状态。读数计入本轮对话；特定网站或服务是否可达需要单独验证。", "topic", STATUS))
                     .put(tool("read_media_status", "读取本机媒体音频是否活跃以及当前媒体音量。", null, null))
                     .put(tool("control_media_playback", "让 Android 向当前播放器发送播放、暂停、下一首或上一首按键。回执只确认按键已分派。", "action", new String[]{"play","pause","next","previous"}))
-                    .put(tool("open_phone_screen", "经用户确认打开系统页面；只表示页面已打开。", "screen", SCREENS))
+                    .put(tool("open_phone_screen", "经用户确认打开系统页面。network 用于用户希望调整联网设置时，返回原对话后重新读取系统状态并与打开前对比。只查询时用 read_device_status，不需要打开设置。其他页面只报告是否打开。", "screen", SCREENS))
                     .put(tool("select_installed_app", "让用户从系统列表选择要打开的应用。", null, null))
                     .put(tool("open_named_app", "按用户说的应用名称，在本用户可见的启动器项目中查找并打开。重名时由用户选择。", "name", null))
                     .put(tool("search_installed_apps", "查询本用户可启动的应用，按名称或包名匹配。query 为空字符串时列出所有匹配项；page 是从 1 开始的十进制字符串。按 next_page 继续，返回 label 与 package。", "query,page", null))

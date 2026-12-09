@@ -51,6 +51,14 @@ def main():
     run("LocalAgentUiSmoke")
     run("LocalAgentModelDiscoverySmoke")
     run("LocalAgentDeviceSmoke")
+    if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
+        subprocess.run([sys.executable, str(Path(__file__).with_name("local-agent-ui") / "test-network-diagnostics.py"),
+                        "--adb", args.adb, "--serial", args.serial,
+                        "--record", str(args.apk.parent / ("publish-" + args.apk.stem.removeprefix("AIAnywhere-")) / "network-fixture.json")],
+                       check=True, timeout=480)
+    else:
+        print("Skipping radio changes: requires dedicated emulator-5588 / mika-ui-api31; continuing read-only network and other checks.", flush=True)
+        run("LocalAgentNetworkSmoke")
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")

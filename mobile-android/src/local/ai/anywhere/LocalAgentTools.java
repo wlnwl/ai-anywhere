@@ -173,8 +173,17 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 break;
             case "open_phone_screen":
                 String screen = LocalAgentToolCatalog.string(args, "screen", 20);
-                request.intent = systemScreen(screen);
-                request.detail = "打开系统页面：" + screen;
+                if ("network".equals(screen)) {
+                    request.appTurn = appTurn;
+                    if (request.appTurn == null || !activity.foreground) return "请先回到当前手机 Agent 对话。";
+                    request.networkBefore = PhoneNetworkStatus.read(activity);
+                    request.intent = LocalAgentNetworkUi.settingsIntent(activity);
+                    request.detail = "打开系统网络设置？\n\n" + request.networkBefore.format()
+                            + "\n\n返回本对话后，将重新采样，把前后读数发给本轮模型。";
+                } else {
+                    request.intent = systemScreen(screen);
+                    request.detail = "打开系统页面：" + screen;
+                }
                 break;
             case "select_installed_app":
             case "open_named_app":
@@ -295,6 +304,19 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         activity.runOnUiThread(() -> present(request));
         request.done.await();
         cancellation.throwIfCancelled();
+        if (request.networkReturned && request.message == null) {
+            if (request.appTurn != appTurn || !activity.foreground) return "本轮网络复查已结束。";
+            PhoneNetworkStatus.Snapshot after = PhoneNetworkStatus.read(activity);
+            cancellation.throwIfCancelled();
+            if (request.appTurn != appTurn || !activity.foreground) return "本轮网络复查已结束。";
+            String receipt = "打开设置前\n" + request.networkBefore.format() + "\n\n回到对话后\n" + after.format()
+                    + "\n\n前后变化\n" + after.changesSince(request.networkBefore);
+            activity.syncHandler.post(() -> {
+                if (request.appTurn == appTurn && activity.foreground && !request.cancel.isCancelled()
+                        && activity.localAgentUi != null) activity.localAgentUi.networkReceipt(receipt);
+            });
+            return receipt;
+        }
         if (request.appQuery != null) {
             if (!request.authorized) {
                 if (request.profileSearch) request.appTurn.allowProfileSearch = false;
@@ -338,11 +360,17 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         } finally { cancellation.onCancel(null); }
     }
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
-    void onResume() { calendarUi.resume(); }
+    void onResume() {
+        calendarUi.resume();
+        if (pending != null && pending.networkReturned) finish(pending, true);
+    }
     void onPause() {
         if (pending != null && pending.choosingAppEntry) finish(pending, false);
     }
-    void endTurn() { calendarUi.close(); appTurn = null; }
+    void endTurn() {
+        calendarUi.close(); appTurn = null;
+        if (pending != null && pending.networkBefore != null) finish(pending, false);
+    }
 
     private static int appPage(JSONObject args) {
         String value = LocalAgentToolCatalog.string(args, "page", 8);
@@ -394,6 +422,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (request.cancel.isCancelled() || pending != request || !activity.foreground
                 || (request.appTurn != null && request.appTurn != appTurn)) { finish(request, false); return; }
         try {
+            if (request.networkBefore != null) {
+                launchForResult(request);
+                return;
+            }
             switch (request.name) {
                 case "search_installed_apps":
                 case "search_profile_apps":
@@ -461,9 +493,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                 case "choose_document_folder":
                 case "pick_text_document":
                 case "save_text_document":
-                    request.id = nextPickerId++;
-                    if (nextPickerId > 0x7fff) nextPickerId = 0x4000;
-                    activity.startActivityForResult(request.intent, request.id);
+                    launchForResult(request);
                     break;
                 default:
                     activity.startActivity(request.intent);
@@ -475,6 +505,12 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             request.message = "系统无法打开这个页面或选择器。";
             finish(request, true);
         }
+    }
+
+    private void launchForResult(Pending request) {
+        request.id = nextPickerId++;
+        if (nextPickerId > 0x7fff) nextPickerId = 0x4000;
+        activity.startActivityForResult(request.intent, request.id);
     }
 
     private void showAppEntries(Pending request) {
@@ -519,6 +555,16 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     boolean onActivityResult(int requestCode, int result, Intent data) {
         Pending request = pending;
         if (request == null || request.id < 0 || requestCode != request.id) return false;
+        if (request.networkBefore != null) {
+            // Android's Internet panel and Wi-Fi settings have no success payload. Wait for the
+            // requesting chat to be resumed and let its worker collect a new, independent sample.
+            if (request.cancel.isCancelled() || request.appTurn != appTurn) finish(request, false);
+            else {
+                request.networkReturned = true;
+                if (activity.foreground) finish(request, true);
+            }
+            return true;
+        }
         if (result != Activity.RESULT_OK || data == null || request.cancel.isCancelled()) {
             finish(request, false);
             return true;
@@ -616,6 +662,8 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         LocalAgentApps.Prepared appAction;
         java.util.List<LocalAgentApps.Target> appChoices;
         boolean choosingAppEntry;
+        PhoneNetworkStatus.Snapshot networkBefore;
+        boolean networkReturned;
         String appQuery;
         boolean profileSearch;
         int appPage;

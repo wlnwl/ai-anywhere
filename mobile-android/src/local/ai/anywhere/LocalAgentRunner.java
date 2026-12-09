@@ -10,7 +10,9 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -26,6 +28,8 @@ import java.util.UUID;
 import java.util.Base64;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 
 /** One foreground conversation turn, using only this app's explicitly registered device tools. */
 final class LocalAgentRunner {
@@ -336,6 +340,14 @@ final class LocalAgentRunner {
                 failure = error.failure;
             } catch (SocketTimeoutException timeout) {
                 failure = new Failure(Code.TIMEOUT, "模型请求超时，请稍后重试。", 0);
+            } catch (UnknownHostException unknownHost) {
+                failure = new Failure(Code.NETWORK, "无法解析模型服务域名，请检查 HTTPS 地址和当前网络的域名解析。", 0);
+            } catch (ConnectException connectionFailed) {
+                failure = new Failure(Code.NETWORK, "无法建立到模型服务的连接，请检查服务是否可用、地址端口及当前网络。", 0);
+            } catch (SSLHandshakeException handshakeFailed) {
+                failure = new Failure(Code.NETWORK, "与模型服务的 TLS 握手失败，请检查服务证书、手机日期时间及网络代理配置。", 0);
+            } catch (SSLPeerUnverifiedException peerUnverified) {
+                failure = new Failure(Code.NETWORK, "无法验证模型服务的 TLS 身份，请检查 HTTPS 地址与服务证书是否匹配。", 0);
             } catch (IOException error) {
                 failure = new Failure(Code.NETWORK, "无法连接模型服务，请检查网络和 HTTPS 地址。", 0);
             } catch (JSONException error) {

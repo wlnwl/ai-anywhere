@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 
 /** Fixed, read-only local diagnostics. Call collect on a worker thread after the UI preview/consent step. */
 final class PhoneChatDiagnostics {
-    enum Kind { DEVICE, MEMORY, STORAGE, BATTERY, THERMAL, MIKA, PERFORMANCE }
+    enum Kind { DEVICE, MEMORY, STORAGE, BATTERY, THERMAL, MIKA, PERFORMANCE, NETWORK }
 
     static final class Result {
         final String text;
@@ -55,6 +55,7 @@ final class PhoneChatDiagnostics {
             if (arg.equals("存储")) return Kind.STORAGE;
             if (arg.equals("电池")) return Kind.BATTERY;
             if (arg.equals("温度")) return Kind.THERMAL;
+            if (arg.equals("网络")) return Kind.NETWORK;
             if (arg.equals("mika")) return Kind.MIKA;
             return null;
         }
@@ -66,6 +67,10 @@ final class PhoneChatDiagnostics {
                 "不要", "别查", "不用", "不需要", "不想", "假设", "假如", "如果", "举例", "模拟", "推荐", "选购",
                 "清理", "删除", "卸载", "重启", "升级", "更换", "购买", "怎么做", "如何做", "怎么查", "如何查", "是什么意思", "是什么东西",
                 "帮我安装", "帮我开启", "帮我关闭", "帮我设置", "帮我优化", "执行", "`", ";", "；")) return null;
+        // Network questions use a full-sentence allowlist. A request for deeper/model analysis stays a model request.
+        if (containsAny(compact, "网络", "断网", "没网", "上网", "上不了网", "联网", "wifi", "wi-fi", "无线网")) {
+            return networkQuestion(compact) ? Kind.NETWORK : null;
+        }
         boolean query = containsAny(compact, "查", "看", "检测", "诊断", "多少", "几度", "剩", "是否", "有没有", "是不是", "吗", "么", "如何", "怎样", "怎么样", "状态", "为什么", "咋", "什么原因", "正常", "？", "?");
         if (!query) return null;
         if (compact.matches(".*(?<!我)的(?:手机|设备|mika).*")) return null;
@@ -96,8 +101,25 @@ final class PhoneChatDiagnostics {
 
     static boolean requiresRoot(Kind kind) { return kind == Kind.MIKA; }
 
+    private static boolean networkQuestion(String compact) {
+        String text = compact.replace("wi-fi", "wifi").replaceAll("[？?！!。]+$", "")
+                .replaceFirst("^(?:请|麻烦)?(?:帮我|给我)?", "");
+        String phone = "(?:我的手机|这台手机|这部手机|手机|本机|这台设备)";
+        if (text.matches("(?:查一下|查查|查询|查看|检查|检测|看看|看一下|看下)(?:一下)?(?:" + phone
+                + "的?)?(?:网络|联网|wifi)(?:连接)?(?:状态|情况|是否正常)?(?:一下)?")) return true;
+        if (text.matches(phone + "的?(?:网络|联网|wifi)(?:连接)?(?:状态|情况|正常吗|怎么样|如何|是否正常|有没有问题)")) return true;
+        if (text.matches("(?:为什么|怎么)?" + phone + "(?:为什么|怎么)?(?:突然)?(?:断网|没网|没有网络|上不了网|不能上网|无法上网|连不上网)(?:了|吗|呢)?")) return true;
+        if (text.matches(phone + "(?:能上网吗|能联网吗|联网了吗|有网络吗)")) return true;
+        if (text.matches("(?:为什么|怎么)?(?:" + phone + "的?|我的)?(?:wifi|无线网)(?:明明)?(?:已经)?(?:连着|连上了|连接了|已连接|连接上了|连上|已连上)(?:却|但|但是|还是|也)?(?:上不了网|不能上网|无法上网|没网)(?:了|吗|呢)?")) return true;
+        return text.matches("(?:为什么|怎么)?" + phone + "(?:明明)?(?:已经)?(?:连着|连上了|连接了|已连接|连接上了|连上|已连上)(?:wifi|无线网)(?:却|但|但是|还是|也)?(?:上不了网|不能上网|无法上网|没网)(?:了|吗|呢)?");
+    }
+
     static Result collect(Context context, Kind kind) {
         if (context == null || kind == null) throw new IllegalArgumentException("context and kind are required");
+        if (kind == Kind.NETWORK) {
+            PhoneNetworkStatus.Snapshot snapshot = PhoneNetworkStatus.read(context);
+            return new Result(snapshot.format(), snapshot.partial);
+        }
         Report report = new Report();
         report.add("本机采样 · " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.CHINA).format(new Date()));
         switch (kind) {

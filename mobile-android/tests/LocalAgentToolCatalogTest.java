@@ -26,6 +26,15 @@ public final class LocalAgentToolCatalogTest {
             JSONObject schema = fn.getJSONObject("parameters");
             require(!schema.getBoolean("additionalProperties"));
             require(schema.getJSONObject("properties").length() == schema.getJSONArray("required").length());
+            String field = "read_device_status".equals(fn.getString("name")) ? "topic"
+                    : "open_phone_screen".equals(fn.getString("name")) ? "screen" : null;
+            if (field != null) {
+                JSONArray values = schema.getJSONObject("properties").getJSONObject(field).getJSONArray("enum");
+                Set<String> allowed = new HashSet<>();
+                for (int n = 0; n < values.length(); n++) allowed.add(values.getString(n));
+                require(allowed.contains("network"));
+                require(allowed.contains(field.equals("screen") ? "wifi" : "performance"));
+            }
         }
         require(names.containsAll(Arrays.asList("read_device_status","read_clock","set_alarm","set_timer",
                 "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text",

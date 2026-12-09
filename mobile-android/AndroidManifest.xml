@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="56" android:versionName="0.8.29">
+    package="local.ai.anywhere" android:versionCode="57" android:versionName="0.8.30">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <intent>
@@ -9,8 +9,11 @@
         <package android:name="com.wangzan101.mika"/>
         <package android:name="com.wangzan101.mika.dev"/>
         <intent><action android:name="android.intent.action.SHOW_ALARMS"/></intent>
+        <intent><action android:name="android.settings.panel.action.INTERNET_CONNECTIVITY"/></intent>
+        <intent><action android:name="android.settings.WIFI_SETTINGS"/></intent>
     </queries>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>

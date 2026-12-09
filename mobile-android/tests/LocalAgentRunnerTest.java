@@ -6,10 +6,14 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
+import java.net.UnknownHostException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,6 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import java.util.Random;
 
 /** Real local HTTP tests of model rounds; all device tools are deterministic test doubles. */
@@ -63,6 +69,7 @@ public final class LocalAgentRunnerTest {
         multiRound();
         untrustedReplies();
         failures();
+        networkFailures();
         cancellationAndTimeout();
         cancellationCompletionOrder();
         limits();
@@ -767,6 +774,77 @@ public final class LocalAgentRunnerTest {
             check(capture.error.code == LocalAgentRunner.Code.TOOL && !capture.error.message.contains(KEY), "tool failure is safe and terminal");
             check(server.paths.size() == 1, "failed device tool stops further model calls");
         }
+    }
+
+    private static void networkFailures() throws Exception {
+        String privateDetail = "private transport detail " + KEY + " " + CONFIG.endpoint;
+        IOException[] errors = {new UnknownHostException(privateDetail), new ConnectException(privateDetail),
+                new SSLHandshakeException(privateDetail), new SSLPeerUnverifiedException(privateDetail),
+                new IOException(privateDetail), new IOException(privateDetail, new UnknownHostException(privateDetail)),
+                new SocketTimeoutException(privateDetail)};
+        String[] messages = {"无法解析模型服务域名，请检查 HTTPS 地址和当前网络的域名解析。",
+                "无法建立到模型服务的连接，请检查服务是否可用、地址端口及当前网络。",
+                "与模型服务的 TLS 握手失败，请检查服务证书、手机日期时间及网络代理配置。",
+                "无法验证模型服务的 TLS 身份，请检查 HTTPS 地址与服务证书是否匹配。",
+                "无法连接模型服务，请检查网络和 HTTPS 地址。", "无法连接模型服务，请检查网络和 HTTPS 地址。",
+                "模型请求超时，请稍后重试。"};
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            for (int i = 0; i < errors.length; i++) {
+                final IOException failure = errors[i]; AtomicInteger opened = new AtomicInteger(), closed = new AtomicInteger();
+                Capture capture = new Capture(); Tools tools = new Tools();
+                new LocalAgentRunner(config, tools, url -> {
+                    opened.incrementAndGet();
+                    return new HttpURLConnection(url) {
+                        @Override public OutputStream getOutputStream() throws IOException { throw failure; }
+                        @Override public void connect() { }
+                        @Override public boolean usingProxy() { return false; }
+                        @Override public void disconnect() { closed.incrementAndGet(); }
+                    };
+                }, 1000, 5000).run(user("hello"), capture);
+                capture.await();
+                LocalAgentRunner.Code expected = failure instanceof SocketTimeoutException ? LocalAgentRunner.Code.TIMEOUT : LocalAgentRunner.Code.NETWORK;
+                check(capture.error != null && capture.error.code == expected && capture.error.message.equals(messages[i]),
+                        "exact transport exception message: " + config.provider + "/" + failure.getClass().getSimpleName() + "/" + i);
+                check(capture.error.httpStatus == 0 && capture.result == null && capture.terminals.get() == 1, "transport failure is terminal without fabricated HTTP status");
+                check(opened.get() == 1 && closed.get() == 1 && tools.names.isEmpty() && capture.usages.isEmpty(), "failed connection never retries, invokes tools or reports a successful HTTP receipt");
+                check(!capture.error.message.contains(KEY) && !capture.error.message.contains("private transport")
+                        && !capture.error.message.contains("mock.invalid"), "fixed network text never exposes exception or endpoint");
+            }
+        }
+        // Resolve/connect/TLS failures can arrive while a cancel/deadline disconnect is in flight.
+        // Gate on an entered transport and release via the real cancellation interrupt, not a sleep.
+        for (int i = 0; i < 4; i++) {
+            for (boolean timeout : new boolean[]{false, true}) {
+                final IOException failure = errors[i]; CountDownLatch entered = new CountDownLatch(1);
+                AtomicInteger opened = new AtomicInteger(); Capture capture = new Capture(); Tools tools = new Tools();
+                LocalAgentRunner.Call call = new LocalAgentRunner(CONFIG, tools, url -> {
+                    opened.incrementAndGet();
+                    return new HttpURLConnection(url) {
+                        @Override public OutputStream getOutputStream() throws IOException {
+                            entered.countDown();
+                            try { new CountDownLatch(1).await(); }
+                            catch (InterruptedException expected) { Thread.currentThread().interrupt(); }
+                            throw failure;
+                        }
+                        @Override public void connect() { }
+                        @Override public boolean usingProxy() { return false; }
+                        @Override public void disconnect() { }
+                    };
+                }, 1000, timeout ? 500 : 5000).run(user("hello"), capture);
+                check(entered.await(3, TimeUnit.SECONDS), "controlled network failure reached transport before cancellation");
+                if (!timeout) call.cancel();
+                capture.await();
+                check(capture.error.code == (timeout ? LocalAgentRunner.Code.TIMEOUT : LocalAgentRunner.Code.CANCELLED)
+                        && capture.error.message.equals(timeout ? "本轮达到时间上限，已停止模型请求和工具。" : "本轮已取消。"),
+                        "cancellation/deadline outranks late " + failure.getClass().getSimpleName() + "/" + timeout);
+                check(capture.terminals.get() == 1 && opened.get() == 1 && capture.result == null && tools.names.isEmpty(), "late network exception never continues work");
+            }
+        }
+        Capture opening = new Capture();
+        new LocalAgentRunner(CONFIG, new Tools(), url -> { throw new UnknownHostException(privateDetail); }, 1000, 5000)
+                .run(user("hello"), opening);
+        opening.await();
+        check(opening.error.code == LocalAgentRunner.Code.NETWORK && opening.error.message.equals(messages[0]), "connection factory exception uses same safe classification");
     }
 
     private static void cancellationAndTimeout() throws Exception {

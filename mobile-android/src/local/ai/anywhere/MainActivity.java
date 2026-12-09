@@ -12,7 +12,8 @@ public class MainActivity extends Activity {
  String historyRequestId="",historySignature="",conversationTitle="";
  final ConversationHistory.Stream conversationStream=new ConversationHistory.Stream();
  final ConversationHistory.EarlierSummary earlierSummary=new ConversationHistory.EarlierSummary();
- boolean foreground=true,historyLoaded=false,historyDirty=false,selectingDevice=false,forceHistoryBottom=false;
+ volatile boolean foreground=true;
+ boolean historyLoaded=false,historyDirty=false,selectingDevice=false,forceHistoryBottom=false;
  boolean relayAuthenticated=false;
  String teamUsername="";
  private String phoneShellAccount = "";
