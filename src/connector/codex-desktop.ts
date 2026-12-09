@@ -254,7 +254,7 @@ export class CodexDesktopClient {
       .catch(() => { throw new Error('legacy_session_state_unavailable'); });
     if (thread?.id !== threadId || thread.kind !== 'codex') throw new Error('legacy_session_state_unavailable');
     const status = thread.status?.type || thread.status;
-    if (status === 'active' || status === 'running'
+    if (['active', 'running', 'inProgress', 'waiting'].includes(status)
         || (Array.isArray(thread.status?.activeFlags) && thread.status.activeFlags.length)) {
       throw new Error('legacy_session_busy');
     }

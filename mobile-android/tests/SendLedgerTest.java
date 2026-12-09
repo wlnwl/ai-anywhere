@@ -158,6 +158,10 @@ public final class SendLedgerTest {
         equal(2, ledger.entries("pc", "chat").size(), "a new send removes only its explicitly rejected duplicate");
         equal("native", ledger.entries("pc", "chat").get(0).id, "uncertain original stays available for history matching");
         equal("edited", ledger.entries("pc", "chat").get(1).id, "rejected different text stays visible");
+        ledger.discardRejected("native");
+        ledger.discardRejected("edited");
+        equal(1, ledger.entries("pc", "chat").size(), "desktop retry replaces only the exact rejected attachment");
+        equal("native", ledger.entries("pc", "chat").get(0).id, "uncertain sends survive explicit desktop retry");
         equal(1, ledger.entries("other", "chat").size(), "another device stays intact");
     }
 

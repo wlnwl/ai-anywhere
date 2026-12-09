@@ -23,9 +23,11 @@ final class ImageComposer {
     final LinearLayout chip;
     final ImageView thumb;
     final TextView label;
-    final Button remove;
+    final Button remove, append;
     String pickerScope;
     private String scope = "", progress = "", caption = "", sourceDraft = "";
+    private String rejectedRequest = "", uploadedDocumentText = "";
+    private boolean desktopBusy;
     private int revision;
     private boolean loading;
     private volatile String upload = "";
@@ -45,6 +47,11 @@ final class ImageComposer {
         label.setMaxLines(2);
         label.setEllipsize(TextUtils.TruncateAt.END);
         chip.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        append = new Button(activity, null, android.R.attr.borderlessButtonStyle);
+        append.setText("追加到电脑会话");
+        append.setOnClickListener(v -> appendToDesktop());
+        append.setVisibility(View.GONE);
+        chip.addView(append);
         remove = new Button(activity, null, android.R.attr.borderlessButtonStyle);
         remove.setText("×"); remove.setContentDescription("移除附件"); remove.setOnClickListener(v -> remove());
         chip.addView(remove, activity.dp(44), activity.dp(44));
@@ -64,6 +71,7 @@ final class ImageComposer {
         String next = scopeKey();
         if (next.equals(scope)) return;
         scope = next;
+        desktopBusy = false; rejectedRequest = ""; uploadedDocumentText = "";
         ++revision;
         upload = ""; loading = false; progress = ""; thumbnail = null;
         image = ChatImage.read(activity.getFilesDir(), activity.prefs.getString(scope, null));
@@ -106,6 +114,7 @@ final class ImageComposer {
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed() || version != revision) { imported.file.delete(); return; }
                     ChatImage old = image;
+                    desktopBusy = false; rejectedRequest = ""; uploadedDocumentText = "";
                     image = imported; thumbnail = bitmap; loading = false; progress = "";
                     persist(); render();
                     if (old != null) old.file.delete();
@@ -126,6 +135,7 @@ final class ImageComposer {
     }
 
     void render() {
+        append.setVisibility(desktopBusy && !busy() && activity.canAppendToDesktop() ? View.VISIBLE : View.GONE);
         chip.setVisibility(image == null && !loading ? View.GONE : View.VISIBLE);
         thumb.setImageBitmap(thumbnail);
         thumb.setVisibility(image != null && image.document ? View.GONE : View.VISIBLE);
@@ -143,6 +153,7 @@ final class ImageComposer {
     }
 
     private void clear() {
+        desktopBusy = false; rejectedRequest = ""; uploadedDocumentText = "";
         ++revision; upload = ""; loading = false; progress = ""; thumbnail = null;
         ChatImage old = image;
         image = null; persist(); render();
@@ -151,6 +162,7 @@ final class ImageComposer {
 
     void send(String text) throws JSONException {
         if (busy() || image == null) return;
+        desktopBusy = false;
         sourceDraft = activity.draft.getText().toString().trim();
         caption = text.isEmpty() ? (image.document ? "请查看这个文件。" : "请查看这张图片。") : text;
         JSONObject meta = new JSONObject().put("name", image.name).put("size", image.file.length()).put("mimeType", image.mime);
@@ -199,22 +211,45 @@ final class ImageComposer {
         }
         image.path = data.getString("path");
         image.documentReceipt = image.document ? data.getString("visibleText") : "";
+        uploadedDocumentText = image.document ? data.getString("turnText") : "";
         JSONObject input = new JSONObject();
         if (!image.document) {
             JSONObject reference = new JSONObject().put("path", image.path);
             if (activity.supportsChatImage()) input.put("image", reference);
             else input.put("imageReference", reference.put("name", data.optString("name", image.name)));
         }
-        String turn = activity.sendAttachmentTurn(image.document ? data.getString("turnText") : caption,
+        submitUpload(image.document ? uploadedDocumentText : caption,
                 image.document ? image.documentReceipt : caption, input);
+    }
+
+    private void appendToDesktop() {
+        if (!desktopBusy || image == null || busy() || !scope.equals(scopeKey()) || !activity.canAppendToDesktop()) return;
+        if (!sourceDraft.equals(activity.draft.getText().toString().trim())) {
+            activity.notice("文字已修改，请点发送以使用新草稿"); return;
+        }
+        if (activity.hasPendingSend() || activity.models.isUpdating()) {
+            activity.notice("正在确认上一项操作，请稍候"); return;
+        }
+        // Desktop owns the writer. Its text tool can pass the already uploaded path to that chat.
+        String visible = image.document ? image.documentReceipt : caption + "\n\n请用看图工具打开图片：\n" + image.path;
+        try {
+            submitUpload(image.document ? uploadedDocumentText : visible, visible, new JSONObject().put("delivery", "desktop_tool"));
+            if (!image.document && !image.turnRequest.isEmpty()) { image.documentReceipt = visible; persist(); }
+        } catch (JSONException error) { activity.notice("追加请求未发出，附件已保留"); }
+    }
+
+    private void submitUpload(String wire, String visible, JSONObject input) throws JSONException {
+        String turn = activity.sendAttachmentTurn(wire, visible, input);
         if (turn == null) { progress = "电脑已断开，草稿已保留"; render(); return; }
+        activity.sends.discardRejected(rejectedRequest);
+        desktopBusy = false; rejectedRequest = "";
         image.turnRequest = turn; turns.put(turn, scope);
         persist(); progress = "正在发送附件消息…"; render();
     }
 
     boolean ownsTurn(String id) { return turns.containsKey(id); }
 
-    void turnResult(String id, boolean ok, boolean uncertain, String reason) {
+    void turnResult(String id, boolean ok, boolean uncertain, String reason, boolean rejectedAsBusy) {
         String key = turns.remove(id);
         if (key == null) return;
         ChatImage stored = scope.equals(key) ? image : ChatImage.read(activity.getFilesDir(), activity.prefs.getString(key, null));
@@ -226,6 +261,8 @@ final class ImageComposer {
             if (!uncertain) stored.turnRequest = "";
             activity.prefs.edit().putString(key, stored.json()).apply();
             if (scope.equals(key)) {
+                desktopBusy = rejectedAsBusy;
+                rejectedRequest = uncertain ? "" : id;
                 progress = uncertain ? "送达待核实，请先同步会话记录" : reason;
                 render();
             }
@@ -239,8 +276,9 @@ final class ImageComposer {
         }
         // After an app restart only the original upload path/receipt remains.
         for (ConversationHistory.Message row : rows) {
-            if ("user".equals(row.kind) && !image.path.isEmpty() && (image.document
-                    ? !image.documentReceipt.isEmpty() && row.text.equals(image.documentReceipt) : image.path.equals(row.imagePath))) {
+            if ("user".equals(row.kind) && !image.path.isEmpty()
+                    && ((!image.documentReceipt.isEmpty() && row.text.equals(image.documentReceipt))
+                        || (!image.document && image.path.equals(row.imagePath)))) {
                 turns.remove(image.turnRequest); clear(); return;
             }
         }

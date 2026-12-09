@@ -133,6 +133,11 @@ final class SendLedger {
         return entry != null && entry.deviceId.equals(deviceId) && entry.threadId.equals(threadId) && CONFIRMED.equals(entry.state);
     }
 
+    synchronized void discardRejected(String id) {
+        Entry entry = submissions.get(id);
+        if (entry != null && FAILED.equals(entry.state)) submissions.remove(id);
+    }
+
     synchronized void discardRejectedText(String deviceId, String threadId, String text, String imagePath) {
         submissions.values().removeIf(entry -> matchesText(entry, deviceId, threadId, text) && entry.imagePath.equals(imagePath)
                 && FAILED.equals(entry.state));

@@ -120,6 +120,10 @@ test('legacy adoption resists writer conflicts, wrong resume IDs and active resu
     [{ resumeError: 'thread already has an active writer' }, 'thread_active_writer_conflict'],
     [{ resumed: { id: 'different-thread' } }, 'session_delivery_mismatch'],
     [{ resumed: { status: { type: 'active' } } }, 'legacy_session_busy'],
+    [{ resumed: { status: { type: 'idle', activeFlags: ['waitingOnApproval'] } } }, 'legacy_session_busy'],
+    [{ resumed: { status: 'waiting' } }, 'legacy_session_busy'],
+    [{ resumed: { status: 'notLoaded' } }, 'legacy_session_state_unavailable'],
+    [{ resumed: { status: undefined } }, 'legacy_session_state_unavailable'],
     [{ resumed: { cwd: join(cwd, 'src') } }, 'session_delivery_mismatch'],
   ] as const;
   for (const [options, message] of conditions) {

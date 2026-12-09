@@ -68,6 +68,7 @@ public class MainActivity extends Activity {
  private Button workspaceButton, assistantsButton, promptsButton, imageButton;
  private ImageComposer images;
  private boolean nativeImages, desktopNativeImages, managedNativeImages;
+ private boolean desktopFollowupAvailable;
  private boolean currentManaged;
  private long contextTokens = -1, contextWindow = 0;
  private DialogUi.Sheet actionsSheet;
@@ -556,7 +557,7 @@ public class MainActivity extends Activity {
    localAgentButton.setTextColor(choice.text);
    approvalStatus.setTextColor(choice.accent);
    imageButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
-   imageButton.setTextColor(choice.iconTint); images.label.setTextColor(choice.text);
+   imageButton.setTextColor(choice.iconTint); images.label.setTextColor(choice.text); images.append.setTextColor(choice.accent);
    images.remove.setTextColor(choice.muted);
    styleHeaderButton(sessionsButton, false);
    setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.iconTint, 22);
@@ -1044,7 +1045,8 @@ public class MainActivity extends Activity {
        JSONObject result=frame.optJSONObject("data");
        String acceptedTurn=result == null ? "" : result.optString("turnId", "");
        boolean uncertain=images.ownsTurn(id) ? !frame.optBoolean("definitelyNotSent") : deliveryUncertain(error);
-       images.turnResult(id,ok,uncertain, ok ? "" : uncertain ? error : sendError(error));
+       images.turnResult(id,ok,uncertain, ok ? "" : uncertain ? error : sendError(error),
+               !ok && !uncertain && ("legacy_session_busy".equals(error) || "thread_active_writer_conflict".equals(error)));
        if(id.equals(newSessionRequestId)) {
          newSessionRequestId="";
          String createdThreadId=ok&&frame.optJSONObject("data")!=null?frame.optJSONObject("data").optString("threadId",""):"";
@@ -1213,7 +1215,7 @@ public class MainActivity extends Activity {
      else images.uploadFailed(id,message);
      return;
    }
-   if(action.equals("turn.start")) images.turnResult(id,false,uncertain,message);
+   if(action.equals("turn.start")) images.turnResult(id,false,uncertain,message,false);
    if(action.startsWith("phone.shell.")) {
      if(selectedDeviceId.equals(device))phoneShell.handleResponse(id,false);
      return;
@@ -2175,8 +2177,9 @@ public class MainActivity extends Activity {
  }
 
  static String sendError(String error) {
-   if ("legacy_session_busy".equals(error) || "thread_active_writer_conflict".equals(error))
-     return "这条会话正在电脑上运行，请等当前任务结束后再发送";
+   if ("legacy_session_busy".equals(error)) return "电脑正在处理这条会话，本次消息尚未发送";
+   if ("thread_active_writer_conflict".equals(error)) return "这条会话仍由其他 Codex 进程持有，本次消息尚未发送";
+   if ("legacy_session_state_unavailable".equals(error)) return "暂时无法确认电脑会话状态，请刷新会话后重试";
    if ("desktop_image_unsupported".equals(error)) return "此连接器无法接收图片，请更新电脑连接器后重试";
    if(DESKTOP_INPUT_PIPE_MISSING.equals(error))return "桌面原生输入通道不可用，消息未发送";
    if("desktop_text_delivery_unavailable".equals(error)||error.startsWith("desktop_tool_unavailable:"))
@@ -2198,6 +2201,10 @@ public class MainActivity extends Activity {
 
  boolean supportsChatImage() {
    return nativeImages || (currentManaged ? managedNativeImages : desktopNativeImages);
+ }
+
+ boolean canAppendToDesktop() {
+   return ready && historyLoaded && !thread.isEmpty() && !currentManaged && desktopFollowupAvailable;
  }
 
  private void showImagePreview(JSONObject data) {
@@ -2678,6 +2685,7 @@ protected void onDestroy(){
    accountControlAvailable = true;
    accountQuotaAvailable = true;
    nativeImages = desktopNativeImages = managedNativeImages = currentManaged = false;
+   desktopFollowupAvailable = false;
    connectorAllowFullAccess = false;
    connectorDefaultPermission = "ask";
    allowedRoots.clear();
@@ -2702,6 +2710,15 @@ protected void onDestroy(){
    nativeImages = caps != null && caps.optBoolean("nativeImages");
    desktopNativeImages = caps != null && caps.optBoolean("desktopNativeImages");
    managedNativeImages = caps != null && caps.optBoolean("managedNativeImages");
+   JSONArray tools = data.optJSONArray("desktopTools");
+   desktopFollowupAvailable = false;
+   if (caps != null && caps.optBoolean("legacySessionAppServer") && "codex".equals(agentId)
+           && "desktop".equals(data.optString("mode")) && data.optBoolean("desktopOnline")
+           && data.has("desktopInputOnline") && !data.optBoolean("desktopInputOnline") && tools != null) {
+     for (int i = 0; i < tools.length(); i++) {
+       if ("send_message_to_thread".equals(tools.optString(i))) { desktopFollowupAvailable = true; break; }
+     }
+   }
    accountControlAvailable = caps == null || caps.optBoolean("accountControl", !"antigravity".equals(agentId));
    accountQuotaAvailable = caps == null ? accountControlAvailable : caps.optBoolean("accountQuota", accountControlAvailable);
    connectorAllowFullAccess = caps != null && caps.optBoolean("fullAccess", false);
@@ -2719,6 +2736,7 @@ protected void onDestroy(){
      }
    }
    updateConversationHeader();
+   if (images != null) images.render();
    if (!thread.isEmpty()) renderConversation(false);
    else if (welcomeAction != null) updateWelcomeAction();
  }

@@ -1094,9 +1094,10 @@ export class CodexAppServer extends EventEmitter {
         if (checkLegacyDesktop) {
           const resumed = result?.thread;
           const state = resumed?.status;
-          if ((state?.type || state) !== 'idle'
+          const status = state?.type || state;
+          if (['active', 'running', 'inProgress', 'waiting'].includes(status)
               || (Array.isArray(state?.activeFlags) && state.activeFlags.length)) throw new Error('legacy_session_busy');
-          if (!resumed?.cwd || resumed.canAcceptDirectInput === false) throw new Error('legacy_session_state_unavailable');
+          if (status !== 'idle' || !resumed?.cwd || resumed.canAcceptDirectInput === false) throw new Error('legacy_session_state_unavailable');
           const resumedCwd = resolveAllowedWorkspace(this.allowedRoots, resumed.cwd);
           if (resumedCwd !== turnCwd) throw new Error('session_delivery_mismatch');
         }
