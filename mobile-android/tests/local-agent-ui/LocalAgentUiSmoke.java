@@ -94,8 +94,6 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             ui(() -> { method(reopened, "open").invoke(reopened); return null; });
             require(savedId.equals(field(reopened, "sessionId")), "same local chat reopened");
             require(((JSONArray) field(reopened, "transcript")).length() == transcript.length(), "local messages restored");
-            stage = "authenticated_mika_metadata_via_phone_chat";
-            verifyMikaStatus(activity, reopened);
             stage = "configuration_required_keeps_draft";
             ui(() -> {
                 ((EditText) field(reopened, "input")).setText("帮我解释一下递归");
@@ -278,43 +276,6 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         View button = findPrefix(decor, label);
         if (button == null) button = find(decor, label);
         require(button != null && button.performClick(), "press native configuration action " + label);
-    }
-    private void verifyMikaStatus(Activity activity, Object chat) throws Exception {
-        Object saved = field(field(activity, "mikaControl"), "credentials");
-        java.util.Map<String, ?> mikaSettings = activity.getSharedPreferences("mika_app_control",0).getAll();
-        require(mikaSettings.isEmpty() || mikaSettings.size() == 1 && "disconnected".equals(mikaSettings.get("connection_mode")), "only install fake credentials in empty or explicitly disconnected QA settings");
-        String fake = "local_agent_mika_metadata_fixture_token_12345";
-        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
-            method(saved, "save", int.class, String.class, boolean.class).invoke(saved, server.getLocalPort(), fake, true);
-            server.setSoTimeout(6500);
-            ui(() -> {
-                ((EditText) field(chat, "input")).setText("Mika 连上了吗？");
-                ((View) field(chat, "send")).performClick(); return null;
-            });
-            try (java.net.Socket incoming = server.accept()) {
-                incoming.setSoTimeout(4000);
-                java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(incoming.getInputStream(), "US-ASCII"));
-                require("GET /api/v1 HTTP/1.1".equals(reader.readLine()), "chat reads only API metadata");
-                boolean auth = false;
-                for (String header; (header = reader.readLine()) != null && !header.isEmpty();) {
-                    if (header.equalsIgnoreCase("Authorization: Bearer " + fake)) auth = true;
-                }
-                require(auth, "saved Android Keystore credential authenticates metadata request");
-                String body = "{\"api_version\":1,\"capabilities\":[\"tasks\"]}";
-                String wire = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length() + "\r\n\r\n" + body;
-                incoming.getOutputStream().write(wire.getBytes("US-ASCII")); incoming.getOutputStream().flush();
-            }
-            long until = SystemClock.uptimeMillis()+5000;
-            while (ui(() -> (Boolean) field(chat,"running")) && SystemClock.uptimeMillis()<until) SystemClock.sleep(40);
-            waitForIdleSync();
-            JSONArray rows=(JSONArray) field(chat,"transcript");
-            String mikaStatus = rows.getJSONObject(rows.length()-1).getString("text");
-            require("已连接 Mika · 接口 v1".equals(mikaStatus) || "已连接 Mika · 令牌连接 · 接口 v1".equals(mikaStatus), "authenticated legacy connection result delivered to same chat");
-            require(!rows.toString().contains(fake), "connection token absent from chat");
-            server.setSoTimeout(300);
-            try(java.net.Socket extra=server.accept()){throw new IllegalStateException("unexpected follow-up to Mika");}
-            catch(java.net.SocketTimeoutException expected){require(true,"no Mika task submitted");}
-        } finally { method(saved, "clear").invoke(saved); }
     }
     private static final String RECOVERY_ANSWER = "恢复后已使用保存的内存结果，并补查本机型号。";
     private void verifyRecovery(Activity activity, Object local, Bundle report) throws Exception {

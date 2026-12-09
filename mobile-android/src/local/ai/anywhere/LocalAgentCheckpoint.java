@@ -32,8 +32,10 @@ final class LocalAgentCheckpoint {
         byte[] seal(byte[] plain, String sessionId) throws Exception;
         byte[] open(byte[] encrypted, String sessionId) throws Exception;
     }
+    interface Replacement { void move(File source, File target) throws IOException; }
     private final File directory;
     private final Codec codec;
+    private final Replacement replacement;
     // Activity recreation can leave a cancelled worker alive briefly; ownership spans store instances.
     private static final java.util.Map<String, String> LEASES = new java.util.HashMap<>();
 
@@ -44,7 +46,14 @@ final class LocalAgentCheckpoint {
         });
     }
     /** Actual disk + cipher seam for JVM process-restart tests. */
-    LocalAgentCheckpoint(File directory, Codec codec) { this.directory = directory; this.codec = codec; }
+    LocalAgentCheckpoint(File directory, Codec codec) {
+        this(directory, codec, (source, target) -> Files.move(source.toPath(), target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING));
+    }
+    /** Host-only file-system seam; Android always uses the single atomic replacement above. */
+    LocalAgentCheckpoint(File directory, Codec codec, Replacement replacement) {
+        this.directory = directory; this.codec = codec; this.replacement = replacement;
+    }
 
     static final class Snapshot {
         final String sessionId, taskId, userText, stage, toolName;
@@ -209,7 +218,7 @@ final class LocalAgentCheckpoint {
                 File temp = new File(directory, previous.sessionId + ".tmp");
                 try {
                     try (FileOutputStream output = new FileOutputStream(temp)) { output.write(encoded); output.getFD().sync(); }
-                    Files.move(temp.toPath(), file(previous.sessionId).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    replacement.move(temp, file(previous.sessionId));
                 } finally { Files.deleteIfExists(temp.toPath()); }
                 return next;
             } catch (IOException error) { throw error; }
@@ -241,7 +250,7 @@ final class LocalAgentCheckpoint {
         return history;
     }
 
-    static boolean readOnly(String name) { return MikaTaskScope.tool(name) || name.equals("history_read") || name.equals("read_device_status") || name.equals("read_performance_trend") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders") || name.equals("choose_document_folder") || name.equals("list_folder_entries") || name.equals("read_folder_text") || name.equals("search_folder_text") || name.equals("select_system_calendar") || name.equals("read_calendar_events") || name.equals("search_installed_apps") || name.equals("search_profile_apps") || name.equals("list_app_entries") || name.equals("read_app_status"); }
+    static boolean readOnly(String name) { return MikaTaskScope.tool(name) || name.equals("history_read") || name.equals("read_agent_readiness") || name.equals("read_device_status") || name.equals("read_performance_trend") || name.equals("read_clock") || name.equals("read_media_status") || name.equals("read_diagnostic_query") || name.equals("list_reminders") || name.equals("choose_document_folder") || name.equals("list_folder_entries") || name.equals("read_folder_text") || name.equals("search_folder_text") || name.equals("select_system_calendar") || name.equals("read_calendar_events") || name.equals("search_installed_apps") || name.equals("search_profile_apps") || name.equals("list_app_entries") || name.equals("read_app_status"); }
     static boolean readOnly(String name, JSONObject arguments) { return readOnly(name) || (name.equals("use_clock_tab") && arguments.optString("action").equals("list")); }
     static String operation(String name, JSONObject arguments) throws JSONException { return name + ":" + canonical(arguments); }
     private static String canonical(Object value) throws JSONException {

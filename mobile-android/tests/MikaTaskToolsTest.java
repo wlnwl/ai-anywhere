@@ -79,11 +79,10 @@ public final class MikaTaskToolsTest {
         MikaTaskTurn bounded = new MikaTaskTurn(MikaTaskQuery.Kind.RECENT, escaped); bounded.allow(); bounded.execute("list_mika_tasks", cursor(""), new Cancel());
         String boundedText = bounded.execute("read_mika_task", id("escaped"), new Cancel());
         check(boundedText.length() <= 15000 && json(boundedText).getBoolean("partial"), "escaped JSON is bounded and complete");
-        JSONArray definitions = LocalAgentToolCatalog.mikaTasks(); check(definitions.length() == 2, "only two tools");
+        JSONArray definitions = LocalAgentToolCatalog.definitions();
         for (int i = 0; i < definitions.length(); i++) {
             JSONObject function = definitions.getJSONObject(i).getJSONObject("function");
-            check(MikaTaskScope.tool(function.getString("name")) && LocalAgentCheckpoint.readOnly(function.getString("name")), "read-only definition");
-            check(!function.getJSONObject("parameters").getBoolean("additionalProperties"), "no extras schema");
+            check(!MikaTaskScope.tool(function.getString("name")), "archived external tools are not available to the independent Agent");
         }
     }
     private static void latest() throws Exception {

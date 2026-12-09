@@ -1,5 +1,17 @@
 # Mika 能力迁移范围
 
+## 0.8.39 手机任务由 AI Anywhere 自己执行
+
+在聊天中输入 `/手机任务 查手机内存`、`/手机任务 打开微信` 或 `/手机任务 倒计时 5 分钟`。系统查询由本机 Android 接口执行，启动应用使用所选资料的实际入口，闹钟和倒计时交给 Android 系统时钟。原有 `/Mika` 前缀作为同一个本机入口的兼容写法。配置模型后，可把完整目标交给 AI Anywhere 的模型工具循环，使用本轮回执决定后续动作。任务中心展示 AI Anywhere 自己的任务。
+
+手机 Agent 也实现了 Mika 自检中的设备和权限检查。输入 `/手机 自检` 查看系统授权、诊断偏好及已选电脑的请求状态。「设备工具 → 手机 Agent 自检」提供设置入口和手动验证当前 Root 身份的按钮。普通自检与任务均无需 Mika 配对。Mika 的虚拟屏幕、通用应用操作和 Linux 沙箱仍属待迁入能力。[Mika 自检项目](https://github.com/wangzan101/Mika/blob/6b903941fca6ac5fe11b4deb40a1d5f72e219ea4/core/src/main/kotlin/com/wangzan101/mika/core/selfcheck/SelfCheck.kt)
+
+现在也可以在本机聊天按应用名称或包名查询运行时权限。对当前 Android 资料，`read_app_status` 用 `GET_PERMISSIONS` 读取所选包的声明与授予标志，并按本机系统定义过滤运行时权限。缺少授予标志时显示“未提供”；对于关联资料，只返回该资料的公开接口实际提供的字段。定位的前台限制、AppOps 与所选照片的具体范围等需在 Android 中查看。[Android PackageInfo](https://developer.android.com/reference/android/content/pm/PackageInfo#requestedPermissionsFlags)
+
+Android 12 模拟器的独立任务专项通过 114 项检查。测试期间系统已停用已安装的 Mika Dev。AI Anywhere 从聊天取得了与 Android 接口相符的内存读数，发起了两次系统闹钟列表请求，并打开了所选测试应用的实际入口。电脑／助手共用的发送入口在任务转入本机时没有调用远端发送回调。多步任务使用本机受控模型端点，三次 HTTPS 请求依次取得内存和设备信息，并在原本机对话回复；没有调用外部模型供应商。复验入口为 `tests/test-agent-upgrade.py --suite phone-tasks`。
+
+同一隔离环境中的自检专项通过 862 项检查。日历权限与 Android 报告一致，未授予日历读取权限时，普通内存查询仍可执行。自检、进入设置、返回重查与模型按回执解释分别通过验收。模拟器内普通应用在用户点击“验证当前 Root 身份”时未能启动固定身份检查；页面报告这次未取得可确认的 Root 身份，持久授权开关保持原值。
+
 ## 0.8.38 在对话中打开和分享手机文件、预览日志
 
 这次迁入了 Mika 查看器中的两个文件交接动作：`FileViewer.openElsewhere` 和 `FileViewer.share`。对应的手机 Agent 工具为 `open_file_in_app(package)` 和 `share_file_to_app(package)`。用户从 Android 文件选择器选一份文档，AI Anywhere 按文档提供方给出的 MIME 类型和指定动作查找当前资料的接收入口。确认后，接收应用取得所选文档的临时读取授权。模型收到 Android 是否接受此次交接的回执。接收端能否显示文档、用户是否选定联系人或发送成功，由接收应用决定。[Mika 文件交接实现](https://github.com/wangzan101/Mika/blob/6b903941fca6ac5fe11b4deb40a1d5f72e219ea4/app/src/main/java/com/wangzan101/mika/ui/viewer/FileViewerActivity.kt)

@@ -7,10 +7,11 @@ public final class LocalAgentUiHistoryTest {
     private static int checks;
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
     public static void main(String[] args) throws Exception {
-        mikaNaturalRoutes();
+        phoneTaskRoutes();
         appLinkRoutes();
         performanceRoutes();
         fileRoutes();
+        readinessRoutes();
         check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
         check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
                 && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
@@ -84,6 +85,21 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
         recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+    private static void readinessRoutes() throws Exception {
+        for (String text : new String[]{"/手机 自检", " /手机　自检 ", "为什么 Agent 不能排查手机", "手机Agent还缺哪些权限？", "请检查一下手机 Agent 的配置", "手机Agent自检"}) {
+            check(LocalAgentReadinessUi.matches(text), "precise readiness questions and explicit command are local without requiring a model");
+            check(LocalAgentUi.nativeKind(text) == null, "readiness must not be replaced by old phone status sampling");
+        }
+        for (String text : new String[]{null, "", "手机最近很卡", "帮我排查手机", "为什么 Agent 不能排查手机并自动提权", "不要检查手机Agent权限",
+                "写一篇为什么Agent不能排查手机的教程", "Agent能做什么", "/手机 自检并截屏", "为什么 Agent 不能排查朋友的手机"})
+            check(!LocalAgentReadinessUi.matches(text), "ordinary tasks, tutorials, negation and extra actions do not trigger readiness shortcut");
+        JSONObject report = new JSONObject().put("checks", new JSONArray()
+                .put(new JSONObject().put("action", "app_settings")).put(new JSONObject().put("action", "diagnostic_settings"))
+                .put(new JSONObject().put("action", "app_settings")).put(new JSONObject().put("action", "mika_settings")).put(new JSONObject().put("action", "phone_shell_settings"))
+                .put(new JSONObject().put("action", "intent://untrusted")).put(new JSONObject().put("action", "none")));
+        check(LocalAgentReadinessUi.actions(report).toString().equals("[app_settings, diagnostic_settings, phone_shell_settings]"), "repair links are deduplicated and restricted to fixed user-operated settings");
+        check(LocalAgentReadinessUi.actions(new JSONObject()).isEmpty(), "absent checks cannot invent permission repair actions");
     }
     private static void fileRoutes() {
         for (String text : new String[]{"把文件分享到微信", "用 Chrome 分享文件", "请帮我把文件分享到 local.ai.anywhere.qa"}) {
@@ -160,17 +176,24 @@ public final class LocalAgentUiHistoryTest {
                 "用 浏览器 打开 intent://example", "用 浏览器 打开 file:///private"})
             check(LocalAgentAppLinkQuery.parse(value) == null, "only a single explicit supported link request uses offline handoff");
     }
-    private static void mikaNaturalRoutes() {
-        for (String query : new String[]{"Mika 最近有哪些任务？", "Mika 最后一个任务怎么样？"}) {
-            check(LocalAgentUi.useNativeMikaQuery(query, false, false), "unconfigured phone chat directly previews explicit Mika task query");
-            check(!LocalAgentUi.useNativeMikaQuery(query, true, false), "configured chat uses actual model tools instead of silent local substitution");
-            check(!LocalAgentUi.useNativeMikaQuery(query, false, true), "an attached image is not silently ignored by offline task lookup");
-            check(LocalAgentUi.nativeKind(query) == null, "task query is not a connection metadata fast path");
+    private static void phoneTaskRoutes() {
+        for (String prefix : new String[]{"/手机任务", "/Mika", "/mIkA"}) {
+            check(LocalAgentUi.taskCenterGoal(LocalAgentPhoneTask.goal(prefix)), "empty task command opens only AIA task center");
+            check(LocalAgentUi.taskCenterGoal(LocalAgentPhoneTask.goal(prefix + " 任务")), "old history shorthand opens AIA task center");
+            check(LocalAgentUi.taskText(prefix + " 查手机内存").equals("查手机内存"), "task wrapper preserves precise native goal");
+            check(LocalAgentUi.nativeKind(LocalAgentUi.taskText(prefix + " 查手机内存")) == PhoneChatDiagnostics.Kind.MEMORY, "task command shares the actual native memory route");
+            check(LocalAgentUi.taskText(prefix + " 先查电池，然后分析原因").equals("先查电池，然后分析原因"), "complex goal reaches configured model unchanged");
         }
-        for (String ordinary : new String[]{"Mika 连上了吗？", "取消 Mika 的任务", "帮我用 Mika 截图", "/Mika 查看闹钟", "最近怎么样？"})
-            check(!LocalAgentUi.useNativeMikaQuery(ordinary, false, false), "connection, mutation, command and unrelated text preserve original route");
-        check(LocalAgentUi.nativeKind("Mika 连上了吗？") == PhoneChatDiagnostics.Kind.MIKA, "explicit connection check keeps offline metadata path");
-        check(LocalAgentUi.nativeKind("Mika 某个任务还在运行吗？") == null, "unrecognized task wording is not answered with unrelated connection metadata");
+        for (String ordinary : new String[]{"Mika 连上了吗？", "Mika 最后一个任务怎么样？", "/手机 mika", "帮我使用 Mika 截图"})
+            check(LocalAgentUi.nativeKind(ordinary) == null, "no local route probes or connects Mika");
+        check(LocalAgentUi.taskText("普通模型问题").equals("普通模型问题"), "ordinary text remains intact");
+        check(!LocalAgentUi.taskCenterGoal(null) && !LocalAgentUi.taskCenterGoal("查看闹钟"), "only explicit empty/list commands navigate center");
+        for (LocalShell.Status state : LocalShell.Status.values()) {
+            String secret = "private-output-never-visible";
+            String result = LocalAgentReadinessUi.rootProbeText(new LocalShell.Result(state, 1, secret, false));
+            check(!result.contains(secret) && result.contains("没有改变"), "manual root result is fixed safe text without stdout or setting changes");
+        }
+        check(LocalAgentReadinessUi.rootProbeText(new LocalShell.Result(LocalShell.Status.EXITED, 0, "0\n", false)).contains("返回 UID 0"), "fixed identity success reports only verified root identity");
     }
 
     private static void recallScope() throws Exception {

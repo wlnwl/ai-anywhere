@@ -58,6 +58,8 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentModelRolesSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated main and vision model routing, role persistence and recovery"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentNetworkSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated native network checks and model settings return"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPerformanceSmoke" android:targetPackage="local.ai.anywhere" android:label="Real two-point performance observations and model cancellation"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentReadinessSmoke" android:targetPackage="local.ai.anywhere" android:label="Ordinary Agent readiness, Settings return and runtime permission facts"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPhoneTasksSmoke" android:targetPackage="local.ai.anywhere" android:label="Standalone phone tasks without Mika, actual clock and app handoff"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentFileHandoffSmoke" android:targetPackage="local.ai.anywhere" android:label="Real SAF file selection and separate-UID temporary grants"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTextPreviewSmoke" android:targetPackage="local.ai.anywhere" android:label="Local plain text document preview"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMikaHistorySmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated Mika task history, explicit import and fixed clock handoff"/>

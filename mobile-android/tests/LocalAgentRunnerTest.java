@@ -98,7 +98,7 @@ public final class LocalAgentRunnerTest {
         LocalAgentRunner.Config[] providers = {CONFIG, ANTHROPIC, GEMINI, RESPONSES};
         for (LocalAgentRunner.Config origin : providers) {
             Tools restricted = new Tools() {
-                @Override public JSONArray definitions() { return LocalAgentToolCatalog.mikaTasks(); }
+                @Override public JSONArray definitions() { return archivedMikaTools(); }
                 @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
                     cancellation.throwIfCancelled(); names.add(name); return raw;
                 }
@@ -132,12 +132,20 @@ public final class LocalAgentRunnerTest {
                     check(next.toString().equals(intact), "projection does not mutate caller history");
                 }
             }
-            Tools blocked = new Tools() { @Override public JSONArray definitions() { return LocalAgentToolCatalog.mikaTasks(); } };
+            Tools blocked = new Tools() { @Override public JSONArray definitions() { return archivedMikaTools(); } };
             try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, providerTool(origin, "injected-write", "", "open_phone_screen")))) {
                 Capture failure = new Capture(); server.runner(origin, blocked, 2000, 10000).run(user("Mika最近任务"), failure); failure.await();
                 check(failure.error != null && failure.error.code == LocalAgentRunner.Code.PROTOCOL && blocked.names.isEmpty(), "Mika text cannot grant a non-read device operation");
             }
         }
+    }
+
+    /** Test-only old protocol, retained to prove saved historical data is never forwarded later. */
+    private static JSONArray archivedMikaTools() {
+        try {
+            return new JSONArray().put(LocalAgentToolCatalog.tool("list_mika_tasks", "archived fixture", "cursor", null))
+                    .put(LocalAgentToolCatalog.tool("read_mika_task", "archived fixture", "task_id", null));
+        } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
     }
 
     private static void usageReceipts() throws Exception {
@@ -393,7 +401,7 @@ public final class LocalAgentRunnerTest {
             String original = full.toString();
             check(original.getBytes(StandardCharsets.UTF_8).length > 512 * 1024, "long source exceeds former 512 KiB admission limit");
             java.io.File folder = java.nio.file.Files.createTempDirectory("agent-context-http-").toFile();
-            LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey()));
+            LocalAgentCheckpoint store = checkpointStore(folder, LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey()));
             Tools tools = new Tools();
             try (Fixture server = new Fixture((exchange, request, index) -> {
                 String body = request.toString();
@@ -543,10 +551,10 @@ public final class LocalAgentRunnerTest {
         try {
             for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
                 String id = config.provider.name();
-                LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, codec);
+                LocalAgentCheckpoint store = checkpointStore(folder, codec);
                 Tools tools = new Tools() {
                     @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
-                        LocalAgentCheckpoint.Snapshot before = new LocalAgentCheckpoint(folder, codec).load(id);
+                        LocalAgentCheckpoint.Snapshot before = checkpointStore(folder, codec).load(id);
                         check(before != null && before.stage.equals("TOOL_RUNNING") && before.toolName.equals(name), "before any actual tool the encrypted disk marker is already readable");
                         return super.execute(name, args, cancellation);
                     }
@@ -558,7 +566,7 @@ public final class LocalAgentRunnerTest {
                         else if (config.provider == LocalAgentRunner.Provider.OPENAI_RESPONSES) reply(exchange, responsesReply(new JSONArray().put(responseCall("recover-first", "open_phone_screen", "{\"screen\":\"battery\"}"))));
                         else reply(exchange, toolReply(new JSONArray().put(tool("recover-first", "open_phone_screen", "{\"screen\":\"battery\"}"))));
                     } else if (index == 1) {
-                        LocalAgentCheckpoint.Snapshot after = new LocalAgentCheckpoint(folder, codec).load(id);
+                        LocalAgentCheckpoint.Snapshot after = checkpointStore(folder, codec).load(id);
                         check(after.completedTools == 1 && after.messages().toString().contains("用户确认打开电池设置"), "after tool result is durable before next model request");
                         send(exchange, 503, "application/json", "{}");
                     } else {
@@ -576,7 +584,7 @@ public final class LocalAgentRunnerTest {
                     JSONArray history = new JSONArray().put(new JSONObject().put("role", "system").put("content", "PRIVATE_SYSTEM")).put(user("打开电池并说明").getJSONObject(0));
                     server.runner(config, tools, 2000, 10000).run(history, failed, store, id, "打开电池并说明"); failed.await();
                     check(failed.error != null && failed.error.code == LocalAgentRunner.Code.HTTP && tools.names.size() == 1, "first request executed exactly one side effect before network failure");
-                    LocalAgentCheckpoint restarted = new LocalAgentCheckpoint(folder, codec);
+                    LocalAgentCheckpoint restarted = checkpointStore(folder, codec);
                     LocalAgentCheckpoint.Snapshot saved = restarted.load(id);
                     check(saved.completedTools == 1 && saved.userText.equals("打开电池并说明") && saved.contextOmitted, "restart restores original request and completed progress");
                     check(server.requests.get() == 2, "loading recovery record never makes model request");
@@ -588,9 +596,9 @@ public final class LocalAgentRunnerTest {
                     Capture resumed = new Capture(); server.runner(config, tools, 2000, 10000).resume(saved, resumed, restarted); resumed.await();
                     check(resumed.error == null && resumed.result.text.equals("恢复完成") && tools.names.size() == 1, "manual recovery completes without replaying finished device action: "
                             + (resumed.error == null ? "success" : resumed.error.code + " " + resumed.error.message));
-                    LocalAgentCheckpoint.Snapshot complete = new LocalAgentCheckpoint(folder, codec).load(id);
+                    LocalAgentCheckpoint.Snapshot complete = checkpointStore(folder, codec).load(id);
                     check(complete.stage.equals("COMPLETE") && complete.canResume(), "final answer checkpoint exists before UI acknowledgement");
-                    Capture restored = new Capture(); server.runner(config, tools, 2000, 10000).resume(complete, restored, new LocalAgentCheckpoint(folder, codec)); restored.await();
+                    Capture restored = new Capture(); server.runner(config, tools, 2000, 10000).resume(complete, restored, checkpointStore(folder, codec)); restored.await();
                     check(restored.result.text.equals("恢复完成") && server.requests.get() == 3 && tools.names.size() == 1, "lost final callback restored locally with zero external requests");
                     restarted.discard(id); check(restarted.load(id) == null, "UI durable completion acknowledgement removes task");
                 }
@@ -598,10 +606,42 @@ public final class LocalAgentRunnerTest {
         } finally { for (java.io.File file : folder.listFiles()) java.nio.file.Files.delete(file.toPath()); java.nio.file.Files.delete(folder.toPath()); }
     }
 
+    /** Windows scanners can temporarily hold our synthetic checkpoint target without delete sharing.
+     * Retry only its same already-written bytes, never a model request, tool or whole test task. */
+    private static LocalAgentCheckpoint checkpointStore(java.io.File folder, LocalAgentCheckpoint.Codec codec) {
+        if (!System.getProperty("os.name", "").startsWith("Windows")) return new LocalAgentCheckpoint(folder, codec);
+        java.nio.file.Path owned = folder.toPath().toAbsolutePath().normalize();
+        java.nio.file.Path temporary = java.nio.file.Paths.get(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+        if (!owned.startsWith(temporary) || owned.equals(temporary)) throw new AssertionError("Checkpoint fixture must own a child of its temporary directory");
+        return new LocalAgentCheckpoint(folder, codec, (source, target) -> {
+            if (!source.toPath().toAbsolutePath().normalize().getParent().equals(owned)
+                    || !target.toPath().toAbsolutePath().normalize().getParent().equals(owned)
+                    || !source.getName().equals(target.getName().replaceFirst("\\.bin$", ".tmp")))
+                throw new AssertionError("Replacement escaped this test fixture");
+            byte[] before = target.exists() ? java.nio.file.Files.readAllBytes(target.toPath()) : null;
+            byte[] pending = java.nio.file.Files.readAllBytes(source.toPath());
+            try {
+                java.nio.file.Files.move(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AccessDeniedException locked) {
+                if (!source.isFile() || !Arrays.equals(pending, java.nio.file.Files.readAllBytes(source.toPath()))
+                        || !Arrays.equals(before, target.exists() ? java.nio.file.Files.readAllBytes(target.toPath()) : null)) throw locked;
+                try { Thread.sleep(80); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new java.io.InterruptedIOException("Fixture replacement interrupted"); }
+                // Recheck after waiting: no altered or newly committed task may be overwritten.
+                if (!source.isFile() || !Arrays.equals(pending, java.nio.file.Files.readAllBytes(source.toPath()))
+                        || !Arrays.equals(before, target.exists() ? java.nio.file.Files.readAllBytes(target.toPath()) : null)) throw locked;
+                System.out.println("Windows checkpoint fixture: retrying the same atomic replacement once; source and old target unchanged.");
+                java.nio.file.Files.move(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        });
+    }
+
     private static void checkpointInterruptedTool() throws Exception {
         java.io.File folder = java.nio.file.Files.createTempDirectory("agent-unknown-http-").toFile();
         LocalAgentCheckpoint.Codec codec = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
-        LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, codec);
+        LocalAgentCheckpoint store = checkpointStore(folder, codec);
         AtomicInteger attempts = new AtomicInteger();
         Tools tools = new Tools() {
             @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
@@ -620,7 +660,7 @@ public final class LocalAgentRunnerTest {
         })) {
             Capture failed = new Capture(); server.runner(tools).run(user("打开设置"), failed, store, "unknown-chat", "打开设置"); failed.await();
             check(failed.error.code == LocalAgentRunner.Code.TOOL && attempts.get() == 1, "tool exception preserves uncertain first effect and leaves remaining batch unexecuted");
-            LocalAgentCheckpoint restarted = new LocalAgentCheckpoint(folder, codec);
+            LocalAgentCheckpoint restarted = checkpointStore(folder, codec);
             LocalAgentCheckpoint.Snapshot saved = restarted.load("unknown-chat");
             check(saved.stage.equals("TOOL_RUNNING") && saved.completedTools == 0, "exception never records fabricated completion");
             Capture resumed = new Capture(); server.runner(tools).resume(saved, resumed, restarted); resumed.await();
@@ -633,7 +673,7 @@ public final class LocalAgentRunnerTest {
             java.io.File folder = java.nio.file.Files.createTempDirectory("agent-disk-failure-").toFile();
             LocalAgentCheckpoint.Codec real = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
             AtomicInteger seals = new AtomicInteger();
-            LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, new LocalAgentCheckpoint.Codec() {
+            LocalAgentCheckpoint store = checkpointStore(folder, new LocalAgentCheckpoint.Codec() {
                 public byte[] seal(byte[] plain, String id) throws Exception { if (seals.incrementAndGet() == failureAt) throw new IOException("fixture full disk"); return real.seal(plain, id); }
                 public byte[] open(byte[] encoded, String id) throws Exception { return real.open(encoded, id); }
             });
@@ -642,7 +682,7 @@ public final class LocalAgentRunnerTest {
                 Capture captured = new Capture(); server.runner(tools).run(user("open"), captured, store, "write-chat", "open"); captured.await();
                 check(captured.error.code == LocalAgentRunner.Code.CHECKPOINT, "failed durable checkpoint stops task with precise error");
                 check(tools.names.size() == (failureAt == 2 ? 0 : 1), "failed pre-write prevents tool and failed post-write never repeats already invoked tool");
-                LocalAgentCheckpoint.Snapshot saved = new LocalAgentCheckpoint(folder, real).load("write-chat");
+                LocalAgentCheckpoint.Snapshot saved = checkpointStore(folder, real).load("write-chat");
                 check(failureAt == 2 ? saved == null : saved.stage.equals("TOOL_RUNNING"), "last durable record conservatively marks post-action write failure as unknown");
                 check(server.requests.get() == 1, "checkpoint failure prevents further model rounds");
             } finally { for (java.io.File file : folder.listFiles()) java.nio.file.Files.delete(file.toPath()); java.nio.file.Files.delete(folder.toPath()); }
@@ -652,7 +692,7 @@ public final class LocalAgentRunnerTest {
     private static void checkpointCancellation() throws Exception {
         java.io.File folder = java.nio.file.Files.createTempDirectory("agent-cancel-checkpoint-").toFile();
         LocalAgentCheckpoint.Codec codec = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
-        LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, codec);
+        LocalAgentCheckpoint store = checkpointStore(folder, codec);
         CountDownLatch toolStarted = new CountDownLatch(1), release = new CountDownLatch(1);
         AtomicReference<LocalAgentRunner.Call> active = new AtomicReference<>();
         Tools tools = new Tools() {
@@ -685,15 +725,7 @@ public final class LocalAgentRunnerTest {
                     + (resumed.error == null ? "none" : resumed.error.code + ":" + resumed.error.message) + ", tools=" + tools.names + ", requests=" + server.requests.get());
         } finally { release.countDown(); for (java.io.File file : folder.listFiles()) java.nio.file.Files.delete(file.toPath()); java.nio.file.Files.delete(folder.toPath()); }
 
-        for (int attempt = 0; ; attempt++) {
-            if (checkpointLateCancellation(false)) break;
-            // JFR on this Windows host identifies AccessDeniedException at Files.move(ATOMIC_MOVE).
-            // The independent fixture above still verified conservative unknown state and no follow-up;
-            // retry a new test task, never the original operation, and require a real successful commit.
-            check(System.getProperty("os.name", "").startsWith("Windows") && attempt < 3,
-                    "known late result must eventually commit; Windows fixture retry is strictly bounded");
-            System.out.println("Windows checkpoint fixture: post-result commit failed safely; rerunning an independent fixture " + (attempt + 1));
-        }
+        check(checkpointLateCancellation(false), "known late result must durably commit; never rerun the tool or fixture");
         checkpointLateCancellation(true);
     }
 
@@ -701,7 +733,7 @@ public final class LocalAgentRunnerTest {
         java.io.File lateFolder = java.nio.file.Files.createTempDirectory("agent-late-result-").toFile();
         LocalAgentCheckpoint.Codec real = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
         AtomicInteger writes = new AtomicInteger();
-        LocalAgentCheckpoint lateStore = new LocalAgentCheckpoint(lateFolder, new LocalAgentCheckpoint.Codec() {
+        LocalAgentCheckpoint lateStore = checkpointStore(lateFolder, new LocalAgentCheckpoint.Codec() {
             public byte[] seal(byte[] plain, String id) throws Exception {
                 if (writes.incrementAndGet() == 3 && failCommit) throw new IOException("fixture failed post-result durable write");
                 return real.seal(plain, id);
@@ -739,7 +771,7 @@ public final class LocalAgentRunnerTest {
     private static void checkpointDuplicateEffect() throws Exception {
         java.io.File folder = java.nio.file.Files.createTempDirectory("agent-repeat-effect-").toFile();
         LocalAgentCheckpoint.Codec codec = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
-        LocalAgentCheckpoint store = new LocalAgentCheckpoint(folder, codec);
+        LocalAgentCheckpoint store = checkpointStore(folder, codec);
         Tools tools = new Tools() {
             @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation cancellation) throws Exception {
                 String actual = super.execute(name, arguments, cancellation);
@@ -766,8 +798,8 @@ public final class LocalAgentRunnerTest {
     private static void taskCenterLifecycle() throws Exception {
         java.io.File folder = java.nio.file.Files.createTempDirectory("agent-task-center-http-").toFile();
         LocalAgentCheckpoint.Codec codec = LocalAgentCheckpointTest.codec(javax.crypto.KeyGenerator.getInstance("AES").generateKey());
-        LocalAgentCheckpoint checkpoints = new LocalAgentCheckpoint(folder, codec);
-        LocalAgentTaskCenter inventory = new LocalAgentTaskCenter(new LocalAgentCheckpoint(folder, codec));
+        LocalAgentCheckpoint checkpoints = checkpointStore(folder, codec);
+        LocalAgentTaskCenter inventory = new LocalAgentTaskCenter(checkpointStore(folder, codec));
         CountDownLatch toolEntered = new CountDownLatch(1), hookEntered = new CountDownLatch(1), releaseHook = new CountDownLatch(1);
         Tools waiting = new Tools() {
             @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation token) throws Exception {
@@ -785,7 +817,7 @@ public final class LocalAgentRunnerTest {
             LocalAgentTaskCenter.Entry entry = inventory.list(chats).get(0);
             check(inventory.isRunning("active-chat") && entry.state == LocalAgentTaskCenter.State.RUNNING && !entry.runId.isEmpty(), "Runner automatically publishes shared current identity");
             check(entry.detail.contains("read_device_status") && !entry.canDiscard(), "task center shows actual tool progress and prevents live deletion");
-            Capture duplicate = new Capture(); server.runner(new Tools()).run(user("overlap"), duplicate, new LocalAgentCheckpoint(folder, codec), "active-chat", "overlap"); duplicate.await();
+            Capture duplicate = new Capture(); server.runner(new Tools()).run(user("overlap"), duplicate, checkpointStore(folder, codec), "active-chat", "overlap"); duplicate.await();
             check(duplicate.error.code == LocalAgentRunner.Code.CONFIG && inventory.isRunning("active-chat") && server.requests.get() == 1, "second UI cannot overlap same chat or clear original live identity");
             Thread stopping = new Thread(call::cancel, "fixture-task-center-stop"); stopping.setDaemon(true); stopping.start();
             try {

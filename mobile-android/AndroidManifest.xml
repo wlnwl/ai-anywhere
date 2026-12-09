@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="65" android:versionName="0.8.38">
+    package="local.ai.anywhere" android:versionCode="66" android:versionName="0.8.39">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <intent>
@@ -19,8 +19,6 @@
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="content" android:mimeType="*/*"/>
         </intent>
-        <package android:name="com.wangzan101.mika"/>
-        <package android:name="com.wangzan101.mika.dev"/>
         <intent><action android:name="android.intent.action.SHOW_ALARMS"/></intent>
         <intent><action android:name="android.settings.panel.action.INTERNET_CONNECTIVITY"/></intent>
         <intent><action android:name="android.settings.WIFI_SETTINGS"/></intent>

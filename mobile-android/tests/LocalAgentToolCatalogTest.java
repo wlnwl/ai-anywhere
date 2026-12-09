@@ -41,6 +41,9 @@ public final class LocalAgentToolCatalogTest {
                 "select_system_calendar","read_calendar_events","create_calendar_event","reschedule_calendar_event",
                 "search_installed_apps","open_app_package","share_text_to_app","search_profile_apps","open_profile_app","open_app_details","list_app_entries","read_app_status")));
         require(!names.contains("history_read")); // Only a bound turn with suitable history may advertise it.
+        require(!names.contains("list_mika_tasks") && !names.contains("read_mika_task"));
+        require(!definitions.toString().toLowerCase(java.util.Locale.ROOT).contains("mika"));
+        require(!Arrays.asList(LocalAgentToolCatalog.STATUS).contains("mika"));
         JSONObject history = LocalAgentToolCatalog.historyRead().getJSONObject("function");
         require(history.getString("name").equals("history_read"));
         JSONObject historySchema = history.getJSONObject("parameters");
@@ -60,6 +63,12 @@ public final class LocalAgentToolCatalogTest {
                 require(schema.getJSONObject("properties").getJSONObject("focus").getJSONArray("enum").toString().equals("[\"memory\",\"thermal\",\"power\",\"overview\"]"));
                 require(LocalAgentCheckpoint.readOnly("read_performance_trend"));
                 require(fn.getString("description").contains("不能单独证明") && fn.getString("description").contains("停止"));
+            }
+            if (fn.getString("name").equals("read_agent_readiness")) {
+                JSONObject schema = fn.getJSONObject("parameters");
+                require(schema.getJSONObject("properties").length() == 0 && schema.getJSONArray("required").length() == 0);
+                require(fn.getString("description").contains("not_tested") && fn.getString("description").contains("不自动提权"));
+                require(LocalAgentCheckpoint.readOnly("read_agent_readiness"));
             }
             if (fn.getString("name").equals("share_file_to_app") || fn.getString("name").equals("open_file_in_app")) {
                 JSONObject schema = fn.getJSONObject("parameters");

@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
  AssistantChats assistantChats;
  DialogUi.Sheet phoneQuerySheet;
  ChatDiagnosticSession diagnosticSession;
+ // Legacy UI classes remain source-compatible; ordinary startup never creates or contacts Mika.
  MikaAppControl mikaControl;
  LocalAgentUi localAgentUi;
  volatile DiagnosticScreenshot diagnosticScreenshot;
@@ -89,7 +90,6 @@ public class MainActivity extends Activity {
    palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
    diagnosticSession = new ChatDiagnosticSession(this);
-   mikaControl = new MikaAppControl(this);
    localAgentUi = new LocalAgentUi(this);
    appUpdates = new AppUpdates(this);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
@@ -729,6 +729,7 @@ public class MainActivity extends Activity {
  private void openQuickPrompts() {
    DialogUi.Sheet sheet = popupUi.create("快捷指令", "快速插入常用提示词", "点击后自动填入输入框，方便手机端单手发起任务。");
    String[][] items = {
+     { "交给手机 Agent 执行", "/手机任务 " },
      { "排查这部手机", "/排查 " },
      { "总结当前进展", "请用 3 条要点总结目前进展、关键结论和下一步建议。" },
      { "分析并修复问题", "请定位当前问题的根本原因，给出最小改动方案并直接修复。" },
@@ -740,6 +741,7 @@ public class MainActivity extends Activity {
        String current = draft.getText().toString();
        String next = current.trim().isEmpty() ? item[1] : current + (current.endsWith("\n") ? "" : "\n") + item[1];
        if ("/排查 ".equals(item[1])) next = current.trim().startsWith("/排查 ") ? current : item[1] + current.trim();
+       if ("/手机任务 ".equals(item[1])) next = LocalAgentPhoneTask.goal(current) == null ? item[1] + current.trim() : current;
        draft.setText(next);
        draft.setSelection(next.length());
        draft.requestFocus();
@@ -2166,6 +2168,10 @@ public class MainActivity extends Activity {
    if(!historyLoaded){notice("正在读取会话，请加载完成后发送");return;}
    if(hasPendingSend()){notice("上一条指令尚未确认，请稍候");return;}
    if(models.isUpdating()){notice("模型设置正在保存，请稍候");return;}
+   if (LocalAgentPhoneTask.goal(value) != null) {
+     if (images.selected()) { notice("手机任务只转交文字目标；请先发送或移除原对话附件。草稿和附件已保留。"); return; }
+     endComputerDiagnostic(); localAgentUi.submitPhoneTask(value); return;
+   }
    endComputerDiagnostic();
    String previousUser = "";
    for (int i = historyMessages.size() - 1; i >= 0; i--) {
@@ -2175,7 +2181,7 @@ public class MainActivity extends Activity {
        break;
      }
    }
-   if (!MikaAppControl.matches(value) && ChatDiagnosticSession.matches(value, previousUser)) {
+   if (ChatDiagnosticSession.matches(value, previousUser)) {
      String wire = beginComputerDiagnostic("computer:" + activeDraftKey, value, previousUser);
      try {
        if (images.selected()) images.send(wire);
@@ -2262,11 +2268,11 @@ public class MainActivity extends Activity {
    return choice;
  }
 
- private void openDiagnosticAuthorization() {
+ DialogUi.Sheet openDiagnosticAuthorization() {
    boolean remembered = remembersDiagnosticRoot();
    DialogUi.Sheet sheet = popupUi.create("", "手机诊断授权", remembered ? "当前已始终允许" : "当前为逐次询问");
    sheet.content.addView(popupUi.label("在这部手机上主动发起排查后，Agent 可以运行支持的只读 Root 命令，并按需请求当前屏幕的截图。"));
-   sheet.content.addView(popupUi.actionLink("连接 Mika 操作应用", "在对话输入 /Mika 加操作目标", () -> { sheet.dismiss(); mikaControl.openSettings(); }));
+   sheet.content.addView(popupUi.actionLink("手机 Agent 与本机任务", "由 AI Anywhere 自己执行；对话输入 /手机任务 加目标", () -> { sheet.dismiss(); localAgentUi.open(); }));
    if (remembered) {
      RadioGroup modes = new RadioGroup(this);
      RadioButton preview = new RadioButton(this);
@@ -2296,6 +2302,7 @@ public class MainActivity extends Activity {
    });
    sheet.setSecondary("关闭", sheet::dismiss);
    sheet.show();
+   return sheet;
  }
 
  void requestDiagnosticScreenshot(String scope, java.util.function.BooleanSupplier current,
@@ -2348,7 +2355,6 @@ public class MainActivity extends Activity {
  }
 
  protected void onActivityResult(int req,int result,Intent data) {
-   if (mikaControl != null && mikaControl.onActivityResult(req, result, data)) return;
    if (localAgentUi != null && localAgentUi.onActivityResult(req, result, data)) return;
    super.onActivityResult(req,result,data);
    if(agentInputs.result(req,result,data))return;
@@ -2559,7 +2565,6 @@ protected void onPause(){foreground=false;if(localAgentUi!=null)localAgentUi.pau
 protected void onDestroy(){
  if(localAgentUi!=null)localAgentUi.close();
  OrganizerAccessibility.release(this);
- if(mikaControl!=null)mikaControl.close();
  if(diagnosticSession!=null)diagnosticSession.clear();
  if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();
  appUpdates.close();if(taskInbox!=null)taskInbox.close();if(assistantChats!=null)assistantChats.destroy();if(researchRoom!=null)researchRoom.destroy();if(accounts!=null)accounts.close();if(models!=null)models.select("",false);if(phoneShell!=null)phoneShell.close();dismissApprovalDialog();syncHandler.removeCallbacksAndMessages(null);dismissDeviceSheet();if(connectionDialog!=null)connectionDialog.dismiss();if(sessionDrawer!=null)sessionDrawer.dismiss();if(actionsSheet!=null)actionsSheet.dismiss();engine.destroy();super.onDestroy();}
@@ -2825,23 +2830,13 @@ protected void onDestroy(){
      if (!ready) { sheet.setError("电脑连接已断开，请重试。"); return; }
      String cwd = cwdField.getText().toString().trim();
      String textVal = promptField.getText().toString().trim();
-     if (cwd.isEmpty()) { sheet.setError("请填写工作目录。"); cwdField.requestFocus(); return; }
      if (textVal.isEmpty()) { sheet.setError("请输入第一条消息。"); promptField.requestFocus(); return; }
      endComputerDiagnostic();
-     if (MikaAppControl.matches(textVal)) {
-       int connectionGeneration = generation;
-       String device = selectedDeviceId;
-       String permissionMode = selectedMode[0];
-       java.util.function.BooleanSupplier current = () -> ready && connectionGeneration == generation
-               && device.equals(selectedDeviceId) && sheet.dialog.isShowing() && newSessionRequestId.isEmpty()
-               && cwd.equals(cwdField.getText().toString().trim())
-               && textVal.equals(promptField.getText().toString().trim())
-               && Objects.equals(permissionMode, selectedMode[0]);
-       mikaControl.prepare(textVal, current, result -> {
-         if (current.getAsBoolean()) createSessionFromPrompt(sheet, cwd, result, permissionMode);
-       }, "用任务状态创建会话");
+     if (LocalAgentPhoneTask.goal(textVal) != null) {
+       localAgentUi.submitPhoneTask(textVal);
        return;
      }
+     if (cwd.isEmpty()) { sheet.setError("请填写工作目录。"); cwdField.requestFocus(); return; }
      String wire = ChatDiagnosticSession.matches(textVal)
              ? beginComputerDiagnostic("new:" + UUID.randomUUID(), textVal) : textVal;
      createSessionFromPrompt(sheet, cwd, wire, selectedMode[0]);

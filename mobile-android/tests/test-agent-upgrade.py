@@ -1,6 +1,8 @@
 """Install the supplied APKs and run the Android Agent release checks on an isolated AVD."""
 import argparse
+import json
 import re
+from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 import sys
@@ -12,12 +14,13 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
-    parser.add_argument("--mika-apk", type=Path, help="Real signed Mika Dev APK for the dedicated emulator's local-read consent tests")
-    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance", "file-handoff"), default="full",
-                        help="Run all release checks or a focused Mika, app-link, performance, or file-handoff upgrade regression")
+    parser.add_argument("--mika-apk", type=Path, help="Legacy mika-chat suite only (AI Anywhere through 0.8.38): signed Mika Dev APK")
+    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance", "file-handoff", "readiness", "phone-tasks"), default="full",
+                        help="Run all release checks or a focused Mika, app-link, performance, file-handoff, or readiness upgrade regression")
     parser.add_argument("--mika-history-fixture-apk", type=Path,
                         help="Separately signed test-only Mika persisted-history seed/cleanup instrumentation")
     parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
+    parser.add_argument("--mika-state-file", type=Path, help="Dedicated AVD package-state journal for phone-tasks; defaults beside the target APK")
     args = parser.parse_args()
 
     def adb(*words, timeout=120):
@@ -34,7 +37,9 @@ def main():
     if args.suite == "mika-chat" and (not dedicated or not args.mika_apk
                                      or not args.mika_history_fixture_apk):
         raise SystemExit("Mika chat checks require the dedicated AVD and both signed Mika APKs")
-    if args.suite in ("app-links", "performance", "file-handoff") and not dedicated:
+    if args.mika_apk and args.suite != "mika-chat":
+        raise SystemExit("--mika-apk applies only to the legacy mika-chat suite through AI Anywhere 0.8.38")
+    if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks") and not dedicated:
         raise SystemExit("Focused receiver/performance fixtures require the dedicated emulator-5588")
 
     def install(apk, previous=False):
@@ -55,6 +60,60 @@ def main():
         if "INSTRUMENTATION_RESULT: ok=true" not in result.splitlines():
             raise RuntimeError(f"{component} {mode or ''} failed")
 
+    @contextmanager
+    def mika_disabled():
+        if not dedicated:
+            raise RuntimeError("Mika package isolation is restricted to the owned emulator-5588")
+        journal = args.mika_state_file or args.apk.parent / "mika-package-state.json"
+        if journal.exists() and not json.loads(journal.read_text(encoding="utf-8")).get("restored"):
+            raise RuntimeError(f"Earlier package state needs restoration before another run: {journal}")
+        packages = ("com.wangzan101.mika.dev", "com.wangzan101.mika")
+        installed = set(adb("shell", "pm", "list", "packages", "com.wangzan101.mika").splitlines())
+        saved = []
+
+        def enabled(package):
+            dump = adb("shell", "dumpsys", "package", package)
+            found = re.search(r"User 0:.*?\benabled=(\d+)", dump)
+            if not found or int(found.group(1)) not in range(5):
+                raise RuntimeError(f"Cannot read current-user package state: {package}")
+            return int(found.group(1))
+
+        for package in packages:
+            if "package:" + package in installed:
+                saved.append({"package": package, "enabled": enabled(package)})
+        state = {"serial": args.serial, "avd": "mika-ui-api31", "user": 0,
+                 "packages": saved, "restored": False}
+        journal.parent.mkdir(parents=True, exist_ok=True)
+
+        def write_state():
+            journal.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        write_state()
+        try:
+            for item in saved:
+                adb("shell", "pm", "disable-user", "--user", "0", item["package"])
+                if enabled(item["package"]) != 3:
+                    raise RuntimeError("Mika isolation did not reach disabled-user")
+            print("Mika isolation: " + json.dumps(state, ensure_ascii=False), flush=True)
+            yield
+        finally:
+            failures = []
+            commands = {0: "default-state", 1: "enable", 2: "disable", 3: "disable-user", 4: "disable-until-used"}
+            for item in saved:
+                try:
+                    adb("shell", "pm", commands[item["enabled"]], "--user", "0", item["package"])
+                    if enabled(item["package"]) != item["enabled"]:
+                        raise RuntimeError("Restored enabled value does not match")
+                except (RuntimeError, subprocess.SubprocessError) as error:
+                    failures.append(item["package"] + ": " + str(error))
+            state["restored"] = not failures
+            if failures:
+                state["restore_errors"] = failures
+            write_state()
+            print("Mika state restored: " + str(state["restored"]), flush=True)
+            if failures:
+                raise RuntimeError("; ".join(failures))
+
     install(args.qa_apk)
     if args.mika_apk:
         if not dedicated:
@@ -63,7 +122,7 @@ def main():
     mika_upgrade_mode = "legacy"
     if args.previous_apk:
         install(args.previous_apk, previous=True)
-        if args.suite in ("app-links", "performance", "file-handoff"):
+        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks"):
             run("LocalAgentAppLinkSmoke", "seed", "links")
         if args.mika_apk:
             baseline = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
@@ -75,13 +134,32 @@ def main():
                 "seed" if mika_upgrade_mode == "local" else "legacy_seed", "localRead")
         run("LocalAgentUiSmoke", "seed", "profileUpgrade")
     install(args.apk)
+    if args.suite == "mika-chat":
+        version = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
+                            adb("shell", "dumpsys", "package", "local.ai.anywhere"))
+        if not version or tuple(map(int, version.groups())) >= (0, 8, 39):
+            raise SystemExit("The Mika chat suite is legacy-only; use phone-tasks for AI Anywhere 0.8.39 or later")
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
-        if args.suite in ("app-links", "performance", "file-handoff"):
+        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks"):
             run("LocalAgentAppLinkSmoke", "verify", "links")
         if args.mika_apk:
             run("LocalAgentMikaLocalReadSmoke",
                 "verify" if mika_upgrade_mode == "local" else "legacy_verify", "localRead")
+    if args.suite == "phone-tasks":
+        with mika_disabled():
+            run("LocalAgentPhoneTasksSmoke")
+            run("LocalAgentReadinessSmoke")
+        run("LocalAgentQueueSmoke")
+        run("LocalAgentQueueSmoke", "seed", "queue")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentQueueSmoke", "verify", "queue")
+        run("LocalAgentSystemScreensSmoke")
+        return
+    if args.suite == "readiness":
+        with mika_disabled():
+            run("LocalAgentReadinessSmoke")
+        return
     if args.suite == "file-handoff":
         run("LocalAgentFileHandoffSmoke")
         run("LocalAgentTextPreviewSmoke")
@@ -151,6 +229,14 @@ def main():
     run("LocalAgentModelRolesSmoke", "verify", "roles")
     run("LocalAgentDeviceSmoke")
     run("LocalAgentPerformanceSmoke")
+    if dedicated:
+        with mika_disabled():
+            run("LocalAgentPhoneTasksSmoke")
+            run("LocalAgentReadinessSmoke")
+    else:
+        print("Skipping Mika package changes outside dedicated AVD; running ordinary native task checks.", flush=True)
+        run("LocalAgentPhoneTasksSmoke", "ordinary", "phoneTasks")
+        run("LocalAgentReadinessSmoke", "ordinary", "readiness")
     run("LocalAgentFileHandoffSmoke")
     run("LocalAgentTextPreviewSmoke")
     if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
@@ -161,23 +247,6 @@ def main():
     else:
         print("Skipping radio changes: requires dedicated emulator-5588 / mika-ui-api31; continuing read-only network and other checks.", flush=True)
         run("LocalAgentNetworkSmoke")
-    run("LocalAgentMikaHistorySmoke")
-    adb("shell", "am", "force-stop", "local.ai.anywhere")
-    run("LocalAgentMikaHistorySmoke", "verify_clear", "credentials")
-    if args.mika_apk:
-        run("LocalAgentMikaLocalReadSmoke", "seed", "localRead")
-        paired = True
-        try:
-            run("MikaLocalReadIdentitySmoke")
-            adb("shell", "am", "force-stop", "local.ai.anywhere")
-            adb("shell", "am", "force-stop", "com.wangzan101.mika.dev")
-            run("LocalAgentMikaLocalReadSmoke", "verify", "localRead")
-            paired = False
-        finally:
-            if paired:
-                run("LocalAgentMikaLocalReadSmoke", "cleanup", "localRead")
-    else:
-        print("Skipping real two-application Mika consent: supply --mika-apk on the dedicated AVD; legacy HTTP checks still ran.", flush=True)
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")

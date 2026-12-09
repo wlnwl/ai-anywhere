@@ -415,7 +415,7 @@ final class AssistantChats {
         String id = drafts.getString("out:" + draftKey, "");
         List<JSONObject> history = sorted();
         String previousUser = history.isEmpty() ? "" : ChatDiagnosticSession.visibleText(history.get(history.size() - 1).optString("text"));
-        boolean startDiagnostic = id.isEmpty() && !MikaAppControl.matches(text) && ChatDiagnosticSession.matches(text, previousUser);
+        boolean startDiagnostic = id.isEmpty() && LocalAgentPhoneTask.goal(text) == null && ChatDiagnosticSession.matches(text, previousUser);
         Dialog currentChat = chat;
         String currentDraftKey = draftKey;
         long currentConnection = connectionVersion;

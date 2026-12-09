@@ -17,8 +17,34 @@ public final class LocalAgentAppsTest {
     private static int checks;
     interface Action { void run() throws Exception; }
     public static void main(String[] ignored) throws Exception {
-        discover(); paging(); launch(); share(); limits(); profiles(); profileHandoffs(); entryPaging(); profileLabels(); explicitChoices(); links();
+        discover(); paging(); launch(); share(); limits(); profiles(); profileHandoffs(); entryPaging(); profileLabels(); explicitChoices(); links(); permissionStatus();
         System.out.println("LocalAgentAppsTest: " + checks + " checks passed (profile-bound plans, no fallback, stable bounded pagination, current-profile launch/share regression; no device claim)");
+    }
+    private static void permissionStatus() throws Exception {
+        check("AI Anywhere".equals(LocalAgentAppStatus.packageArgument("AI Anywhere申请了哪些权限？"))
+                && "微信".equals(LocalAgentAppStatus.packageArgument("请查看微信的应用权限。")),
+                "device permission questions accept an exact app name");
+        check("local.ai.anywhere".equals(LocalAgentAppStatus.packageArgument("/应用权限 local.ai.anywhere"))
+                && LocalAgentAppStatus.packageArgument("帮我设计一个应用权限页面") == null,
+                "permission shortcut and unrelated requests stay separate");
+        int[] flags = {android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED | 0x1000, 0x1000};
+        JSONObject allowed = LocalAgentAppStatus.permissionRow("android.permission.CAMERA", "相机", flags, 0);
+        JSONObject denied = LocalAgentAppStatus.permissionRow("android.permission.RECORD_AUDIO", "麦克风", flags, 1);
+        JSONObject unknown = LocalAgentAppStatus.permissionRow("android.permission.READ_CALENDAR", "日历", flags, 2);
+        check(allowed.getBoolean("granted") && !denied.getBoolean("granted"), "only the Android granted bit decides permission status");
+        check(unknown.isNull("granted") && LocalAgentAppStatus.permissionRow("p", "P", null, 0).isNull("granted"),
+                "missing or short flags remain unknown");
+        JSONObject result = new JSONObject().put("ok", true).put("profile", "current").put("package", "example.qa")
+                .put("version_name", "1").put("version_code", 2).put("enabled", true).put("suspended", false).put("target_sdk", 33);
+        check(!LocalAgentAppStatus.format(result).contains("运行时权限"), "older receipts still format");
+        result.put("runtime_permissions", new JSONArray().put(allowed).put(denied).put(unknown));
+        String display = LocalAgentAppStatus.format(result);
+        check(display.contains("相机 · 已授予") && display.contains("麦克风 · 未授予") && display.contains("日历 · 未提供"),
+                "human-readable tuples retain granted, denied and unknown");
+        result.put("runtime_permissions", new JSONArray());
+        check(LocalAgentAppStatus.format(result).contains("系统未列出"), "no declared runtime permissions");
+        result.put("profile", "other").put("runtime_permissions", JSONObject.NULL);
+        check(LocalAgentAppStatus.format(result).contains("未提供权限明细"), "unavailable profile metadata is distinct from empty");
     }
     private static void discover() throws Exception {
         Fake backend = new Fake();

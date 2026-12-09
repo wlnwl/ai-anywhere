@@ -13,6 +13,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -32,6 +33,7 @@ final class LocalAgentAppsUi {
     private CheckBox workProfiles;
     private String query = "";
     private String linkUrl;
+    private Consumer<String> launchReceipt;
     private int page = 1, nextPage;
     private long searchId;
     private long operationId;
@@ -39,11 +41,14 @@ final class LocalAgentAppsUi {
 
     LocalAgentAppsUi(MainActivity activity) { this.activity = activity; ui = activity.popupUi; }
 
-    void open() { open("", null); }
-    void openLink(LocalAgentAppLinkQuery.Request request) { open(request.query, request.url); }
-    private void open(String initialQuery, String initialUrl) {
-        close(); apps = new LocalAgentApps(activity); query = initialQuery; linkUrl = initialUrl;
-        DialogUi.Sheet sheet = sheet(initialUrl == null ? "手机应用" : "选择打开链接的应用", initialUrl == null
+    void open() { open("", null, null); }
+    void openLink(LocalAgentAppLinkQuery.Request request) { open(request.query, request.url, null); }
+    void openLaunch(String name, Consumer<String> receipt) { open(name, null, receipt); }
+    private void open(String initialQuery, String initialUrl, Consumer<String> onLaunch) {
+        close(); apps = new LocalAgentApps(activity); query = initialQuery; linkUrl = initialUrl; launchReceipt = onLaunch;
+        DialogUi.Sheet sheet = sheet(onLaunch != null ? "选择要打开的应用" : initialUrl == null ? "手机应用" : "选择打开链接的应用", onLaunch != null
+                ? "选择当前资料中的应用，核对应用名称和启动入口后打开。"
+                : initialUrl == null
                 ? "无需模型或网络。默认仅查当前资料中可启动的应用；勾选后才包含系统允许访问的工作资料。此列表只在本机显示，不会因勾选而发送给模型。"
                 : "仅列出当前资料中实际支持这个链接的应用。同名应用请核对包名；选择后仍需预览完整链接并确认。不会发送给模型，也不会改用工作资料或其他应用。");
         browser = sheet;
@@ -53,7 +58,7 @@ final class LocalAgentAppsUi {
         workProfiles = new CheckBox(activity); workProfiles.setText("包含工作资料");
         workProfiles.setContentDescription("包含工作资料"); workProfiles.setTextColor(AppPalette.read(activity).text);
         workProfiles.setChecked(false); sheet.content.addView(workProfiles);
-        if (initialUrl != null) workProfiles.setVisibility(View.GONE);
+        if (initialUrl != null || onLaunch != null) workProfiles.setVisibility(View.GONE);
         LinearLayout actions = new LinearLayout(activity);
         actions.addView(button("清空搜索", () -> search.setText("")), new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(button("刷新应用列表", () -> { apps = new LocalAgentApps(activity); loadPage(1); }), new LinearLayout.LayoutParams(0, -2, 1));
@@ -114,7 +119,10 @@ final class LocalAgentAppsUi {
                     String label = entry.optString("label"), packageName = entry.optString("package"), profileLabel = entry.optString("profile_label");
                     View row = ui.actionLink(label + " · " + profileLabel, packageName, () -> {
                         if (!live(owner) || !activity.foreground) return;
-                        if (requestedUrl == null) app(source, entry);
+                        if (launchReceipt != null) {
+                            rowLaunch(source, owner, packageName);
+                        }
+                        else if (requestedUrl == null) app(source, entry);
                         else linkEditor(source, label, packageName, entry.optString("profile"), requestedUrl);
                     });
                     row.setContentDescription("选择应用：" + label + "，" + packageName + "，" + profileLabel); results.addView(row);
@@ -124,6 +132,11 @@ final class LocalAgentAppsUi {
         }, "local-app-search").start();
     }
 
+    private void rowLaunch(LocalAgentApps source, DialogUi.Sheet owner, String packageName) {
+        long choice = ++operationId;
+        prepare(source, owner, packageName, "current", "", Action.OPEN, null,
+                prepared -> { if (choice == operationId) confirm(owner, prepared, Action.OPEN); }, () -> {});
+    }
     private void app(LocalAgentApps source, JSONObject entry) {
         String label = entry.optString("label"), packageName = entry.optString("package"), profile = entry.optString("profile");
         DialogUi.Sheet sheet = sheet("应用操作", label + " · " + entry.optString("profile_label") + "\n" + packageName);
@@ -147,7 +160,7 @@ final class LocalAgentAppsUi {
             prepare(source, sheet, packageName, profile, "", Action.DETAILS, null,
                     prepared -> { preparing[0] = false; confirm(sheet, prepared, Action.DETAILS); }, () -> preparing[0] = false);
         }));
-        sheet.content.addView(ui.actionLink("查看应用状态", "本机读取所选副本的启用、暂停和版本信息", () -> {
+        sheet.content.addView(ui.actionLink("查看应用状态", "查看启用和暂停状态；当前资料另可查看版本和运行时权限", () -> {
             if (preparing[0]) return;
             preparing[0] = true; sheet.setError(null);
             new Thread(() -> {
@@ -294,7 +307,10 @@ final class LocalAgentAppsUi {
             if (!activity.foreground || !live(owner)) { preview.setError("请回到原对话后重新确认。"); return; }
             preview.setBusy(true, "正在交给系统…");
             try {
-                prepared.open(activity); close(); activity.notice(prepared.acceptedMessage);
+                Consumer<String> completed = launchReceipt;
+                prepared.open(activity); close();
+                if (completed != null) completed.accept(prepared.acceptedMessage + "\n" + prepared.detail);
+                else activity.notice(prepared.acceptedMessage);
             } catch (ActivityNotFoundException | SecurityException unavailable) {
                 preview.setBusy(false, null); preview.setError("该资料或应用已变化，或系统拒绝此操作。没有改为其他资料，请返回后刷新应用列表。");
             } catch (IllegalArgumentException | IllegalStateException unavailable) {
@@ -353,6 +369,7 @@ final class LocalAgentAppsUi {
         operationSheets.clear();
     }
     void close() {
+        launchReceipt = null;
         pause();
         searchId++; if (delayedSearch != null) handler.removeCallbacks(delayedSearch); delayedSearch = null;
         for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); browser = null;

@@ -25,6 +25,12 @@ public final class LocalAgentLifecycleTest {
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
     }
     private static void performanceCancellation() throws Exception {
+        LocalAgentTools.readinessArguments(new JSONObject());
+        check(LocalAgentCheckpoint.readOnly("read_agent_readiness"), "readiness is read-only for interrupted-task recovery");
+        for (JSONObject args : new JSONObject[]{new JSONObject().put("root", true), new JSONObject().put("test_mika", true), new JSONObject().put("package", "other.app")}) {
+            boolean rejected = false; try { LocalAgentTools.readinessArguments(args); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "readiness tool cannot request elevation, network verification or another app scope");
+        }
         check(LocalAgentTools.fileTarget(new JSONObject().put("package", "sample.receiver")).equals("sample.receiver"), "file tools accept only a target package, not a file chosen by the model");
         for (JSONObject args : new JSONObject[]{new JSONObject(), new JSONObject().put("package", 7), new JSONObject().put("package", "sample.receiver").put("uri", "content://private/file"), new JSONObject().put("package", "sample.receiver").put("profile", "work")}) {
             boolean rejected = false; try { LocalAgentTools.fileTarget(args); } catch (IllegalArgumentException expected) { rejected = true; }
@@ -91,6 +97,12 @@ public final class LocalAgentLifecycleTest {
         check(denied, "unadvertised history cannot be requested manually");
         LocalAgentTools.TurnTools missing = new LocalAgentTools.TurnTools(new FakeTools(), null);
         check(missing.definitions().length() == 1, "legacy or absent snapshot exposes no history");
+        for (String name : new String[]{"list_mika_tasks", "read_mika_task"}) {
+            boolean archiveDenied = false;
+            try { missing.execute(name, new JSONObject(), new Cancel()); }
+            catch (IllegalArgumentException expected) { archiveDenied = true; }
+            check(archiveDenied, "removed external task tools rejected before device delegation");
+        }
 
         first.close(); // beginTurn/endTurn close the previous runner's dispatcher.
         LocalAgentTools.TurnTools second = new LocalAgentTools.TurnTools(new FakeTools(), LocalAgentHistoryRead.capture(source));

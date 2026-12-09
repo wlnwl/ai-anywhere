@@ -11,17 +11,18 @@ final class PhoneChatQuery {
     static final String SAMPLE = "\n\n【本机诊断采样】\n";
 
     static void prepare(MainActivity activity, String text, BooleanSupplier stillCurrent, Consumer<String> send) {
-        if (MikaAppControl.matches(text)) { activity.mikaControl.prepare(text, stillCurrent, send); return; }
+        if (LocalAgentPhoneTask.goal(text) != null) {
+            if (stillCurrent.getAsBoolean()) activity.localAgentUi.submitPhoneTask(text);
+            return;
+        }
         PhoneChatDiagnostics.Kind kind = text.contains(SAMPLE) ? null : PhoneChatDiagnostics.match(text);
         if (kind == null) {
             if (stillCurrent.getAsBoolean()) send.accept(text);
             return;
         }
         if (activity.phoneQuerySheet != null && activity.phoneQuerySheet.dialog.isShowing()) return;
-        boolean root = PhoneChatDiagnostics.requiresRoot(kind);
-        DialogUi.Sheet sheet = activity.popupUi.create("手机诊断", root ? "查询 Mika 助手" : "当前手机的诊断数据",
-                root ? "用 AI Anywhere 的 Root 授权读取 Mika 的连接状态。读取后可预览，再发送到当前对话。"
-                     : "下面是这部手机当前的读数，发送后由当前对话里的助手分析。");
+        DialogUi.Sheet sheet = activity.popupUi.create("手机诊断", "当前手机的诊断数据",
+                "下面是这部手机当前的读数，发送后由当前对话里的助手分析。");
         activity.phoneQuerySheet = sheet;
         AtomicReference<Thread> worker = new AtomicReference<>();
         sheet.dialog.setOnDismissListener(dialog -> {
@@ -56,9 +57,9 @@ final class PhoneChatQuery {
             worker.set(readingThread);
             readingThread.start();
         };
-        sheet.setPrimary(root ? "读取 Mika 状态" : "正在读取…", collect);
+        sheet.setPrimary("正在读取…", collect);
         sheet.show();
-        if (!root) collect.run();
+        collect.run();
     }
 
     private PhoneChatQuery() {}

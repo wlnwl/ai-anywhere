@@ -31,7 +31,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** A phone-owned conversation; optional Mika reads use only the explicitly selected local connection. */
+/** A phone-owned conversation that runs its own local tools and configured model. */
 final class LocalAgentUi {
     private static final String KNOWLEDGE_MARKER = "【当前对话主动选用的本机技能与知识】\n";
     private static final String MEMORY_MARKER = "【当前对话主动选用的本机记忆与资料】\n";
@@ -46,7 +46,7 @@ final class LocalAgentUi {
     private final LocalAgentMemoryUi memory;
     private final LocalAgentAppsUi appsUi;
     private final LocalAgentNetworkUi networkUi;
-    private final LocalAgentMikaUi mikaUi;
+    private final LocalAgentReadinessUi readinessUi;
     private final LocalAgentFileShareUi fileShareUi;
     private LocalAgentTextPreviewUi textPreview;
     private final LocalAgentTools tools;
@@ -98,7 +98,7 @@ final class LocalAgentUi {
         memory = new LocalAgentMemoryUi(activity);
         appsUi = new LocalAgentAppsUi(activity);
         networkUi = new LocalAgentNetworkUi(activity);
-        mikaUi = new LocalAgentMikaUi(activity);
+        readinessUi = new LocalAgentReadinessUi(activity);
         fileShareUi = new LocalAgentFileShareUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
@@ -118,6 +118,7 @@ final class LocalAgentUi {
             public List<String> memories(){return new ArrayList<>(selectedMemory);}
             public Set<String> receipts(String id){return queueReceipts(object(store.getString("chat:"+id,"{}")));}
             public boolean localText(String text){
+                if(LocalAgentReadinessUi.matches(text))return true;
                 if(PhonePerformanceQuery.explicit(text)!=null)return true;
                 if(PhonePerformanceQuery.natural(text)!=null){try{return credentials.load()==null;}catch(Exception unavailable){return false;}}
                 return LocalAgentAppQuery.keyword(text) != null || LocalAgentAppStatus.packageArgument(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;
@@ -145,6 +146,41 @@ final class LocalAgentUi {
         DialogUi.Sheet confirm = sheet("手机 Agent", "打开分享内容？", "当前任务仍在执行。停止后会新建本机对话；原对话和草稿会保留，分享内容不会自动发送。");
         confirm.setPrimary("停止并打开", () -> { confirm.dismiss(); accept.run(); });
         confirm.setSecondary("取消", confirm::dismiss); confirm.show();
+    }
+
+    /** The sender already submitted this command; preserve their chat and run in a separate local chat. */
+    void submitPhoneTask(String command) {
+        String goal = LocalAgentPhoneTask.goal(command);
+        if (goal == null) return;
+        open();
+        if (taskCenterGoal(goal)) { openTaskCenter(); return; }
+        if (selectedImage != null || imageRead != null) {
+            banner("当前本机对话还有图片或 PDF 草稿。请先发送或移除附件，再从原对话重试手机任务；原目标和附件都已保留。", false);
+            return;
+        }
+        Runnable execute = () -> {
+            stopRun(false);
+            if (!save(true)) { banner("原对话未能保存，没有开始新任务。请重试。", true); return; }
+            dismissChat(); load(""); put(session, "draft", command); save(); showChat();
+            send();
+        };
+        if (!running && !center.isRunning(sessionId)) { execute.run(); return; }
+        DialogUi.Sheet confirm = sheet("手机任务", "当前手机任务仍在运行", "新目标保留在原对话。停止当前任务后，会新建本机对话执行这个目标；原记录与文字草稿保留。");
+        Dialog owner = dialog; String id = sessionId;
+        confirm.setPrimary("停止并执行新任务", () -> {
+            if (dialog != owner || !id.equals(sessionId) || !activity.foreground) return;
+            confirm.dismiss(); execute.run();
+        });
+        confirm.setSecondary("保留当前任务", confirm::dismiss); confirm.show();
+    }
+
+    static boolean taskCenterGoal(String goal) {
+        return goal != null && (goal.isEmpty() || goal.equals("任务") || goal.equals("任务中心"));
+    }
+
+    static String taskText(String text) {
+        String goal = LocalAgentPhoneTask.goal(text);
+        return goal == null ? text : goal;
     }
 
     private void showChat() {
@@ -256,53 +292,67 @@ final class LocalAgentUi {
 
     private void send() {
         if(input==null)return;
-        if(LocalAgentMikaUi.matches(input.getText().toString())){openMikaTasks(input.getText().toString());return;}
-        String text = input.getText().toString().trim();
+        String draft = input.getText().toString().trim();
+        String goal = LocalAgentPhoneTask.goal(draft);
+        String text = taskText(draft);
+        if (taskCenterGoal(goal)) { openTaskCenter(); return; }
+        if (goal != null && (selectedImage != null || imageRead != null)) {
+            banner("手机任务快捷命令只执行文字目标。请先发送或移除当前附件，草稿与附件已保留。", false); return;
+        }
+        if (goal != null && queueUi.queueing()) { queueUi.enqueueDraft(); return; }
+        if (goal != null && draft.regionMatches(true, 0, "/Mika", 0, 5)) {
+            String notice = "旧 /Mika 操作命令现由 AI Anywhere 手机 Agent 自己处理，不再连接或委托 Mika。";
+            boolean shown = false;
+            for (int i = 0; i < transcript.length(); i++) {
+                JSONObject previous = transcript.optJSONObject(i);
+                if (previous != null && notice.equals(previous.optString("text"))) { shown = true; break; }
+            }
+            if (!shown) { addRow("status", notice); save(); render(); }
+        }
+        LocalAgentPhoneTask clock = LocalAgentPhoneTask.clock(text);
+        if (clock != null && selectedImage == null && imageRead == null) {
+            try {
+                if (goal != null || credentials.load() == null) { previewPhoneClock(clock, draft); return; }
+            } catch (Exception unavailable) { banner("模型配置无法读取，尚未执行时钟操作。草稿已保留。", true); return; }
+        }
         LocalAgentFileQuery.Request fileRequest = LocalAgentFileQuery.parse(text);
         if (fileRequest != null) {
             try {
-                if (fileRequest.explicit || LocalAgentFileQuery.local(fileRequest, credentials.load() != null)) { openFileHandoff(fileRequest); return; }
+                if (goal != null || fileRequest.explicit || LocalAgentFileQuery.local(fileRequest, credentials.load() != null)) { openFileHandoff(fileRequest); return; }
             } catch (Exception unavailable) { banner("模型配置无法读取，尚未选择或交接文件。草稿已保留。", true); return; }
         }
         LocalAgentAppLinkQuery.Request appLink = LocalAgentAppLinkQuery.parse(text);
         if (appLink != null) { openAppLink(appLink); return; }
-        if (MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE && selectedImage == null && imageRead == null) {
-            try {
-                if (useNativeMikaQuery(text, credentials.load() != null, false)) { openMikaQuery(text); return; }
-            } catch (Exception error) { banner("模型配置无法读取，尚未向模型发送或读取 Mika 任务。草稿已保留。", true); return; }
-        }
+        String appName = LocalAgentPhoneTask.appName(text);
+        if (appName != null && (goal != null || text.startsWith("打开应用"))) { openPhoneApp(appName, draft); return; }
         if(queueUi.queueing()){queueUi.enqueueDraft();return;}
-        startMessage(text,selectedImage,null);
-    }
-    static boolean useNativeMikaQuery(String text, boolean hasModel, boolean hasAttachment) {
-        return !hasModel && !hasAttachment && MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE;
+        startMessage(draft,selectedImage,null);
     }
     static PhoneChatDiagnostics.Kind nativeKind(String text) {
-        if (MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE) return null;
+        if (LocalAgentReadinessUi.matches(text)) return null;
         if (PhonePerformanceQuery.explicit(text) != null || PhonePerformanceQuery.natural(text) != null || PhonePerformanceQuery.avoidsSingleSample(text)) return null;
         PhoneChatDiagnostics.Kind kind = PhoneChatDiagnostics.match(text);
-        if (kind == PhoneChatDiagnostics.Kind.MIKA && text.contains("任务")) return null;
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
     private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+        if (claim != null && LocalAgentPhoneTask.goal(draft) != null) {
+            banner("手机任务快捷命令需在当前对话中确认，未从队列自动执行；原目标仍保留。", false); return false;
+        }
         LocalAgentFileQuery.Request fileRequest = LocalAgentFileQuery.parse(draft);
         if (fileRequest != null && fileRequest.explicit) {
             if (claim == null) openFileHandoff(fileRequest);
             else banner("文件快捷命令请在当前对话中亲自选择，不从队列自动执行。队列已暂停。", true);
             return false;
         }
-        if (LocalAgentMikaUi.matches(draft)) {
-            if (claim == null) openMikaTasks(draft);
-            else banner("Mika 任务不能从队列执行。请在当前对话中输入 /Mika 查看；队列已暂停。", true);
-            return false;
-        }
         if (running || input == null || sessionId.equals(deletingSession)) return false;
         if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return false; }
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
-        String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : draft;
+        String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : taskText(draft);
         if (text.isEmpty() || (claim==null && imageRead != null)) return false;
+        if (attachment != null && LocalAgentReadinessUi.matches(text)) { banner("手机 Agent 自检只读取本机配置。请先移除图片后发送，草稿和附件已保留。", false); return false; }
         if (attachment != null && PhonePerformanceQuery.explicit(text) != null) { banner("性能复查命令只读取本机状态。请先移除图片后再发送，草稿与附件已保留。", false); return false; }
         boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
+        boolean readiness = mayReadLocally && LocalAgentReadinessUi.matches(text);
         String appKeyword = mayReadLocally ? LocalAgentAppQuery.keyword(text) : null;
         String statusPackage = mayReadLocally ? LocalAgentAppStatus.packageArgument(text) : null;
         boolean localApp = appKeyword != null || statusPackage != null;
@@ -315,7 +365,7 @@ final class LocalAgentUi {
         final String trendFocus = PhonePerformanceQuery.localFocus(text, selectedModels != null && selectedModels.active() != null,
                 attachment != null, claim == null ? null : claim.item.provider);
         PhoneChatDiagnostics.Kind kind = mayReadLocally && usageRange == null && !localApp ? nativeKind(text) : null;
-        boolean localRead = trendFocus != null || kind != null || usageRange != null || localApp;
+        boolean localRead = readiness || trendFocus != null || kind != null || usageRange != null || localApp;
         if (claim != null && claim.item.provider.equals("LOCAL") && !localRead) {
             banner("这项消息不再是可确定的本机查询，队列已暂停。", true); return false;
         }
@@ -333,7 +383,6 @@ final class LocalAgentUi {
             }
             catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); if(claim==null)openModelSettings(); return false; }
             if (config == null) {
-                if (claim == null && useNativeMikaQuery(text, false, attachment != null)) { openMikaQuery(text); return false; }
                 banner("这条消息需要模型。配置后再发送，草稿已保留。", false); if(claim==null)openModelSettings(); return false;
             }
             if(claim!=null && !claim.item.matches(config)){banner("模型配置已改变，队列已暂停；没有发送到其他服务。",true);return false;}
@@ -358,6 +407,7 @@ final class LocalAgentUi {
             if (localApp) user.put("content", "用户在本机查询了应用。");
             if (kind == PhoneChatDiagnostics.Kind.NETWORK) user.put("content", "用户在本机查看了网络状态。");
             if (trendFocus != null) user.put("content", "用户在本机做了一次性能短时复查。");
+            if (readiness) user.put("content", "用户在本机查看了手机 Agent 自检。");
             request.put(user);
         } catch (IllegalArgumentException error) { banner(error.getMessage(), true); return false; }
         catch (Exception error) { banner("无法准备这条消息的资料，草稿与附件已保留。", true); return false; }
@@ -369,24 +419,25 @@ final class LocalAgentUi {
         long activeRun = ++runId;
         String activeSession = sessionId;
         addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，图片不保存到聊天记录】"));
+        if (readiness) put(transcript.optJSONObject(transcript.length() - 1), "agentReadiness", true);
         if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
         if(claim==null){input.setText("");clearImage();}
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
-        banner(trendFocus != null ? "正在做约 3 秒短时复查… 可随时停止" : appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        banner(readiness ? "正在读取手机 Agent 配置与权限 · 不执行提权或连接验证" : trendFocus != null ? "正在做约 3 秒短时复查… 可随时停止" : appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
         if (localRead) {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
                 try {
                     String result;
-                    if (trendFocus != null) result = PhonePerformanceTrend.collect(activity.getApplicationContext(), trendFocus).text;
+                    if (readiness) result = LocalAgentReadiness.format(LocalAgentReadiness.read(activity));
+                    else if (trendFocus != null) result = PhonePerformanceTrend.collect(activity.getApplicationContext(), trendFocus).text;
                     else if (appKeyword != null) result = LocalAgentAppQuery.answer(activity.getApplicationContext(), appKeyword);
                     else if (statusPackage != null) result = LocalAgentAppStatus.offline(activity.getApplicationContext(), statusPackage);
                     else if (usageRange != null) result = usageLedger.chatReport(usageRange);
-                    else if (sampleKind == PhoneChatDiagnostics.Kind.MIKA) result = activity.mikaControl.connectionStatus();
                     else result = PhoneChatDiagnostics.collect(activity.getApplicationContext(), sampleKind).text;
-                    request.put(message("assistant", trendFocus != null ? "已在本机显示这次性能短时复查的结果。" : localApp ? "已在本机显示这次应用查询的结果。"
+                    request.put(message("assistant", readiness ? "已在本机显示手机 Agent 自检结果。" : trendFocus != null ? "已在本机显示这次性能短时复查的结果。" : localApp ? "已在本机显示这次应用查询的结果。"
                             : sampleKind == PhoneChatDiagnostics.Kind.NETWORK ? "已在本机显示这次网络检查的结果。" : result));
                     activity.syncHandler.post(() -> finishResult(activeRun,activeSession,result,request,claim,"",sampleKind == PhoneChatDiagnostics.Kind.NETWORK));
                 } catch (InterruptedException stopped) {
@@ -581,13 +632,13 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.actionLink("Agent 执行过程", activity.showFullProcess() ? "full · 完整过程" : "summary · 摘要", () -> {
             sheet.dismiss(); activity.openProcessSettings();
         }));
+        sheet.content.addView(activity.popupUi.actionLink("手机 Agent 自检", "查看实际权限、配置与未验证项，进入对应设置后重查", () -> { sheet.dismiss(); openReadiness(); }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("性能短时复查", "将 /手机 性能复查 填入草稿；发送后比较约 3 秒内的实际变化", () -> { sheet.dismiss(); fill("/手机 性能复查"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
         sheet.content.addView(activity.popupUi.actionLink("系统设置", "打开声音、省电模式、日期和时间等页面", () -> { sheet.dismiss(); openSystemScreens(); }));
-        sheet.content.addView(activity.popupUi.actionLink("Mika 任务", "查看公开任务与答复。也可直接问“Mika 最后一个任务怎么样？”；未配置模型时仅在本机预览。", () -> { sheet.dismiss(); openMikaTasks("/Mika"); }));
-        sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openHistorySettings(); }));
+        sheet.content.addView(activity.popupUi.actionLink("手机任务中心", "查看 AI Anywhere 正在处理、可继续和等待确认的本机任务", () -> { sheet.dismiss(); openTaskCenter(); }));
         sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览后交接文字与 HTTPS 链接", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("分享或打开文件", "只选一个本机文件，核对目标与真实类型后交接", () -> { sheet.dismiss(); openFileActions(); }));
         sheet.content.addView(activity.popupUi.actionLink("查看文本或日志", "本机预览，选中的摘录追加到草稿后再决定是否发送", () -> { sheet.dismiss(); openTextPreview(); }));
@@ -627,6 +678,16 @@ final class LocalAgentUi {
         if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
         Dialog owner = dialog; String id = sessionId;
         networkUi.open(() -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), this::networkReceipt);
+    }
+    private void openReadiness() {
+        if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
+        Dialog owner = dialog; String id = sessionId;
+        java.util.function.BooleanSupplier current = () -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession);
+        readinessUi.open(current, report -> {
+            if (!current.getAsBoolean()) return;
+            JSONObject item = row("readiness", report); put(item, "agentReadiness", true); transcript.put(item);
+            save(); render(); banner("自检已更新 · 仅保存在本机对话，未发送给模型", false);
+        });
     }
     private void openFileActions() {
         DialogUi.Sheet menu = sheet("设备工具", "分享或打开文件", "先用系统选择器选一个文件，再选择当前资料中支持这个文件类型的应用。不会把文件内容发给模型。");
@@ -670,64 +731,35 @@ final class LocalAgentUi {
         queueUi.pause();
         appsUi.openLink(request);
     }
-    private void openMikaTasks(String command) {
-        openMikaTasks(command, false);
+    private boolean canStartPhoneAction() {
+        if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession)) return false;
+        if (running || center.isRunning(sessionId) || recovery != null || recoveryReadFailed) {
+            banner("请先结束、继续或放弃当前任务，再执行新的手机操作。草稿已保留。", false); return false;
+        }
+        if (selectedImage != null || imageRead != null) {
+            banner("这个手机操作不使用附件，请先发送或移除附件。草稿与附件已保留。", false); return false;
+        }
+        queueUi.pause(); return true;
     }
-    private void openMikaQuery(String text) {
-        if (MikaTaskQuery.match(text) == MikaTaskQuery.Kind.LATEST) startMikaLatest(text);
-        else openMikaTasks(text, true);
+    private void previewPhoneClock(LocalAgentPhoneTask task, String question) {
+        if (!canStartPhoneAction()) return;
+        Dialog owner = dialog; String id = sessionId; boolean[] received = {false};
+        java.util.function.BooleanSupplier current = () -> dialog == owner && owner.isShowing() && id.equals(sessionId)
+                && !id.equals(deletingSession) && !running;
+        task.preview(activity, current, receipt -> {
+            if (!current.getAsBoolean() || received[0]) return;
+            received[0] = true;
+            addRow("user", question); addRow("status", receipt); save(); render();
+            banner(receipt + " 原目标保留在草稿，未自动重复执行。", false);
+        }, this::sheet);
     }
-    private void startMikaLatest(String text) {
-        if (dialog == null || !dialog.isShowing() || !activity.foreground || input == null || sessionId.equals(deletingSession)) return;
-        if (running || center.isRunning(sessionId)) { banner("当前任务仍在处理，请等它结束后再查询；问题已保留。", false); return; }
-        if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务，再查询最近的 Mika 任务。草稿已保留。", false); return; }
-        final LocalAgentTaskCenter.Running sample;
-        try { sample = center.startSampling(sessionId, text); }
-        catch (IllegalStateException busy) { banner("当前任务仍在收尾，请稍后重试。", false); return; }
-        queueUi.pause();
-        running = true; long activeRun = ++runId; String activeSession = sessionId;
-        addRow("user", text);
-        if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
-        input.setText(""); put(session, "pending", true); save(); render(); updateControls();
-        banner("正在读取最近一项 Mika 任务 · 仅在本机对话显示", false);
-        sampling = new Thread(() -> {
-            String answer; boolean failed;
-            try {
-                MikaAppControl.ReadConnection source = activity.mikaControl.readConnection();
-                answer = LocalAgentMikaUi.readLatestAnswer(source.history); failed = false;
-            } catch (Exception error) {
-                answer = "Mika 本机查询未完成。\n" + LocalAgentMikaUi.readError(error)
-                        + "\n可在「设备工具 → 连接 Mika」检查连接后，再询问最近任务。";
-                failed = true;
-            } finally { center.finish(sample); }
-            String result = answer; boolean failure = failed;
-            activity.syncHandler.post(() -> {
-                if (!current(activeRun, activeSession)) return;
-                sampling = null; running = false;
-                addRow("mika", result); put(session, "pending", false);
-                boolean stored = save(true); render(); updateControls();
-                banner(!stored ? "读数已显示，但未能保存本机记录，请保留当前页面。"
-                        : failure ? "Mika 查询未完成 · 连接提示已保留在本机对话"
-                        : "Mika 答复已保存在本机对话 · 未发送给模型", !stored || failure);
-            });
-        }, "local-agent-mika-latest"); sampling.start();
-    }
-    private void openMikaTasks(String command, boolean naturalQuery) {
-        if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
+    private void openPhoneApp(String name, String question) {
+        if (!canStartPhoneAction()) return;
         Dialog owner = dialog; String id = sessionId;
-        java.util.function.BooleanSupplier current = () -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession);
-        java.util.function.Predicate<String> savePreview = text -> {
-            if (dialog != owner || !owner.isShowing() || !id.equals(sessionId) || id.equals(deletingSession) || !activity.foreground) return false;
-            try {
-                JSONObject updated = LocalAgentMikaUi.withReceipt(session, text);
-                if (!store.edit().putString("chat:" + id, updated.toString()).commit()) return false;
-                session = updated; transcript = updated.getJSONArray("transcript"); render();
-                banner("已保存 Mika 预览 · 仅在当前本地对话显示，未加入模型上下文", false);
-                return true;
-            } catch (org.json.JSONException invalid) { return false; }
-        };
-        if (naturalQuery) mikaUi.openQuery(command, current, savePreview);
-        else mikaUi.open(command, current, savePreview);
+        appsUi.openLaunch(name, receipt -> {
+            if (dialog != owner || !owner.isShowing() || !id.equals(sessionId) || id.equals(deletingSession)) return;
+            addRow("user", question); addRow("status", receipt); save(); render(); banner(receipt, false);
+        });
     }
     void networkReceipt(String text) {
         if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession) || text == null || text.isEmpty()) return;
@@ -1041,6 +1073,7 @@ final class LocalAgentUi {
             rows.addView(body, layout);
             if (role.equals("network") || item.optBoolean("networkCheck"))
                 rows.addView(pill("网络检查与设置", this::openNetwork));
+            if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));
         }
         scroll.post(() -> { if (scroll != null && rows != null) scroll.fullScroll(View.FOCUS_DOWN); });
     }
@@ -1079,15 +1112,16 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { fileShareUi.close(); if(textPreview!=null)textPreview.close(); mikaUi.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { readinessUi.close(); fileShareUi.close(); if(textPreview!=null)textPreview.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
-    void pause() { queueUi.pause(); fileShareUi.pause(); mikaUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
-    void resume() { tools.onResume(); fileShareUi.resume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
+    void pause() { queueUi.pause(); readinessUi.pause(); fileShareUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
+    void resume() { tools.onResume(); readinessUi.resume(); fileShareUi.resume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
     boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         return tools.onRequestPermissionsResult(request, permissions, results);
     }
     boolean onActivityResult(int request, int result, Intent data) {
+        if (readinessUi.onActivityResult(request, result, data)) return true;
         if (fileShareUi.onActivityResult(request, result, data)) return true;
         if (textPreview != null && textPreview.onActivityResult(request, result, data)) return true;
         if (networkUi.onActivityResult(request, result, data)) return true;

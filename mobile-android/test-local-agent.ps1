@@ -21,7 +21,7 @@ if ((Get-FileHash -LiteralPath $jsonJar -Algorithm SHA256).Hash -ne $jsonSha256)
 $sources = @(
     'src/local/ai/anywhere/PhonePerformanceTrend.java', 'tests/PhonePerformanceTrendTest.java',
     'src/local/ai/anywhere/PhoneChatDiagnostics.java', 'tests/PhoneChatDiagnosticsTest.java', 'src/local/ai/anywhere/PhoneNetworkStatus.java', 'src/local/ai/anywhere/LocalShell.java',
-    'src/local/ai/anywhere/MikaClockRequest.java', 'src/local/ai/anywhere/MikaTaskApi.java', 'tests/MikaClockRequestTest.java',
+    'src/local/ai/anywhere/PhoneClockSpec.java', 'src/local/ai/anywhere/MikaClockRequest.java', 'src/local/ai/anywhere/MikaTaskApi.java', 'tests/MikaClockRequestTest.java',
     'src/local/ai/anywhere/MikaTaskHistory.java', 'src/local/ai/anywhere/MikaTaskQuery.java', 'src/local/ai/anywhere/MikaTaskTurn.java',
     'src/local/ai/anywhere/MikaTaskConsent.java', 'src/local/ai/anywhere/MikaTaskScope.java', 'tests/MikaTaskToolsTest.java',
     'src/local/ai/anywhere/LocalAgentRunner.java', 'src/local/ai/anywhere/LocalAgentCredentials.java',

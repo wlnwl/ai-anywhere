@@ -71,8 +71,9 @@ final class LocalShellUi {
         rootEnabled = preferences.getBoolean(ROOT_SETTING, false);
     }
 
-    void open() {
-        if (sheet != null || destroyed || activity.isFinishing() || activity.isDestroyed()) return;
+    DialogUi.Sheet open() {
+        if (sheet != null) return sheet;
+        if (destroyed || activity.isFinishing() || activity.isDestroyed()) return null;
         DialogUi.Sheet current = ui.create("本机", "手机 Shell", "命令在这台 Android 手机上执行。");
         sheet = current;
         current.dialog.setOnDismissListener(dialog -> {
@@ -106,6 +107,7 @@ final class LocalShellUi {
         current.setPrimary("执行", this::runCommand);
         renderButtons();
         current.show();
+        return current;
     }
 
     void close() {
@@ -312,6 +314,31 @@ final class LocalShellUi {
     private boolean canAcceptRemote() {
         return remoteEnabled && remoteRequested && authenticated && !scope.isEmpty() && foreground && !destroyed
                 && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    /** Observe only on the UI thread; no registration, preference mutation or command is triggered. */
+    RemoteState remoteState(String expectedScope) {
+        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Phone Shell state must be read on the UI thread");
+        boolean current = sameAuthenticatedScope(expectedScope, scope, authenticated);
+        return new RemoteState(current,
+                current && preferences.getBoolean(remotePreferenceKey(scope), false),
+                current && remoteRequested, current && remoteEnabled,
+                current && enableRequestId != null, current && canAcceptRemote(),
+                current && (active != null || pendingApproval != null), foreground);
+    }
+
+    static boolean sameAuthenticatedScope(String expected, String actual, boolean authenticated) {
+        return authenticated && expected != null && !expected.isEmpty() && expected.equals(actual);
+    }
+
+    static final class RemoteState {
+        final boolean scopeMatches, saved, requested, registered, registering, accepting, busy, foreground;
+        RemoteState(boolean scopeMatches, boolean saved, boolean requested, boolean registered,
+                    boolean registering, boolean accepting, boolean busy, boolean foreground) {
+            this.scopeMatches = scopeMatches; this.saved = saved; this.requested = requested;
+            this.registered = registered; this.registering = registering; this.accepting = accepting;
+            this.busy = busy; this.foreground = foreground;
+        }
     }
 
     private boolean remember(String id) {
