@@ -29,16 +29,19 @@ final class SendLedger {
         final String deviceId;
         final String threadId;
         final String text;
+        final String imagePath;
+        private String acceptedTurnId = "";
         String state = PENDING;
         String detail = "";
         private final Set<String> baselineUserIds;
 
-        private Entry(String id, String deviceId, String threadId, String text,
+        private Entry(String id, String deviceId, String threadId, String text, String imagePath,
                       Collection<String> baselineUserIds) {
             this.id = id;
             this.deviceId = deviceId;
             this.threadId = threadId;
             this.text = text;
+            this.imagePath = imagePath;
             this.baselineUserIds = new HashSet<>();
             if (baselineUserIds != null) {
                 for (String userId : baselineUserIds) {
@@ -52,10 +55,18 @@ final class SendLedger {
     static final class SeenUser {
         final String id;
         final String text;
+        final String imagePath;
+        final String turnId;
 
         SeenUser(String id, String text) {
+            this(id, text, "", "");
+        }
+
+        SeenUser(String id, String text, String imagePath, String turnId) {
             this.id = id;
             this.text = text;
+            this.imagePath = imagePath;
+            this.turnId = turnId;
         }
     }
 
@@ -85,6 +96,11 @@ final class SendLedger {
 
     synchronized Entry begin(String requestId, String deviceId, String threadId,
                              String text, Collection<String> baselineUserIds) {
+        return begin(requestId, deviceId, threadId, text, "", baselineUserIds);
+    }
+
+    synchronized Entry begin(String requestId, String deviceId, String threadId,
+                             String text, String imagePath, Collection<String> baselineUserIds) {
         if (requestId == null || requestId.isEmpty()) throw new IllegalArgumentException("request_id_required");
         Objects.requireNonNull(deviceId, "deviceId");
         Objects.requireNonNull(threadId, "threadId");
@@ -92,12 +108,12 @@ final class SendLedger {
         Entry existing = submissions.get(requestId);
         if (existing != null) {
             if (!existing.deviceId.equals(deviceId) || !existing.threadId.equals(threadId)
-                    || !existing.text.equals(text)) {
+                    || !existing.text.equals(text) || !existing.imagePath.equals(imagePath)) {
                 throw new IllegalArgumentException("request_id_reused");
             }
             return existing;
         }
-        Entry entry = new Entry(requestId, deviceId, threadId, text, baselineUserIds);
+        Entry entry = new Entry(requestId, deviceId, threadId, text, imagePath, baselineUserIds);
         submissions.put(requestId, entry);
         return entry;
     }
@@ -112,8 +128,13 @@ final class SendLedger {
         return Collections.unmodifiableList(result);
     }
 
-    synchronized void discardRejectedText(String deviceId, String threadId, String text) {
-        submissions.values().removeIf(entry -> matchesText(entry, deviceId, threadId, text)
+    synchronized boolean isConfirmed(String id, String deviceId, String threadId) {
+        Entry entry = submissions.get(id);
+        return entry != null && entry.deviceId.equals(deviceId) && entry.threadId.equals(threadId) && CONFIRMED.equals(entry.state);
+    }
+
+    synchronized void discardRejectedText(String deviceId, String threadId, String text, String imagePath) {
+        submissions.values().removeIf(entry -> matchesText(entry, deviceId, threadId, text) && entry.imagePath.equals(imagePath)
                 && FAILED.equals(entry.state));
     }
 
@@ -128,8 +149,20 @@ final class SendLedger {
     }
 
     synchronized void succeed(String id) {
+        succeed(id, "");
+    }
+
+    synchronized void started(String id, String deviceId, String threadId, String turnId) {
+        Entry entry = submissions.get(id);
+        if (entry != null && entry.deviceId.equals(deviceId) && entry.threadId.equals(threadId)) {
+            succeed(id, turnId);
+        }
+    }
+
+    synchronized void succeed(String id, String turnId) {
         Entry entry = submissions.get(id);
         if (entry != null && !CONFIRMED.equals(entry.state)) {
+            if (!turnId.isEmpty()) entry.acceptedTurnId = turnId;
             entry.state = ACCEPTED;
             entry.detail = "";
         }
@@ -169,8 +202,9 @@ final class SendLedger {
      * Previously visible IDs are excluded even if their text equals a new instruction.
      * Matching a remote row changes only presentation state; it never triggers a send.
      */
-    synchronized void reconcile(String deviceId, String threadId, List<SeenUser> remoteUsers) {
-        if (remoteUsers == null || remoteUsers.isEmpty()) return;
+    synchronized boolean reconcile(String deviceId, String threadId, List<SeenUser> remoteUsers) {
+        if (remoteUsers == null || remoteUsers.isEmpty()) return false;
+        boolean changed = false;
         Scope scope = new Scope(deviceId, threadId);
         Set<String> consumed = consumedRemoteIds.get(scope);
         if (consumed == null) {
@@ -183,12 +217,23 @@ final class SendLedger {
             for (SeenUser remote : remoteUsers) {
                 if (remote == null || remote.id == null || remote.id.isEmpty() || remote.text == null
                         || consumed.contains(remote.id) || entry.baselineUserIds.contains(remote.id)
-                        || !entry.text.trim().equals(remote.text.trim())) continue;
+                        || !entry.text.trim().equals(remote.text.trim()) || !sameAttachment(entry, remote)) continue;
                 consumed.add(remote.id);
                 entry.state = CONFIRMED;
                 entry.detail = "";
+                changed = true;
                 break;
             }
         }
+        return changed;
+    }
+
+    private static boolean sameAttachment(Entry entry, SeenUser remote) {
+        if (!entry.acceptedTurnId.isEmpty() && !remote.turnId.isEmpty() && !entry.acceptedTurnId.equals(remote.turnId)) return false;
+        if (entry.imagePath.equals(remote.imagePath)) return true;
+        // Some Codex histories keep only the caption after resolving an image. Its
+        // own acknowledged turn identifies that row even if another image had the same caption.
+        return !entry.imagePath.isEmpty() && remote.imagePath.isEmpty() && !entry.acceptedTurnId.isEmpty()
+                && entry.acceptedTurnId.equals(remote.turnId);
     }
 }

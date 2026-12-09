@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.48 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.48)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.49 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.49)
 
 ## 手机上直接用 Agent
 

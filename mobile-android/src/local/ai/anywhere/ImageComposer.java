@@ -234,9 +234,13 @@ final class ImageComposer {
 
     void reconcile(java.util.List<ConversationHistory.Message> rows) {
         if (image == null || image.turnRequest.isEmpty()) return;
+        if (activity.sends.isConfirmed(image.turnRequest, activity.selectedDeviceId, activity.thread)) {
+            turns.remove(image.turnRequest); clear(); return;
+        }
+        // After an app restart only the original upload path/receipt remains.
         for (ConversationHistory.Message row : rows) {
             if ("user".equals(row.kind) && !image.path.isEmpty() && (image.document
-                    ? !image.documentReceipt.isEmpty() && row.text.endsWith(image.documentReceipt) : image.path.equals(row.imagePath))) {
+                    ? !image.documentReceipt.isEmpty() && row.text.equals(image.documentReceipt) : image.path.equals(row.imagePath))) {
                 turns.remove(image.turnRequest); clear(); return;
             }
         }

@@ -1041,6 +1041,8 @@ public class MainActivity extends Activity {
      if(action.equals("turn.start")) {
        String error=frame.optString("error","电脑未接受指令");
        boolean ok=frame.optBoolean("ok");
+       JSONObject result=frame.optJSONObject("data");
+       String acceptedTurn=result == null ? "" : result.optString("turnId", "");
        boolean uncertain=images.ownsTurn(id) ? !frame.optBoolean("definitelyNotSent") : deliveryUncertain(error);
        images.turnResult(id,ok,uncertain, ok ? "" : uncertain ? error : sendError(error));
        if(id.equals(newSessionRequestId)) {
@@ -1049,7 +1051,7 @@ public class MainActivity extends Activity {
          String pendingText=newSessionPendingText;newSessionPendingText="";
          if(ok&&!createdThreadId.isEmpty()) {
            adoptNewSession(createdThreadId,pendingText);
-           if(!pendingText.isEmpty()){Set<String> emptyBaseline=new HashSet<>();sends.begin(id,device,createdThreadId,pendingText,emptyBaseline);sends.succeed(id);}
+           if(!pendingText.isEmpty()){Set<String> emptyBaseline=new HashSet<>();sends.begin(id,device,createdThreadId,pendingText,emptyBaseline);sends.succeed(id,acceptedTurn);}
            renderConversation(true);notice("已创建会话，正在等待回复…");
            refreshSessionCatalog();scheduleHistory(250);
          } else {
@@ -1060,7 +1062,7 @@ public class MainActivity extends Activity {
          }
          return;
        }
-       if(ok)sends.succeed(id);
+       if(ok)sends.succeed(id,acceptedTurn);
        else if(uncertain)sends.uncertain(id,error);
        else sends.fail(id,error);
        if(!ok) {
@@ -1139,7 +1141,6 @@ public class MainActivity extends Activity {
        currentManaged="appServer".equals(document.optString("executionRoute"));
        List<ConversationHistory.Message> rows=ConversationHistory.parse(document);
        boolean earlierChanged="codex".equals(agentId)&&!showFullProcess()&&earlierSummary.updateHead(document,rows);
-       images.reconcile(rows);
        String signature=historyFingerprint(rows);
        boolean changed=!signature.equals(historySignature);
        historyMessages=rows;historySignature=signature;historyLoaded=true;
@@ -1149,9 +1150,10 @@ public class MainActivity extends Activity {
        contextWindow=usage!=null?usage.optLong("contextWindow",0L):0L;
        if(ready&&!thread.isEmpty())models.ensureSelected(thread);
        updateConversationHeader();
-       reconcileOutgoing();
+       boolean confirmed = reconcileOutgoing();
+       images.reconcile(rows);
        continueComputerDiagnostic(rows);
-       if(changed||forceHistoryBottom||earlierChanged){renderConversation(forceHistoryBottom);forceHistoryBottom=false;}
+       if(changed||confirmed||forceHistoryBottom||earlierChanged){renderConversation(forceHistoryBottom);forceHistoryBottom=false;}
        android.util.Log.i("AIAnywhere","history rows="+rows.size()+" changed="+changed);
        if(!conversationStream.running) {
          int count=rows.size()+earlierSummary.rows.size();
@@ -1948,6 +1950,9 @@ public class MainActivity extends Activity {
    JSONObject payload=frame.optJSONObject("payload");
    String target=payload==null?"":payload.optString("threadId");
    String event=frame.optString("event");
+   if (event.equals("turn.started") && payload != null) {
+     sends.started(frame.optString("requestId"), selectedDeviceId, target, payload.optString("turnId"));
+   }
    if(event.equals("turn.started")&&payload!=null&&thread.isEmpty()&&!newSessionRequestId.isEmpty()&&newSessionRequestId.equals(frame.optString("requestId"))) {
      if(!target.isEmpty())adoptNewSession(target,newSessionPendingText);
    }
@@ -1981,10 +1986,10 @@ public class MainActivity extends Activity {
    return result.toString();
  }
 
- void reconcileOutgoing() {
+ boolean reconcileOutgoing() {
    List<SendLedger.SeenUser> users=new ArrayList<>();
-   for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))users.add(new SendLedger.SeenUser(row.id,row.text));
-   sends.reconcile(selectedDeviceId,thread,users);
+   for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))users.add(new SendLedger.SeenUser(row.id,row.text,row.imagePath,row.turnId));
+   return sends.reconcile(selectedDeviceId,thread,users);
  }
 
  boolean hasPendingSend() {
@@ -2294,8 +2299,11 @@ public class MainActivity extends Activity {
      String id=call("turn.start",payload);
      if(id==null)return null;
      if (!computerDiagnosticScope.isEmpty() && value.equals(computerDiagnosticMessage)) computerDiagnosticRequest=id;
-     sends.discardRejectedText(selectedDeviceId,thread,visibleText);
-     sends.begin(id,selectedDeviceId,thread,visibleText,baseline);
+     JSONObject image = payload.optJSONObject("image");
+     if (image == null) image = payload.optJSONObject("imageReference");
+     String imagePath = image == null ? "" : image.optString("path", "");
+     sends.discardRejectedText(selectedDeviceId,thread,visibleText,imagePath);
+     sends.begin(id,selectedDeviceId,thread,visibleText,imagePath,baseline);
      if (fromComposer) {
        sendDraftKeys.put(id,activeDraftKey);
        draft.setText("");saveComposerDraft();

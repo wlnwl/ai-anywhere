@@ -17,6 +17,7 @@ public final class SendLedgerTest {
         confirmedIsTerminal();
         duplicateIdsDoNotDuplicateMessages();
         newSendOnlyRemovesRejectedDuplicate();
+        reconcileUploadedAttachments();
         System.out.println("SendLedgerTest: " + assertions + " assertions passed");
     }
 
@@ -153,7 +154,7 @@ public final class SendLedgerTest {
         ledger.fail("edited", reason);
         ledger.begin("other", "other", "chat", "hello", null);
         ledger.fail("other", reason);
-        ledger.discardRejectedText("pc", "chat", "hello");
+        ledger.discardRejectedText("pc", "chat", "hello", "");
         equal(2, ledger.entries("pc", "chat").size(), "a new send removes only its explicitly rejected duplicate");
         equal("native", ledger.entries("pc", "chat").get(0).id, "uncertain original stays available for history matching");
         equal("edited", ledger.entries("pc", "chat").get(1).id, "rejected different text stays visible");
@@ -162,6 +163,41 @@ public final class SendLedgerTest {
 
     private static List<SendLedger.SeenUser> users(String id, String text) {
         return Collections.singletonList(new SendLedger.SeenUser(id, text));
+    }
+
+    private static void reconcileUploadedAttachments() {
+        SendLedger ledger = new SendLedger();
+        String caption = "Please read";
+        String first = caption + "\n\n[ticket.txt](<D:/uploads/a-ticket.txt>)";
+        String second = caption + "\n\n[ticket.txt](<D:/uploads/b-ticket.txt>)";
+        SendLedger.Entry file = ledger.begin("file", "pc", "chat", second, Collections.singleton("old"));
+        ledger.succeed("file", "turn-2");
+        equal(false, ledger.reconcile("pc", "chat", users("one", first)), "same name in another upload is insufficient");
+        equal(false, ledger.reconcile("pc", "chat", users("old", second)), "old row is never consumed");
+        equal(true, ledger.reconcile("pc", "chat", users("two", second)), "unique file link confirms and requests redraw");
+        equal(false, ledger.reconcile("pc", "chat", users("two", second)), "repeated poll does not redraw or duplicate");
+        equal("confirmed", file.state, "file clears after history catches up");
+
+        SendLedger.Entry photo = ledger.begin("photo", "pc", "chat", caption, "/b/image.png", null);
+        SendLedger.SeenUser other = new SendLedger.SeenUser("a", caption, "/a/image.png", "turn-3");
+        SendLedger.SeenUser stripped = new SendLedger.SeenUser("b", caption, "", "turn-3");
+        equal(false, ledger.reconcile("pc", "chat", Arrays.asList(other, stripped)), "caption cannot identify an image");
+        ledger.started("photo", "other", "chat", "turn-3");
+        ledger.started("photo", "pc", "other", "turn-3");
+        equal("pending", photo.state, "other devices and sessions cannot bind a turn");
+        ledger.started("photo", "pc", "chat", "turn-3");
+        ledger.succeed("photo");
+        equal(false, ledger.reconcile("pc", "chat", Collections.singletonList(other)), "conflicting paths in same turn do not match");
+        equal(false, ledger.reconcile("pc", "chat", Collections.singletonList(
+                new SendLedger.SeenUser("c", caption, "", "turn-4"))), "another turn cannot stand in for a stripped image");
+        equal(true, ledger.reconcile("pc", "chat", Collections.singletonList(stripped)), "receipt binds a stripped image to its own turn");
+        equal("confirmed", photo.state, "receipt and history confirm without resubmitting");
+        equal(true, ledger.isConfirmed("photo", "pc", "chat"), "lost success response can release this exact local attachment draft");
+        equal(false, ledger.isConfirmed("photo", "pc", "other"), "another chat cannot release the draft");
+        SendLedger.Entry legacy = ledger.begin("legacy", "pc", "chat", caption, "/b/image.png", null);
+        equal(true, ledger.reconcile("pc", "chat", Collections.singletonList(
+                new SendLedger.SeenUser("d", caption, "/b/image.png", ""))), "legacy path works without a turn receipt");
+        equal("confirmed", legacy.state, "image reference settled");
     }
 
     private static void equal(Object expected, Object actual, String reason) {
