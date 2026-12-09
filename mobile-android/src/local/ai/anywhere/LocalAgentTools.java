@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.os.CancellationSignal;
 import android.provider.AlarmClock;
 import android.provider.CalendarContract;
-import android.provider.Settings;
 import java.io.IOException;
 import java.io.Closeable;
 import java.io.InputStream;
@@ -113,6 +112,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             case "open_profile_app":
             case "open_app_details":
             case "share_text_to_app":
+            case "open_app_link":
                 request.appTurn = appTurn;
                 if (request.appTurn == null || !activity.foreground) return "请回到手机 Agent 对话后重新发起。";
                 if (name.equals("search_installed_apps") || name.equals("search_profile_apps")) {
@@ -130,6 +130,8 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     try {
                         String target = LocalAgentToolCatalog.string(args, "package", 255);
                         LocalAgentApps apps = request.appTurn.apps;
+                        if (name.equals("open_app_link") && (args.length() != 2 || !args.has("package") || !args.has("url")))
+                            throw new IllegalArgumentException("打开应用链接只接受 package 和 url，不接受组件、Intent 或其他参数。");
                         if ((name.equals("open_app_package") || name.equals("share_text_to_app")) && args.has("profile")
                                 && !"current".equals(args.opt("profile"))) {
                             return "这个工具仅用于当前资料。没有打开应用或交接文字；打开其他资料请用 open_profile_app。";
@@ -140,6 +142,9 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                                 break;
                             case "share_text_to_app":
                                 request.appAction = apps.share(target, LocalAgentToolCatalog.string(args, "text", LocalAgentApps.MAX_SHARE_CHARS));
+                                break;
+                            case "open_app_link":
+                                request.appAction = apps.openLink(target, LocalAgentToolCatalog.string(args, "url", LocalAgentApps.MAX_URL_CHARS));
                                 break;
                             default:
                                 String profile = LocalAgentToolCatalog.string(args, "profile", 64);
@@ -195,8 +200,9 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     request.detail = "打开系统网络设置？\n\n" + request.networkBefore.format()
                             + "\n\n返回本对话后，将重新采样，把前后读数发给本轮模型。";
                 } else {
-                    request.intent = systemScreen(screen);
-                    request.detail = "打开系统页面：" + screen;
+                    LocalAgentSystemScreen destination = LocalAgentSystemScreen.from(screen);
+                    request.intent = destination.intent();
+                    request.detail = "打开「" + destination.label + "」？";
                 }
                 break;
             case "select_installed_app":
@@ -518,6 +524,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
                     break;
                 case "open_app_package":
                 case "share_text_to_app":
+                case "open_app_link":
                 case "open_profile_app":
                 case "open_app_details":
                 case "select_installed_app":
@@ -670,20 +677,6 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (!keepResult && request.mika != null) request.mika.turn.decline();
         if (request.dialog != null) request.dialog.dismiss();
         request.done.countDown();
-    }
-
-    private static Intent systemScreen(String screen) {
-        switch (screen) {
-            case "settings": return new Intent(Settings.ACTION_SETTINGS);
-            case "wifi": return new Intent(Settings.ACTION_WIFI_SETTINGS);
-            case "bluetooth": return new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
-            case "display": return new Intent(Settings.ACTION_DISPLAY_SETTINGS);
-            case "storage": return new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
-            case "battery": return new Intent(Intent.ACTION_POWER_USAGE_SUMMARY);
-            case "alarms": return new Intent(AlarmClock.ACTION_SHOW_ALARMS);
-            case "calendar": return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR);
-            default: throw new IllegalArgumentException("未知的系统页面");
-        }
     }
 
     private static String optionalText(JSONObject args,String key,int limit) throws Exception {

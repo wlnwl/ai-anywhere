@@ -13,7 +13,7 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
     parser.add_argument("--mika-apk", type=Path, help="Real signed Mika Dev APK for the dedicated emulator's local-read consent tests")
-    parser.add_argument("--suite", choices=("full", "mika-chat"), default="full",
+    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links"), default="full",
                         help="Run all release checks or the focused Mika/chat/history/queue upgrade regression")
     parser.add_argument("--mika-history-fixture-apk", type=Path,
                         help="Separately signed test-only Mika persisted-history seed/cleanup instrumentation")
@@ -34,6 +34,8 @@ def main():
     if args.suite == "mika-chat" and (not dedicated or not args.mika_apk
                                      or not args.mika_history_fixture_apk):
         raise SystemExit("Mika chat checks require the dedicated AVD and both signed Mika APKs")
+    if args.suite == "app-links" and not dedicated:
+        raise SystemExit("Targeted link receiver fixtures require the dedicated emulator-5588")
 
     def install(apk, previous=False):
         if not apk.is_file():
@@ -61,6 +63,8 @@ def main():
     mika_upgrade_mode = "legacy"
     if args.previous_apk:
         install(args.previous_apk, previous=True)
+        if args.suite == "app-links":
+            run("LocalAgentAppLinkSmoke", "seed", "links")
         if args.mika_apk:
             baseline = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
                                  adb("shell", "dumpsys", "package", "local.ai.anywhere"))
@@ -73,9 +77,18 @@ def main():
     install(args.apk)
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
+        if args.suite == "app-links":
+            run("LocalAgentAppLinkSmoke", "verify", "links")
         if args.mika_apk:
             run("LocalAgentMikaLocalReadSmoke",
                 "verify" if mika_upgrade_mode == "local" else "legacy_verify", "localRead")
+    if args.suite == "app-links":
+        run("LocalAgentAppLinkSmoke")
+        run("LocalAgentSystemScreensSmoke")
+        run("LocalAgentAppsSmoke")
+        run("LocalAgentNetworkSmoke")
+        run("LocalAgentShortcutSmoke")
+        return
     if args.suite == "mika-chat":
         run("LocalAgentShortcutSmoke")
         run("LocalAgentMikaHistorySmoke")

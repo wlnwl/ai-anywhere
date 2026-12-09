@@ -8,6 +8,7 @@ public final class LocalAgentUiHistoryTest {
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
     public static void main(String[] args) throws Exception {
         mikaNaturalRoutes();
+        appLinkRoutes();
         check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
         check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
                 && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
@@ -81,6 +82,24 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
         recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+    private static void appLinkRoutes() {
+        String url = "https://example.test/path?q=%E4%B8%AD%E6%96%87&x=1#part-2";
+        LocalAgentAppLinkQuery.Request request = LocalAgentAppLinkQuery.parse("用 AI Anywhere QA 接收器 打开 " + url);
+        check(request != null && request.query.equals("AI Anywhere QA 接收器"), "explicit app name may contain spaces and is not guessed");
+        check(request.url.equals(url) && !request.workProfile, "exact query and fragment survive offline parsing");
+        request = LocalAgentAppLinkQuery.parse("请帮我用local.ai.anywhere.localagentqa打开" + url);
+        check(request != null && request.query.equals("local.ai.anywhere.localagentqa") && request.url.equals(url), "phone input need not type separator spaces");
+        request = LocalAgentAppLinkQuery.parse("帮我用　测试应用　打开　" + url);
+        check(request != null && request.query.equals("测试应用"), "Android keyboard ideographic spaces are handled");
+        check(LocalAgentAppLinkQuery.parse("用 工作资料里的时钟 打开 " + url).workProfile, "explicit work-profile intent cannot become a current-profile fallback");
+        check(LocalAgentAppLinkQuery.parse("用 工作版浏览器 打开 " + url).workProfile, "explicit work copy is blocked rather than silently substituted");
+        check(LocalAgentAppLinkQuery.parse("用 浏览器 打开 http://example.test") != null, "invalid insecure URL is handed to the shared validator, not a model");
+        check(LocalAgentAppLinkQuery.parse("用 浏览器 打开 " + url + "。 ").url.endsWith("。"), "URL characters are not silently stripped or rewritten");
+        for (String value : new String[]{null, "", "打开 " + url, "用 打开 " + url, "不要用 浏览器 打开 " + url,
+                "解释怎么用 浏览器 打开 " + url, "用 浏览器 打开 " + url + " 然后提交表单", "用 浏览器\n打开 " + url,
+                "用 浏览器 打开 intent://example", "用 浏览器 打开 file:///private"})
+            check(LocalAgentAppLinkQuery.parse(value) == null, "only a single explicit supported link request uses offline handoff");
     }
     private static void mikaNaturalRoutes() {
         for (String query : new String[]{"Mika 最近有哪些任务？", "Mika 最后一个任务怎么样？"}) {

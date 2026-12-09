@@ -54,6 +54,12 @@ public final class LocalAgentToolCatalogTest {
         for (int i = 0; i < definitions.length(); i++) {
             JSONObject fn = definitions.getJSONObject(i).getJSONObject("function");
             if (fn.getString("name").equals("create_calendar_event")) require(fn.getJSONObject("parameters").getJSONObject("properties").getJSONObject("all_day").getString("type").equals("boolean"));
+            if (fn.getString("name").equals("open_app_link")) {
+                JSONObject properties = fn.getJSONObject("parameters").getJSONObject("properties");
+                require(properties.length() == 2 && properties.has("package") && properties.has("url"));
+                require(!LocalAgentCheckpoint.readOnly("open_app_link"));
+                require(fn.getString("description").contains("不回落浏览器"));
+            }
         }
         require(LocalAgentToolCatalog.alarmMinutes("00:00") == 0 && LocalAgentToolCatalog.alarmMinutes("23:59") == 1439);
         rejected(IllegalArgumentException.class, () -> LocalAgentToolCatalog.alarmMinutes("24:00"));

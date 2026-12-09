@@ -251,6 +251,8 @@ final class LocalAgentUi {
         if(input==null)return;
         if(LocalAgentMikaUi.matches(input.getText().toString())){openMikaTasks(input.getText().toString());return;}
         String text = input.getText().toString().trim();
+        LocalAgentAppLinkQuery.Request appLink = LocalAgentAppLinkQuery.parse(text);
+        if (appLink != null) { openAppLink(appLink); return; }
         if (MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE && selectedImage == null && imageRead == null) {
             try {
                 if (useNativeMikaQuery(text, credentials.load() != null, false)) { openMikaQuery(text); return; }
@@ -547,9 +549,10 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
+        sheet.content.addView(activity.popupUi.actionLink("系统设置", "打开声音、省电模式、日期和时间等页面", () -> { sheet.dismiss(); openSystemScreens(); }));
         sheet.content.addView(activity.popupUi.actionLink("Mika 任务", "查看公开任务与答复。也可直接问“Mika 最后一个任务怎么样？”；未配置模型时仅在本机预览。", () -> { sheet.dismiss(); openMikaTasks("/Mika"); }));
         sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openHistorySettings(); }));
-        sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览并分享文字", () -> { sheet.dismiss(); appsUi.open(); }));
+        sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览后交接文字与 HTTPS 链接", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
@@ -566,10 +569,33 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.label("你可以用普通语言提出任务。文件选择、应用操作和其他工具的具体范围由实际提供的工具决定；需要你操作时会显示说明。"));
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
     }
+    private void openSystemScreens() {
+        DialogUi.Sheet menu = sheet("设备工具", "系统设置", "选择要打开的系统页面。");
+        for (LocalAgentSystemScreen screen : LocalAgentSystemScreen.values()) {
+            if (screen == LocalAgentSystemScreen.NETWORK || screen == LocalAgentSystemScreen.ALARMS
+                    || screen == LocalAgentSystemScreen.CALENDAR) continue;
+            menu.content.addView(activity.popupUi.actionLink(screen.label, null, () -> {
+                try { activity.startActivity(screen.intent()); }
+                catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                    menu.setError("这台手机没有提供可打开的「" + screen.label + "」页面。");
+                }
+            }));
+        }
+        menu.setSecondary("关闭", menu::dismiss);
+        menu.show();
+    }
+
     private void openNetwork() {
         if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
         Dialog owner = dialog; String id = sessionId;
         networkUi.open(() -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), this::networkReceipt);
+    }
+    private void openAppLink(LocalAgentAppLinkQuery.Request request) {
+        if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession)) return;
+        if (running || center.isRunning(sessionId)) { banner("请等当前任务结束后再打开链接。草稿已保留。", false); return; }
+        if (request.workProfile) { banner("此入口只支持当前资料，不能向工作资料中的应用交接链接；没有改用个人副本。草稿已保留。", true); return; }
+        queueUi.pause();
+        appsUi.openLink(request);
     }
     private void openMikaTasks(String command) {
         openMikaTasks(command, false);

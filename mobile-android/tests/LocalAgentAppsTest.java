@@ -17,7 +17,7 @@ public final class LocalAgentAppsTest {
     private static int checks;
     interface Action { void run() throws Exception; }
     public static void main(String[] ignored) throws Exception {
-        discover(); paging(); launch(); share(); limits(); profiles(); profileHandoffs(); entryPaging(); profileLabels(); explicitChoices();
+        discover(); paging(); launch(); share(); limits(); profiles(); profileHandoffs(); entryPaging(); profileLabels(); explicitChoices(); links();
         System.out.println("LocalAgentAppsTest: " + checks + " checks passed (profile-bound plans, no fallback, stable bounded pagination, current-profile launch/share regression; no device claim)");
     }
     private static void discover() throws Exception {
@@ -279,6 +279,89 @@ public final class LocalAgentAppsTest {
         reject(() -> apps.currentEntries("name\nother"), "legacy exact name validates query controls");
     }
     private static LocalAgentApps.Profile workProfile() { return new LocalAgentApps.Profile("serial:7", "工作资料", false, true, ""); }
+    private static void links() throws Exception {
+        ProfileFake backend = profileFake();
+        String url = "https://links.example.test/fixture/a%20b?query=hello%26world#fragment";
+        backend.links.add(target("Link only", "example.link", "Link"));
+        backend.links.add(target("Foreign", "example.foreign", "ForeignLink"));
+        backend.links.add(target("Private", "example.link", "Private", true, true, false, true));
+        backend.links.add(target("Disabled", "example.link", "Disabled", true, false, true, true));
+        backend.links.add(target("Disabled app", "example.disabled", "Main", false, true, true, true));
+        backend.links.add(target("Protected", "example.link", "Protected", true, true, true, false));
+        LocalAgentApps apps = new LocalAgentApps(backend);
+        LocalAgentApps.Prepared prepared = apps.openLink("example.link", url);
+        LocalAgentApps.Plan plan = backend.latest();
+        check(plan.kind == LocalAgentApps.Kind.LINK && plan.profile.current && plan.packageName.equals("example.link"), "link uses exact current package");
+        check(plan.text.equals(url) && plan.targets.size() == 1 && plan.targets.get(0).activity.equals("Link"), "full original URL and vetted URL handler retained");
+        check(backend.exactLaunches.isEmpty() && backend.exactShares.isEmpty() && backend.otherReads == 0, "link does not require launcher or inspect other profiles");
+        check(backend.opens.isEmpty(), "link preparation does not launch");
+        check(prepared.detail.contains("当前资料") && prepared.detail.contains("example.link") && prepared.detail.endsWith(url), "preview shows target and full original URL");
+        prepared.open(null);
+        check(backend.opens.size() == 1 && backend.opens.get(0).text.equals(url) && backend.linkUrls.size() == 2, "confirmed handoff rechecks exact URL before explicit start");
+        check(prepared.acceptedMessage.contains("未读取页面") && !prepared.acceptedMessage.contains(url), "receipt contains no page data or needless URL copy");
+        reject(() -> apps.openLink("example.same", url), "launcher does not imply a matching HTTPS handler");
+        reject(() -> apps.openLink("example.link/Link", url), "model cannot pass component instead of package");
+        backend.links.add(target("Link second", "example.link", "Second"));
+        LocalAgentApps.Prepared choices = apps.openLink("example.link", url);
+        check(choices.requiresSelection() && choices.entries.size() == 2 && choices.intent == null, "multiple link handlers require in-app choice");
+        int before = backend.opens.size(); reject(() -> choices.open(null), "no system cross-profile chooser or first-handler fallback");
+        reject(() -> choices.select("example.foreign/ForeignLink"), "cannot select another app handler");
+        LocalAgentApps.Prepared second = choices.select("example.link/Second");
+        check(!second.requiresSelection() && backend.opens.size() == before, "selection alone does not start");
+        second.open(null); check(backend.opens.get(before).targets.get(0).activity.equals("Second"), "exact chosen handler opens");
+        backend.links.removeIf(target -> target.activity.equals("Second"));
+        before = backend.opens.size(); reject(() -> second.open(null), "removed or no-longer-matching handler rejected after preview");
+        check(backend.opens.size() == before, "handler change does not open a different handler");
+
+        for (String invalid : new String[]{null, "", "http://example.test", "intent://example.test/#Intent;scheme=https;end", "javascript:alert(1)", "content://example.test/x", "file:///a", "https:relative", "https:///missing", "https://user:pass@example.test/x", " https://example.test", "https://example.test/ ", "https://example.test/\nother", "https://example.test/\u202Ehidden", "https://example.test:0", "https://example.test:65536", "https://example.test/%xx", "https://example.test/" + repeat('x', 2048)}) {
+            int reads = backend.linkUrls.size(); reject(() -> apps.openLink("example.link", invalid), "unsafe link rejected at boundary");
+            check(backend.linkUrls.size() == reads, "invalid link never queries Android resolution");
+        }
+        for (String valid : new String[]{"https://example.test", "HTTPS://example.test/a", "https://[::1]:443/", "https://example.test/a?x=%0A#anchor", url})
+            check(LocalAgentApps.httpsLink(valid).equals(valid), "valid HTTPS original text preserved");
+
+        backend.links.clear(); backend.linkUrls.clear();
+        for (int i = 0; i < 45; i++) backend.links.add(target(String.format(Locale.ROOT, "Link %02d", i), "example.link" + i, "Handle"));
+        LocalAgentApps discovery = new LocalAgentApps(backend);
+        JSONObject first = new JSONObject(discovery.searchLink("LINK", url, 1));
+        check(first.getInt("total") == 45 && first.getJSONArray("apps").length() == 20 && first.getInt("next_page") == 2, "URL-specific discovery pages real matching packages");
+        check(backend.linkUrls.size() == 1 && backend.linkPackages.get(backend.linkPackages.size() - 1) == null, "link discovery only one current-user URL query");
+        backend.links.clear();
+        check(new JSONObject(discovery.searchLink(" link ", url, 2)).getJSONArray("apps").length() == 20 && backend.linkUrls.size() == 1, "same normalized query and URL keep stable snapshot");
+        check(new JSONObject(discovery.searchLink("link", url, 3)).getJSONArray("apps").length() == 5, "link pagination loses no final items");
+        check(new JSONObject(discovery.searchLink("Link 23", url, 1)).getInt("total") == 1 && backend.linkUrls.size() == 1,
+                "changing name search filters one URL snapshot without another Android enumeration");
+        check(new JSONObject(discovery.searchLink("link", url, 3)).getJSONArray("apps").length() == 5 && backend.linkUrls.size() == 1,
+                "returning to an earlier name keeps stable URL candidates and pagination");
+        check(new JSONObject(discovery.searchLink("link", "https://other.example.test/", 1)).getInt("total") == 0 && backend.linkUrls.size() == 2, "different URL never reuses old handler snapshot");
+        reject(() -> new LocalAgentApps(backend).openLink("example.link0", url), "stale search result cannot open removed handler");
+
+        Fake domainFiltered = new Fake() {
+            @Override public List<LocalAgentApps.Target> links(String exact, String link) {
+                linkPackages.add(exact); linkUrls.add(link);
+                return Collections.singletonList(exact != null && exact.equals("example.unverified")
+                        ? target("Unverified link app", "example.unverified", "Handle")
+                        : target("Browser", "example.browser", "Browser"));
+            }
+        };
+        LocalAgentApps direct = new LocalAgentApps(domainFiltered);
+        JSONObject exact = new JSONObject(direct.searchLink("example.unverified", url, 1));
+        check(exact.getInt("total") == 1 && exact.getJSONArray("apps").getJSONObject(0).getString("package").equals("example.unverified"),
+                "exact package search survives generic web domain filtering");
+        check(domainFiltered.linkPackages.equals(Collections.singletonList("example.unverified")),
+                "known exact package is queried directly without enumerating generic browser candidates");
+        direct.searchLink("example.unverified", url, 1);
+        check(domainFiltered.linkUrls.size() == 1, "repeat exact package result is cached for this URL");
+        check(new JSONObject(direct.searchLink("browser", url, 1)).getInt("total") == 1 && domainFiltered.linkUrls.size() == 2,
+                "name search creates the URL candidate snapshot only once when needed");
+        direct.searchLink("example.unverified", url, 1);
+        check(domainFiltered.linkUrls.size() == 2, "switching back to known exact package reuses its URL result");
+        JSONObject missing = new JSONObject(direct.searchLink("example.missing", url, 1));
+        check(missing.getInt("total") == 0 && domainFiltered.linkUrls.size() == 3,
+                "foreign results from missing exact package do not become a browser fallback");
+        direct.searchLink("example.unverified", "https://other.example.test/", 1);
+        check(domainFiltered.linkUrls.size() == 4, "a different URL rechecks exact package matching");
+    }
     private static ProfileFake profileFake() {
         ProfileFake backend = new ProfileFake();
         backend.profileList.add(LocalAgentApps.Profile.current()); backend.profileList.add(workProfile());
@@ -297,11 +380,13 @@ public final class LocalAgentAppsTest {
     }
     private static void check(boolean condition, String name) { if (!condition) throw new AssertionError(name); checks++; }
     static class Fake implements LocalAgentApps.Backend {
-        final List<LocalAgentApps.Target> launchers = new ArrayList<>(), shares = new ArrayList<>();
+        final List<LocalAgentApps.Target> launchers = new ArrayList<>(), shares = new ArrayList<>(), links = new ArrayList<>();
         final List<String> exactLaunches = new ArrayList<>(), exactShares = new ArrayList<>();
+        final List<String> linkPackages = new ArrayList<>(), linkUrls = new ArrayList<>();
         final List<LocalAgentApps.Plan> plans = new ArrayList<>(); int enumerations;
         public List<LocalAgentApps.Target> launchers(String exact) { if (exact == null) enumerations++; else exactLaunches.add(exact); return new ArrayList<>(launchers); }
         public List<LocalAgentApps.Target> shares(String exact) { exactShares.add(exact); return new ArrayList<>(shares); }
+        public List<LocalAgentApps.Target> links(String exact, String url) { linkPackages.add(exact); linkUrls.add(url); return new ArrayList<>(links); }
         public Intent intent(LocalAgentApps.Plan plan) { plans.add(plan); return null; }
         LocalAgentApps.Plan latest() { return plans.get(plans.size() - 1); }
     }

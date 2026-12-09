@@ -32,13 +32,17 @@ import org.json.JSONObject;
 
 /** Visible launcher apps. A prepared handoff always rechecks its exact profile before opening. */
 final class LocalAgentApps {
-    static final int PAGE_SIZE = 20, MAX_QUERY_CHARS = 120, MAX_SHARE_CHARS = 10000;
+    static final int PAGE_SIZE = 20, MAX_QUERY_CHARS = 120, MAX_SHARE_CHARS = 10000, MAX_URL_CHARS = 2048;
     static final int MAX_JSON_CHARS = 15000;
     private static final String CURRENT = "current";
     private final Backend backend;
     private String snapshotQuery;
     private boolean snapshotIncludesProfiles;
     private List<String> searchPages;
+    private String linkQuery, linkUrl;
+    private List<String> linkPages;
+    private List<Target> linkCandidates;
+    private final Map<String, List<Target>> exactLinkCandidates = new LinkedHashMap<>();
     private final Map<String, Group> entrySnapshots = new LinkedHashMap<>();
 
     LocalAgentApps(Context context) { this(new AndroidBackend(context)); }
@@ -112,6 +116,54 @@ final class LocalAgentApps {
         return page(group.pages, page);
     }
 
+    /** Current-profile handlers for this exact URL, including visible apps without a launcher. */
+    synchronized String searchLink(String query, String url, int page) throws JSONException {
+        if (query == null || query.length() > MAX_QUERY_CHARS || controls(query, false))
+            throw new IllegalArgumentException("应用搜索词无效。");
+        String link = httpsLink(url); checkPage(page);
+        String normalized = query.trim().toLowerCase(Locale.ROOT);
+        if (!link.equals(linkUrl)) {
+            linkCandidates = null; exactLinkCandidates.clear(); linkPages = null; linkUrl = link;
+        }
+        if (linkPages == null || !normalized.equals(linkQuery)) {
+            Profile profile = requireProfile(CURRENT);
+            Map<String, Group> groups = new LinkedHashMap<>();
+            for (Target target : linkCandidates(query.trim(), link)) {
+                Group group = groups.get(target.packageName);
+                if (group == null) { group = new Group(profile, target.packageName); groups.put(target.packageName, group); }
+                group.entries.add(target);
+            }
+            List<JSONObject> rows = new ArrayList<>();
+            for (Group group : groups.values()) {
+                boolean match = group.packageName.toLowerCase(Locale.ROOT).contains(normalized);
+                for (Target target : group.entries) match |= target.label.toLowerCase(Locale.ROOT).contains(normalized);
+                if (!match) continue;
+                JSONObject entries = new JSONObject(entryPages(group).get(0));
+                rows.add(group.metadata().put("label", safeLabel(group.entries.get(0).label, group.packageName))
+                        .put("can_share", false).put("activities", entries.getJSONArray("activities"))
+                        .put("activities_total", group.entries.size()).put("activities_preview_only", !entries.isNull("next_page"))
+                        .put("activities_notice", "打开前会重新查询这条链接的完整入口，由用户在本应用内选择；桌面入口分页不适用于链接。"));
+            }
+            linkPages = paginate(new JSONObject().put("scope", "当前资料中实际声明可处理这条 HTTPS 链接的可见应用；不要求桌面入口。"), "apps", rows, MAX_JSON_CHARS);
+            linkQuery = normalized; linkUrl = link;
+        }
+        return page(linkPages, page);
+    }
+
+    private List<Target> linkCandidates(String query, String url) {
+        // A named package can resolve even when a generic web query selects only the browser.
+        if (query.matches("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+")) {
+            List<Target> exact = exactLinkCandidates.get(query);
+            if (exact == null) {
+                exact = available(backend.links(query, url), query); exactLinkCandidates.put(query, exact);
+            }
+            if (!exact.isEmpty()) return exact;
+        }
+        // Search terms and pages only filter this URL's snapshot, not repeatedly query Android.
+        if (linkCandidates == null) linkCandidates = available(backend.links(null, url), null);
+        return linkCandidates;
+    }
+
     Prepared launch(String packageName) { return launch(packageName, CURRENT, ""); }
     /** Shared by the legacy in-app picker; exact label/package, never another profile. */
     List<Target> currentEntries(String exactName) {
@@ -143,6 +195,13 @@ final class LocalAgentApps {
         return prepare(kind, exact, "", profile, entries);
     }
     Prepared share(String packageName, String text) { return share(packageName, text, CURRENT); }
+    Prepared openLink(String packageName, String url) {
+        String exact = exactPackage(packageName), link = httpsLink(url);
+        Profile profile = requireProfile(CURRENT);
+        List<Target> entries = available(backend.links(exact, link), exact);
+        if (entries.isEmpty()) throw noLinkEntry();
+        return prepare(Kind.LINK, exact, link, profile, entries);
+    }
     Prepared share(String packageName, String text, String profileId) {
         String exact = exactPackage(packageName); String id = profileId(profileId);
         if (!CURRENT.equals(id)) throw new IllegalArgumentException("文字草稿仅支持交给当前资料的应用；不能跨资料分享，也不会改交当前资料的同名应用。");
@@ -160,11 +219,13 @@ final class LocalAgentApps {
         boolean chooser = kind != Kind.DETAILS && entries.size() > 1;
         String detail = kind == Kind.LAUNCH ? "打开指定应用：" + target
                 : kind == Kind.DETAILS ? "打开此应用的系统应用详情：" + target
+                : kind == Kind.LINK ? "在指定应用中打开 HTTPS 链接：" + target + "\n只向当前资料的这个应用交接链接，不读取页面或代为执行页面内操作。\n\n原文链接：\n" + text
                 : "将以下纯文字草稿交给指定应用：" + target + "\n不会代替你点击发送或发布。\n\n分享内容：\n" + text;
         if (chooser) detail += "\n\n该应用有多个可用入口，请在本应用内选择当前资料的具体入口；选择前不会交接。";
         String accepted = chooser ? "已展示当前资料入口选项，尚未交接。"
                 : kind == Kind.LAUNCH ? "系统已接受打开指定资料中此应用的请求。"
                 : kind == Kind.DETAILS ? "系统已接受打开指定资料中此应用详情的请求；没有修改应用设置。"
+                : kind == Kind.LINK ? "系统已接受在当前资料指定应用中打开 HTTPS 链接的请求；未读取页面内容，也未确认页面加载或后续操作。"
                 : "系统已接受将文字草稿交给当前资料指定应用的请求；未确认发送或发布，没有代为点击发送。";
         return new Prepared(backend.intent(plan), detail, accepted, this, plan);
     }
@@ -173,20 +234,24 @@ final class LocalAgentApps {
         for (Target target : plan.targets) offered |= target.component().equals(component);
         if (!offered) throw new IllegalArgumentException("请使用本次已展示的入口；不能改用其他包或资料的入口。");
         Profile profile = requireProfile(plan.profile.id);
-        List<Target> entries = available(plan.kind == Kind.SHARE ? backend.shares(plan.packageName) : backend.launchers(plan.packageName, profile), plan.packageName);
+        List<Target> entries = targets(plan, profile);
         entries.removeIf(target -> !target.component().equals(component));
-        if (entries.isEmpty()) throw noEntry();
+        if (entries.isEmpty()) throw plan.kind == Kind.LINK ? noLinkEntry() : noEntry();
         return prepare(plan.kind, plan.packageName, plan.text, profile, entries);
     }
     private void open(Activity activity, Plan plan) {
         if (plan.kind != Kind.DETAILS && plan.targets.size() > 1)
             throw new IllegalArgumentException("此应用有多个入口，请先在本应用内选择一个具体入口；尚未交接。");
         Profile fresh = requireProfile(plan.profile.id);
-        List<Target> now = available(plan.kind == Kind.SHARE ? backend.shares(plan.packageName) : backend.launchers(plan.packageName, fresh), plan.packageName);
+        List<Target> now = targets(plan, fresh);
         Set<String> actual = new HashSet<>(); for (Target target : now) actual.add(target.component());
         for (Target expected : plan.targets) if (!actual.contains(expected.component()))
             throw new IllegalArgumentException("该资料或应用入口在确认后已变化；请重新查询并确认。没有打开其他资料的副本。");
         backend.open(activity, plan);
+    }
+    private List<Target> targets(Plan plan, Profile profile) {
+        return available(plan.kind == Kind.LINK ? backend.links(plan.packageName, plan.text)
+                : plan.kind == Kind.SHARE ? backend.shares(plan.packageName) : backend.launchers(plan.packageName, profile), plan.packageName);
     }
     private Profile requireProfile(String id) {
         if (CURRENT.equals(id)) return requireAvailable(backend.currentProfile());
@@ -215,7 +280,7 @@ final class LocalAgentApps {
         final String label, component;
         Entry(String label, String component) { this.label = label; this.component = component; }
     }
-    enum Kind { LAUNCH, SHARE, DETAILS }
+    enum Kind { LAUNCH, SHARE, DETAILS, LINK }
     static final class Plan {
         final Kind kind; final String packageName, text; final Profile profile; final List<Target> targets;
         Plan(Kind kind, String packageName, String text, Profile profile, List<Target> targets) {
@@ -241,6 +306,7 @@ final class LocalAgentApps {
     interface Backend {
         List<Target> launchers(String exactPackageOrNull);
         List<Target> shares(String exactPackage);
+        default List<Target> links(String exactPackageOrNull, String url) { return Collections.emptyList(); }
         Intent intent(Plan plan);
         default Profile currentProfile() { return Profile.current(); }
         default List<Profile> profiles() { return Collections.singletonList(currentProfile()); }
@@ -288,6 +354,19 @@ final class LocalAgentApps {
     private static void checkPage(int page) { if (page < 1) throw new IllegalArgumentException("页码从 1 开始，请使用返回的 next_page。"); }
     private static String key(String pkg, String profile) { return profile + ":" + pkg; }
     private static IllegalArgumentException noEntry() { return new IllegalArgumentException("未找到这个精确包名和资料中可用的桌面入口，请重新查询；没有打开其他资料的副本。"); }
+    private static IllegalArgumentException noLinkEntry() { return new IllegalArgumentException("当前资料的这个精确包名没有可用的 HTTPS 链接入口；没有交给其他应用、浏览器或资料。"); }
+    static String httpsLink(String value) {
+        if (value == null || value.isEmpty() || value.length() > MAX_URL_CHARS || controls(value, false)
+                || value.matches("(?s).*[\\p{Cf}\\p{Zl}\\p{Zp}].*"))
+            throw new IllegalArgumentException("请提供不超过 " + MAX_URL_CHARS + " 字符的完整 HTTPS 链接。");
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getHost().isEmpty()
+                    || uri.getRawUserInfo() != null || uri.getPort() == 0 || uri.getPort() > 65535)
+                throw new IllegalArgumentException("链接须为 HTTPS，具有有效主机且不含内嵌账号；不能指定 Intent、组件或其他协议。");
+            return value;
+        } catch (java.net.URISyntaxException invalid) { throw new IllegalArgumentException("HTTPS 链接格式无效，请核对原文。"); }
+    }
     private static String profileId(String value) {
         if (CURRENT.equals(value) || value != null && value.matches("serial:(0|[1-9][0-9]{0,18})")) return value;
         throw new IllegalArgumentException("请使用查询返回的 profile；当前资料为 current，其他资料须使用系统提供的 serial 标识。");
@@ -407,6 +486,21 @@ final class LocalAgentApps {
             return result;
         }
         public List<Target> shares(String exact) { return resolve(new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(exact), PackageManager.MATCH_DEFAULT_ONLY); }
+        public List<Target> links(String exact, String url) {
+            Intent request = linkIntent(url);
+            if (exact != null) return resolve(request.setPackage(exact), PackageManager.MATCH_DEFAULT_ONLY);
+            // Android 12 applies domain-approval routing to generic DEFAULT_ONLY web queries.
+            // Discover visible candidates first; then verify DEFAULT handlers within each package.
+            List<Target> result = new ArrayList<>(); Set<String> seen = new HashSet<>();
+            for (Target candidate : available(resolve(request, PackageManager.MATCH_ALL), null)) {
+                if (seen.add(candidate.packageName)) result.addAll(available(resolve(
+                        linkIntent(url).setPackage(candidate.packageName), PackageManager.MATCH_DEFAULT_ONLY), candidate.packageName));
+            }
+            return result;
+        }
+        private static Intent linkIntent(String url) {
+            return new Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE);
+        }
         private List<Target> resolve(Intent intent, int flags) {
             List<Target> result = new ArrayList<>();
             for (ResolveInfo resolved : packages.queryIntentActivities(intent, flags)) {
@@ -432,6 +526,7 @@ final class LocalAgentApps {
             if (plan.targets.size() != 1) return null; // The owner selects inside the app, with its own cancellation lifecycle.
             Intent request = plan.kind == Kind.LAUNCH ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    : plan.kind == Kind.LINK ? linkIntent(plan.text)
                     : new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, plan.text);
             request.setPackage(plan.packageName);
             return request.setComponent(new ComponentName(plan.packageName, plan.targets.get(0).activity));

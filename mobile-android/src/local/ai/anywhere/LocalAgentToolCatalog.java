@@ -15,7 +15,7 @@ import org.json.JSONObject;
 final class LocalAgentToolCatalog {
     static final int TEXT_BYTES = 16384;
     static final String[] STATUS = {"device", "memory", "storage", "battery", "thermal", "performance", "network"};
-    static final String[] SCREENS = {"settings", "wifi", "bluetooth", "display", "storage", "battery", "alarms", "calendar", "network"};
+    static final String[] SCREENS = LocalAgentSystemScreen.keys();
 
     static JSONArray definitions() {
         try {
@@ -23,7 +23,7 @@ final class LocalAgentToolCatalog {
                     .put(tool("read_device_status", "读取本手机的一项即时设备状态。network 读取 Android 提供给本应用的默认网络、传输方式、联网验证、门户、计费及后台省流量状态。读数计入本轮对话；特定网站或服务是否可达需要单独验证。", "topic", STATUS))
                     .put(tool("read_media_status", "读取本机媒体音频是否活跃以及当前媒体音量。", null, null))
                     .put(tool("control_media_playback", "让 Android 向当前播放器发送播放、暂停、下一首或上一首按键。回执只确认按键已分派。", "action", new String[]{"play","pause","next","previous"}))
-                    .put(tool("open_phone_screen", "经用户确认打开系统页面。network 用于用户希望调整联网设置时，返回原对话后重新读取系统状态并与打开前对比。只查询时用 read_device_status，不需要打开设置。其他页面只报告是否打开。", "screen", SCREENS))
+                    .put(tool("open_phone_screen", "经用户确认打开 Android 系统页面。battery 是电池用量，battery_saver 是省电模式，device_info 是关于手机。network 用于用户希望调整联网设置时，返回原对话后重新读取系统状态并与打开前对比。只查询时用 read_device_status，不需要打开设置。其他页面只报告是否打开。", "screen", SCREENS))
                     .put(tool("select_installed_app", "让用户从系统列表选择要打开的应用。", null, null))
                     .put(tool("open_named_app", "按用户说的应用名称，在本用户可见的启动器项目中查找并打开。重名时由用户选择。", "name", null))
                     .put(tool("search_installed_apps", "查询本用户可启动的应用，按名称或包名匹配。query 为空字符串时列出所有匹配项；page 是从 1 开始的十进制字符串。按 next_page 继续，返回 label 与 package。", "query,page", null))
@@ -34,6 +34,7 @@ final class LocalAgentToolCatalog {
                     .put(tool("open_profile_app", "打开用户指定资料中的应用副本。原样使用 search_profile_apps 返回的 package、profile 和 activities 中的 component。只有一个入口时 component 可传空字符串。多个入口时依据用户的选择。", "package,profile,component", null))
                     .put(tool("open_app_details", "打开 Android 的应用信息页面，供用户查看权限、存储或通知设置。当前资料用 profile=current，component 可传空字符串；其他资料使用 search_profile_apps 返回的精确目标。只打开页面，不能据此推断具体权限或存储读数。", "package,profile,component", null))
                     .put(tool("share_text_to_app", "仅将纯文字草稿交给当前资料内的指定应用；其他资料中的副本不支持此操作。确认时显示目标和完整正文。最终选择收件人、发送或保存由用户在接收应用中决定。", "package,text", null))
+                    .put(tool("open_app_link", "在当前资料的指定应用中打开 HTTPS 链接。package 为用户指定应用的精确包名，url 为完整原文链接；只使用这个应用实际声明匹配的可用入口。用户核对目标和链接后交接，多入口由用户选择。没有匹配入口就停止，不回落浏览器或其他资料。不能传 Intent、组件或附加参数；结果只说明系统接受交接，不代表页面加载或页面内操作成功。", "package,url", null))
                     .put(tool("compose_calendar_event", "在系统日历打开事件草稿供用户保存。start/end 为包含时区的 ISO 日期时间。", "title,start,end", null))
                     .put(tool("select_system_calendar", "请用户在本机选择本轮可查询的系统日历。只返回选中的日历，不发送其他日历列表。每轮选择失效后须再次由用户选择；写入逐次确认。", null, null))
                     .put(tool("read_calendar_events", "查询本轮用户已选日历，不会逐页重复确认。start_date/end_date 为 YYYY-MM-DD，手机本地时区、首日包含末日不含、最多92日；cursor 首次空字符串，后续只用返回游标。", "start_date,end_date,cursor", null))

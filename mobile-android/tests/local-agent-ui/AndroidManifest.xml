@@ -6,7 +6,21 @@
         <activity android:name="local.ai.anywhere.qa.HandoffFixtureActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="links.ai-anywhere-qa.invalid" android:pathPrefix="/fixture/"/>
+            </intent-filter>
         </activity>
+        <activity-alias android:name="local.ai.anywhere.qa.AlternateLink" android:label="AI Anywhere QA 备选链接入口" android:targetActivity="local.ai.anywhere.qa.HandoffFixtureActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="links.ai-anywhere-qa.invalid" android:pathPrefix="/fixture/"/>
+            </intent-filter>
+        </activity-alias>
         <activity-alias android:name="local.ai.anywhere.qa.AlternateShare" android:label="AI Anywhere QA 备选分享入口" android:targetActivity="local.ai.anywhere.qa.HandoffFixtureActivity" android:enabled="false" android:exported="true">
             <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter>
         </activity-alias>
@@ -41,6 +55,8 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentHistoryRecallSmoke" android:targetPackage="local.ai.anywhere" android:label="Compressed historical source recall and conversation ownership isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMikaLocalReadSmoke" android:targetPackage="local.ai.anywhere" android:label="Real signed Mika local read authorization QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMikaModelSmoke" android:targetPackage="local.ai.anywhere" android:label="Real Mika task model reads and exact recipient consent QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentAppLinkSmoke" android:targetPackage="local.ai.anywhere" android:label="Explicit HTTPS app link target and offline command QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.MikaLocalReadIdentitySmoke" android:targetPackage="local.ai.anywhere.localagentqa" android:label="Independent UID Mika identity rejection QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentShortcutSmoke" android:targetPackage="local.ai.anywhere" android:label="Phone Agent launcher shortcut"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentSystemScreensSmoke" android:targetPackage="local.ai.anywhere" android:label="System settings destinations"/>
 </manifest>

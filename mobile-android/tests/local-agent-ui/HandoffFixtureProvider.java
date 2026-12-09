@@ -19,6 +19,8 @@ public final class HandoffFixtureProvider extends ContentProvider {
     public static final String PACKAGE="local.ai.anywhere.localagentqa",LABEL="AI Anywhere QA 接收器";
     public static final String ALTERNATE="local.ai.anywhere.qa.AlternateShare",ALTERNATE_LABEL="AI Anywhere QA 备选分享入口";
     public static final String LAUNCHER="local.ai.anywhere.qa.AlternateLauncher";
+    public static final String LINK="local.ai.anywhere.qa.AlternateLink",LINK_LABEL="AI Anywhere QA 备选链接入口";
+    public static final String LINK_HOST="links.ai-anywhere-qa.invalid";
     public static final Uri URI=Uri.parse("content://local.ai.anywhere.qa.handoff");
     private static SharedPreferences prefs(Context context){return context.getSharedPreferences("handoff-fixture",Context.MODE_PRIVATE);}
     @Override public boolean onCreate(){return true;}
@@ -36,23 +38,30 @@ public final class HandoffFixtureProvider extends ContentProvider {
             else if("restore_share_alias".equals(method))restoreAlias(getContext(),state,ALTERNATE,"alias_original");
             else if("enable_launch_alias".equals(method))enableAlias(getContext(),state,LAUNCHER,"launcher_original");
             else if("restore_launch_alias".equals(method))restoreAlias(getContext(),state,LAUNCHER,"launcher_original");
+            else if("enable_link_alias".equals(method))enableAlias(getContext(),state,LINK,"link_original");
+            else if("restore_link_alias".equals(method))restoreAlias(getContext(),state,LINK,"link_original");
             else if(!"status".equals(method))throw new IllegalArgumentException("Unknown fixture method");
         }
         Bundle result=new Bundle();result.putInt("count",state.getInt("count",0));result.putBoolean("foreground",state.getBoolean("foreground",false));
         result.putString("action",state.getString("action",""));result.putString("type",state.getString("type",""));result.putString("text",state.getString("text",""));
         result.putString("component",state.getString("component",""));result.putString("package",getContext().getPackageName());result.putInt("pid",Process.myPid());
+        result.putString("uri",state.getString("uri",""));result.putBoolean("browsable",state.getBoolean("browsable",false));result.putString("user",state.getString("user",""));
         result.putInt("alias_state",getContext().getPackageManager().getComponentEnabledSetting(new ComponentName(PACKAGE,ALTERNATE)));
         result.putInt("launch_alias_state",getContext().getPackageManager().getComponentEnabledSetting(new ComponentName(PACKAGE,LAUNCHER)));
+        result.putInt("link_alias_state",getContext().getPackageManager().getComponentEnabledSetting(new ComponentName(PACKAGE,LINK)));
         return result;
     }
     private static void enableAlias(Context context,SharedPreferences state,String name,String key){ComponentName alias=new ComponentName(PACKAGE,name);PackageManager packages=context.getPackageManager();if(!state.contains(key)&&!state.edit().putInt(key,packages.getComponentEnabledSetting(alias)).commit())throw new IllegalStateException("Fixture alias state not saved");packages.setComponentEnabledSetting(alias,PackageManager.COMPONENT_ENABLED_STATE_ENABLED,PackageManager.DONT_KILL_APP);}
-    private static void restoreAliases(Context context,SharedPreferences state){restoreAlias(context,state,ALTERNATE,"alias_original");restoreAlias(context,state,LAUNCHER,"launcher_original");}
+    private static void restoreAliases(Context context,SharedPreferences state){restoreAlias(context,state,ALTERNATE,"alias_original");restoreAlias(context,state,LAUNCHER,"launcher_original");restoreAlias(context,state,LINK,"link_original");}
     private static void restoreAlias(Context context,SharedPreferences state,String name,String key){if(state.contains(key)){context.getPackageManager().setComponentEnabledSetting(new ComponentName(PACKAGE,name),state.getInt(key,PackageManager.COMPONENT_ENABLED_STATE_DEFAULT),PackageManager.DONT_KILL_APP);if(!state.edit().remove(key).commit())throw new IllegalStateException("Fixture alias restore not saved");}}
     static void record(Context context,Intent intent){
         requireEmulator();SharedPreferences state=prefs(context);if(state.getString("nonce","").isEmpty())return;
+        Uri data=intent.getData();
+        if(Intent.ACTION_VIEW.equals(intent.getAction())&&(data==null||!"https".equals(data.getScheme())||!LINK_HOST.equals(data.getHost())||data.getPath()==null||!data.getPath().startsWith("/fixture/")))throw new SecurityException("Only synthetic fixture links may be recorded");
         CharSequence text=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if(!state.edit().putInt("count",state.getInt("count",0)+1).putString("action",intent.getAction()==null?"":intent.getAction())
                 .putString("type",intent.getType()==null?"":intent.getType()).putString("text",text==null?"":text.toString())
+                .putString("uri",data==null?"":data.toString()).putBoolean("browsable",intent.hasCategory(Intent.CATEGORY_BROWSABLE)).putString("user",Process.myUserHandle().toString())
                 .putString("component",intent.getComponent()==null?context.getPackageName()+"/"+HandoffFixtureActivity.class.getName():intent.getComponent().flattenToString()).commit())throw new IllegalStateException("Fixture receipt failed");
     }
     static void foreground(Context context,boolean active){if(!prefs(context).getString("nonce","").isEmpty())prefs(context).edit().putBoolean("foreground",active).commit();}

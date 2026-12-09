@@ -19,7 +19,7 @@ public final class HandoffFixtureActivity extends Activity {
         TextView heading=new TextView(this);heading.setText(HandoffFixtureProvider.LABEL);heading.setTextSize(22);body.addView(heading);
         TextView user=new TextView(this);user.setText("实际用户："+Process.myUserHandle());body.addView(user);
         TextView note=new TextView(this);note.setText("仅在隔离模拟器核对应用交接。分享文字是草稿，本页面没有发送功能。");body.addView(note);
-        TextView text=new TextView(this);CharSequence draft=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);text.setText(draft==null?"应用已打开":draft);text.setTextIsSelectable(true);body.addView(text);
+        TextView text=new TextView(this);CharSequence draft=intent.getCharSequenceExtra(Intent.EXTRA_TEXT);text.setText(Intent.ACTION_VIEW.equals(intent.getAction())?"合成链接（没有加载网络）：\n"+intent.getDataString():draft==null?"应用已打开":draft);text.setTextIsSelectable(true);body.addView(text);
         Button back=new Button(this);back.setText("返回 AI Anywhere");back.setAllCaps(false);back.setContentDescription("返回 AI Anywhere");back.setOnClickListener(view->finish());body.addView(back);
         ScrollView scroll=new ScrollView(this);scroll.addView(body);setContentView(scroll);
     }

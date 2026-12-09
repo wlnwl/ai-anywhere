@@ -23,7 +23,7 @@ $sources = @(
     'src/local/ai/anywhere/MikaTaskHistory.java', 'src/local/ai/anywhere/MikaTaskQuery.java', 'src/local/ai/anywhere/MikaTaskTurn.java',
     'src/local/ai/anywhere/MikaTaskConsent.java', 'src/local/ai/anywhere/MikaTaskScope.java', 'tests/MikaTaskToolsTest.java',
     'src/local/ai/anywhere/LocalAgentRunner.java', 'src/local/ai/anywhere/LocalAgentCredentials.java',
-    'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java',
+    'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java', 'src/local/ai/anywhere/LocalAgentSystemScreen.java',
     'src/local/ai/anywhere/LocalAgentOrganizer.java', 'src/local/ai/anywhere/LocalAgentAlarmOptions.java',
     'src/local/ai/anywhere/LocalAgentCheckpoint.java',
     'src/local/ai/anywhere/LocalAgentTaskCenter.java',

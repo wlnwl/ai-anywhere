@@ -31,6 +31,7 @@ final class LocalAgentAppsUi {
     private Button previous, next;
     private CheckBox workProfiles;
     private String query = "";
+    private String linkUrl;
     private int page = 1, nextPage;
     private long searchId;
     private long operationId;
@@ -38,16 +39,21 @@ final class LocalAgentAppsUi {
 
     LocalAgentAppsUi(MainActivity activity) { this.activity = activity; ui = activity.popupUi; }
 
-    void open() {
-        close(); apps = new LocalAgentApps(activity); query = "";
-        DialogUi.Sheet sheet = sheet("手机应用", "无需模型或网络。默认仅查当前资料中可启动的应用；勾选后才包含系统允许访问的工作资料。此列表只在本机显示，不会因勾选而发送给模型。");
+    void open() { open("", null); }
+    void openLink(LocalAgentAppLinkQuery.Request request) { open(request.query, request.url); }
+    private void open(String initialQuery, String initialUrl) {
+        close(); apps = new LocalAgentApps(activity); query = initialQuery; linkUrl = initialUrl;
+        DialogUi.Sheet sheet = sheet(initialUrl == null ? "手机应用" : "选择打开链接的应用", initialUrl == null
+                ? "无需模型或网络。默认仅查当前资料中可启动的应用；勾选后才包含系统允许访问的工作资料。此列表只在本机显示，不会因勾选而发送给模型。"
+                : "仅列出当前资料中实际支持这个链接的应用。同名应用请核对包名；选择后仍需预览完整链接并确认。不会发送给模型，也不会改用工作资料或其他应用。");
         browser = sheet;
-        search = ui.field("按应用名称或包名查找", "", false);
+        search = ui.field("按应用名称或包名查找", initialQuery, false);
         search.setContentDescription("按应用名称或包名查找");
         sheet.content.addView(search);
         workProfiles = new CheckBox(activity); workProfiles.setText("包含工作资料");
         workProfiles.setContentDescription("包含工作资料"); workProfiles.setTextColor(AppPalette.read(activity).text);
         workProfiles.setChecked(false); sheet.content.addView(workProfiles);
+        if (initialUrl != null) workProfiles.setVisibility(View.GONE);
         LinearLayout actions = new LinearLayout(activity);
         actions.addView(button("清空搜索", () -> search.setText("")), new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(button("刷新应用列表", () -> { apps = new LocalAgentApps(activity); loadPage(1); }), new LinearLayout.LayoutParams(0, -2, 1));
@@ -78,11 +84,12 @@ final class LocalAgentAppsUi {
         DialogUi.Sheet owner = browser;
         if (!live(owner)) return;
         if (delayedSearch != null) { handler.removeCallbacks(delayedSearch); delayedSearch = null; }
-        long request = ++searchId; LocalAgentApps source = apps; String requestedQuery = query; boolean includeProfiles = workProfiles.isChecked();
+        long request = ++searchId; LocalAgentApps source = apps; String requestedQuery = query, requestedUrl = linkUrl; boolean includeProfiles = requestedUrl == null && workProfiles.isChecked();
         previous.setEnabled(false); next.setEnabled(false); owner.setError(null); count.setText("正在查找应用…");
         new Thread(() -> {
             JSONObject found = null; String error = null;
-            try { found = new JSONObject(source.search(requestedQuery, requestedPage, includeProfiles)); }
+            try { found = new JSONObject(requestedUrl == null ? source.search(requestedQuery, requestedPage, includeProfiles)
+                    : source.searchLink(requestedQuery, requestedUrl, requestedPage)); }
             catch (Exception failure) { error = failure instanceof IllegalArgumentException ? failure.getMessage() : "无法读取可启动应用，请刷新重试。"; }
             JSONObject value = found; String failure = error;
             handler.post(() -> {
@@ -100,11 +107,16 @@ final class LocalAgentAppsUi {
                     if (profile != null && !profile.optBoolean("available", true))
                         results.addView(ui.label(profile.optString("label") + "：" + profile.optString("reason", "当前无法访问，请在系统中检查该资料。")));
                 }
-                if (shown == 0) results.addView(ui.label("没有匹配的可启动应用。可以清空搜索，或检查应用名称和包名。"));
+                if (shown == 0) results.addView(ui.label(requestedUrl == null ? "没有匹配的可启动应用。可以清空搜索，或检查应用名称和包名。"
+                        : "当前资料没有名称匹配且支持此链接的应用。可以修改搜索词；不会自动改用浏览器或其他资料。"));
                 for (int i = 0; i < shown; i++) {
                     JSONObject entry = entries.optJSONObject(i); if (entry == null) continue;
                     String label = entry.optString("label"), packageName = entry.optString("package"), profileLabel = entry.optString("profile_label");
-                    View row = ui.actionLink(label + " · " + profileLabel, packageName, () -> app(source, entry));
+                    View row = ui.actionLink(label + " · " + profileLabel, packageName, () -> {
+                        if (!live(owner) || !activity.foreground) return;
+                        if (requestedUrl == null) app(source, entry);
+                        else linkEditor(source, label, packageName, entry.optString("profile"), requestedUrl);
+                    });
                     row.setContentDescription("选择应用：" + label + "，" + packageName + "，" + profileLabel); results.addView(row);
                 }
                 previous.setEnabled(page > 1); next.setEnabled(nextPage > 0);
@@ -125,6 +137,9 @@ final class LocalAgentAppsUi {
             preparing[0] = true; sheet.setError(null);
             prepare(source, sheet, packageName, profile, "", Action.OPEN, null,
                     prepared -> { preparing[0] = false; confirm(sheet, prepared, Action.OPEN); }, () -> preparing[0] = false);
+        }));
+        if (profile.equals("current")) sheet.content.addView(ui.actionLink("在此应用打开链接", "输入 HTTPS 链接，核对完整目标与网址后再打开", () -> {
+            if (!preparing[0]) linkEditor(source, label, packageName, profile, null);
         }));
         sheet.content.addView(ui.actionLink("应用详情", "在系统设置中查看所选资料内的这个应用", () -> {
             if (preparing[0]) return;
@@ -156,7 +171,7 @@ final class LocalAgentAppsUi {
                 if (!preparing[0]) shareEditor(source, label, packageName, profile);
             }));
         } else sheet.content.addView(ui.label(profile.equals("current") ? "此应用没有可用的文字接收入口。"
-                : "此资料的应用仅支持打开和查看详情。不能从当前资料跨资料分享文字，也不会改为打开当前资料中的同名应用。"));
+                : "此资料的应用仅支持打开和查看详情。不能从当前资料跨资料分享文字或打开链接，也不会改为打开当前资料中的同名应用。"));
         sheet.setSecondary("返回应用列表", sheet::dismiss); sheet.show();
     }
 
@@ -220,16 +235,41 @@ final class LocalAgentAppsUi {
         editor.setSecondary("取消", editor::dismiss); editor.show();
     }
 
-    private enum Action { OPEN, DETAILS, SHARE }
+    private void linkEditor(LocalAgentApps source, String label, String packageName, String profile, String initialUrl) {
+        if (!profile.equals("current")) return;
+        DialogUi.Sheet editor = sheet("在应用中打开链接", "目标应用：" + label + " · 当前资料\n" + packageName
+                + "\n仅把你确认的 HTTPS 链接交给此应用。不会代为登录、提交表单或确认后续操作，接收应用可能联网。");
+        EditText text = ui.field("要打开的 HTTPS 链接", initialUrl == null ? "" : initialUrl, false);
+        text.setContentDescription("要打开的 HTTPS 链接");
+        text.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        editor.content.addView(text);
+        editor.content.addView(ui.label("最多 " + LocalAgentApps.MAX_URL_CHARS + " 个字符；网址不会被截断或改写。"));
+        Runnable preview = () -> {
+            String value = text.getText().toString();
+            if (value.isEmpty()) { editor.setError("请输入要打开的 HTTPS 链接。"); return; }
+            text.setEnabled(false); editor.setError(null); editor.setBusy(true, "正在检查链接入口…");
+            prepare(source, editor, packageName, profile, "", Action.LINK, value, prepared -> {
+                text.setEnabled(true); editor.setBusy(false, null); confirm(editor, prepared, Action.LINK);
+            }, () -> { text.setEnabled(true); editor.setBusy(false, null); });
+        };
+        editor.setPrimary("预览打开链接", preview);
+        editor.setSecondary("取消", editor::dismiss); editor.show();
+        if (initialUrl != null) preview.run();
+    }
+
+    private enum Action { OPEN, DETAILS, SHARE, LINK }
     private interface PreparedResult { void accept(LocalAgentApps.Prepared prepared); }
     private void prepare(LocalAgentApps source, DialogUi.Sheet owner, String packageName, String profile, String component,
                          Action action, String text, PreparedResult result, Runnable failed) {
         long request = operationId;
         new Thread(() -> {
             LocalAgentApps.Prepared prepared = null; String error = null;
-            try { prepared = action == Action.SHARE ? source.share(packageName, text, profile)
+            try { prepared = action == Action.LINK ? source.openLink(packageName, text)
+                    : action == Action.SHARE ? source.share(packageName, text, profile)
                     : action == Action.DETAILS ? source.details(packageName, profile, component) : source.launch(packageName, profile, component); }
-            catch (Exception failure) { error = failure instanceof IllegalArgumentException ? failure.getMessage() : "无法准备此应用操作；应用可能已停用、移除或不支持接收文字。"; }
+            catch (Exception failure) { error = failure instanceof IllegalArgumentException ? failure.getMessage()
+                    : action == Action.LINK ? "无法检查此应用的 HTTPS 链接入口。没有改用其他应用或资料。"
+                    : "无法准备此应用操作；应用可能已停用、移除或不支持接收文字。"; }
             LocalAgentApps.Prepared value = prepared; String message = error;
             handler.post(() -> {
                 if (!live(owner)) return;
@@ -243,14 +283,14 @@ final class LocalAgentAppsUi {
     private void confirm(DialogUi.Sheet owner, LocalAgentApps.Prepared prepared, Action action) {
         if (!live(owner)) return;
         if (prepared.requiresSelection()) { choosePrepared(owner, prepared, action); return; }
-        boolean sharing = action == Action.SHARE, details = action == Action.DETAILS;
-        DialogUi.Sheet preview = operationSheet(sharing ? "确认分享文字" : details ? "查看应用详情" : "打开应用", "请核对目标应用、所属资料和下方内容，再决定是否交给系统。");
+        boolean sharing = action == Action.SHARE, details = action == Action.DETAILS, link = action == Action.LINK;
+        DialogUi.Sheet preview = operationSheet(sharing ? "确认分享文字" : details ? "查看应用详情" : link ? "确认打开链接" : "打开应用", "请核对目标应用、所属资料和下方内容，再决定是否交给系统。");
         TextView body = ui.label(prepared.detail); body.setTextIsSelectable(true);
-        body.setContentDescription((sharing ? "分享文字预览：" : details ? "应用详情预览：" : "打开应用预览：") + prepared.detail); preview.content.addView(body);
+        body.setContentDescription((sharing ? "分享文字预览：" : details ? "应用详情预览：" : link ? "打开链接预览：" : "打开应用预览：") + prepared.detail); preview.content.addView(body);
         if (sharing) {
             preview.content.addView(ui.label("仅交给所选资料中的这个入口处理。接收应用仍可能要求你选择联系人或确认发送，这里不会代为操作。"));
         }
-        preview.setPrimary(sharing ? "交给接收应用" : details ? "打开系统应用详情" : "打开此应用", () -> {
+        preview.setPrimary(sharing ? "交给接收应用" : details ? "打开系统应用详情" : link ? "在此应用打开链接" : "打开此应用", () -> {
             if (!activity.foreground || !live(owner)) { preview.setError("请回到原对话后重新确认。"); return; }
             preview.setBusy(true, "正在交给系统…");
             try {
@@ -261,12 +301,12 @@ final class LocalAgentAppsUi {
                 preview.setBusy(false, null); preview.setError(unavailable.getMessage());
             }
         });
-        preview.setSecondary(sharing ? "返回编辑" : "取消", preview::dismiss); preview.show();
+        preview.setSecondary(sharing || link ? "返回编辑" : "取消", preview::dismiss); preview.show();
     }
 
     private void choosePrepared(DialogUi.Sheet owner, LocalAgentApps.Prepared prepared, Action action) {
         boolean sharing = action == Action.SHARE;
-        String title = sharing ? "选择文字接收入口" : "选择应用入口";
+        String title = sharing ? "选择文字接收入口" : action == Action.LINK ? "选择链接打开入口" : "选择应用入口";
         DialogUi.Sheet chooser = operationSheet(title, "此应用有多个入口。只列出刚才所选资料中的入口；选择后还需核对并确认。");
         boolean[] preparing = {false};
         for (LocalAgentApps.Entry entry : prepared.entries) {
