@@ -2,6 +2,15 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <queries><package android:name="local.ai.anywhere"/><package android:name="com.wangzan101.mika.dev"/></queries>
     <application android:label="AI Anywhere QA 接收器">
+        <activity android:name="local.ai.anywhere.qa.FileHandoffFixtureActivity" android:label="AI Anywhere QA 文件接收器" android:exported="true" android:launchMode="singleTop">
+            <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/octet-stream"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content" android:mimeType="application/octet-stream"/></intent-filter>
+        </activity>
+        <activity-alias android:name="local.ai.anywhere.qa.AlternateFile" android:label="AI Anywhere QA 备选文件入口" android:targetActivity="local.ai.anywhere.qa.FileHandoffFixtureActivity" android:enabled="false" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/octet-stream"/></intent-filter>
+            <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content" android:mimeType="application/octet-stream"/></intent-filter>
+        </activity-alias>
+        <provider android:name="local.ai.anywhere.qa.FileHandoffFixtureProvider" android:authorities="local.ai.anywhere.qa.file-handoff" android:exported="true"/>
         <activity android:name="local.ai.anywhere.qa.MikaLocalReadIdentitySmoke$ProbeActivity" android:exported="false"/>
         <activity android:name="local.ai.anywhere.qa.HandoffFixtureActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
@@ -49,6 +58,8 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentModelRolesSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated main and vision model routing, role persistence and recovery"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentNetworkSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated native network checks and model settings return"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPerformanceSmoke" android:targetPackage="local.ai.anywhere" android:label="Real two-point performance observations and model cancellation"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentFileHandoffSmoke" android:targetPackage="local.ai.anywhere" android:label="Real SAF file selection and separate-UID temporary grants"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTextPreviewSmoke" android:targetPackage="local.ai.anywhere" android:label="Local plain text document preview"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentMikaHistorySmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated Mika task history, explicit import and fixed clock handoff"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>

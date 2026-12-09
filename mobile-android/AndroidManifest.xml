@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="64" android:versionName="0.8.37">
+    package="local.ai.anywhere" android:versionCode="65" android:versionName="0.8.38">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <intent>
@@ -10,6 +10,14 @@
             <action android:name="android.intent.action.VIEW"/>
             <category android:name="android.intent.category.BROWSABLE"/>
             <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND"/>
+            <data android:mimeType="*/*"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="content" android:mimeType="*/*"/>
         </intent>
         <package android:name="com.wangzan101.mika"/>
         <package android:name="com.wangzan101.mika.dev"/>

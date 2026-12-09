@@ -10,6 +10,7 @@ public final class LocalAgentUiHistoryTest {
         mikaNaturalRoutes();
         appLinkRoutes();
         performanceRoutes();
+        fileRoutes();
         check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
         check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
                 && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
@@ -83,6 +84,31 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
         recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+    private static void fileRoutes() {
+        for (String text : new String[]{"把文件分享到微信", "用 Chrome 分享文件", "请帮我把文件分享到 local.ai.anywhere.qa"}) {
+            LocalAgentFileQuery.Request request = LocalAgentFileQuery.parse(text);
+            check(request != null && request.mode == LocalAgentFileShare.Mode.SHARE && !request.explicit, "common share wording is recognized without inventing a file");
+            check(LocalAgentFileQuery.local(request, false) && !LocalAgentFileQuery.local(request, true), "unconfigured share is native while configured chat uses the real model tool");
+        }
+        LocalAgentFileQuery.Request opened = LocalAgentFileQuery.parse("用 Chrome 打开文件");
+        check(opened != null && opened.mode == LocalAgentFileShare.Mode.OPEN && opened.query.equals("Chrome"), "opening a file is distinct from sharing");
+        for (String text : new String[]{"/分享文件", "/分享文件　微信", "/打开文件 Chrome"}) {
+            LocalAgentFileQuery.Request request = LocalAgentFileQuery.parse(text);
+            check(request != null && request.explicit && LocalAgentFileQuery.local(request, true), "explicit file shortcut stays native with a configured model");
+        }
+        check(LocalAgentFileQuery.parse("用工作版微信分享文件").workProfile, "work-copy request is rejected without substituting a current copy");
+        for (String text : new String[]{null, "", "不要把文件分享到微信", "解释如何用 Chrome 打开文件", "用 Chrome 打开文件然后上传", "/分享文件夹 微信", "把文件分享到微信\n然后发送"})
+            check(LocalAgentFileQuery.parse(text) == null, "negation, explanation and extra steps do not become offline actions");
+        check(LocalAgentUi.appendExcerpt("原有草稿", "摘录").equals("原有草稿\n\n摘录"), "selected excerpt appends without replacing an existing draft");
+        check(LocalAgentUi.appendExcerpt("", "摘录").equals("摘录"), "empty draft receives only the selected excerpt");
+        check(LocalAgentUi.appendExcerpt("原有草稿", "").equals("原有草稿"), "empty selection does not mutate the draft");
+        String maximum = new String(new char[32000]).replace('\0', 'x');
+        check(LocalAgentUi.appendExcerpt("", maximum).length() == 32000, "exact excerpt limit is accepted");
+        for (String[] pair : new String[][]{{"", maximum + "x"}, {maximum, maximum}}) {
+            boolean rejected = false; try { LocalAgentUi.appendExcerpt(pair[0], pair[1]); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "oversized selection or combined draft is rejected before Android can truncate it");
+        }
     }
     private static void performanceRoutes() {
         String[][] commands = {{"/手机 性能复查","overview"},{"/手机 内存复查","memory"},{"/手机 温度复查","thermal"},

@@ -28,12 +28,14 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private volatile AppTurn appTurn;
     private TurnTools turnTools;
     private final LocalAgentCalendarUi calendarUi;
+    private final LocalAgentFileShareUi fileShareUi;
     // Give successive pickers distinct IDs so delayed responses cannot settle another request.
     private static int nextPickerId = 0x4000;
 
-    LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); }
+    LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); fileShareUi = new LocalAgentFileShareUi(activity); }
     void beginTurn(String userMessage) {
         if (turnTools != null) { turnTools.close(); turnTools = null; }
+        fileShareUi.close();
         calendarUi.beginTurn();
         appTurn = new AppTurn(activity);
         folderTurn = new FolderTurn();
@@ -61,6 +63,10 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
 
     public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
         cancellation.throwIfCancelled();
+        if ("share_file_to_app".equals(name) || "open_file_in_app".equals(name)) {
+            String target = fileTarget(args);
+            return handoffFile(target, "open_file_in_app".equals(name) ? LocalAgentFileShare.Mode.OPEN : LocalAgentFileShare.Mode.SHARE, cancellation);
+        }
         if (name.equals("select_system_calendar") || name.equals("read_calendar_events") || name.equals("create_calendar_event") || name.equals("reschedule_calendar_event"))
             return calendarUi.execute(name, args, cancellation);
         FolderTurn selectedTurn = folderTurn;
@@ -385,13 +391,16 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
     void onResume() {
+        fileShareUi.resume();
         calendarUi.resume();
         if (pending != null && pending.networkReturned) finish(pending, true);
     }
     void onPause() {
+        fileShareUi.pause();
         if (pending != null && (pending.choosingAppEntry || pending.mika != null)) finish(pending, false);
     }
     void endTurn() {
+        fileShareUi.close();
         if (turnTools != null) { turnTools.close(); turnTools = null; }
         calendarUi.close(); appTurn = null;
         if (pending != null && (pending.networkBefore != null || pending.mika != null)) finish(pending, false);
@@ -451,6 +460,25 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             cancellation.throwIfCancelled();
             if (closed) throw new java.io.InterruptedIOException("原提问已结束，请在当前对话重新发起。");
         }
+    }
+
+    static String fileTarget(JSONObject args) {
+        if (args.length() != 1 || !args.has("package")) throw new IllegalArgumentException("文件交接只接受目标 package；文件必须由用户在系统选择器中选择。");
+        return LocalAgentToolCatalog.string(args, "package", 255);
+    }
+    private String handoffFile(String target, LocalAgentFileShare.Mode mode, LocalAgentRunner.Cancellation cancellation) throws Exception {
+        AppTurn owner = appTurn;
+        if (owner == null || !activity.foreground) return "请回到手机 Agent 当前对话后重新发起文件交接。";
+        CountDownLatch done = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<String> receipt = new java.util.concurrent.atomic.AtomicReference<>("已取消文件交接，没有打开或分享文件。");
+        Runnable cancel = () -> activity.runOnUiThread(() -> { if (owner == appTurn) fileShareUi.close(); });
+        cancellation.onCancel(cancel);
+        activity.runOnUiThread(() -> {
+            if (owner != appTurn || cancellation.isCancelled()) { done.countDown(); return; }
+            fileShareUi.open(target, true, mode, () -> owner == appTurn && !cancellation.isCancelled(), value -> { receipt.set(value); done.countDown(); });
+        });
+        try { done.await(); cancellation.throwIfCancelled(); return receipt.get(); }
+        finally { cancellation.onCancel(null); if (done.getCount() != 0) cancel.run(); }
     }
 
     static String performanceFocus(JSONObject args) {
@@ -665,6 +693,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
 
     boolean onActivityResult(int requestCode, int result, Intent data) {
+        if (fileShareUi.onActivityResult(requestCode, result, data)) return true;
         Pending request = pending;
         if (request == null || request.id < 0 || requestCode != request.id) return false;
         if (request.networkBefore != null) {

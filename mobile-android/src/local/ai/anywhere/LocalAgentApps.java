@@ -408,6 +408,11 @@ final class LocalAgentApps {
     /** Shared with read-only app status: never constructs a guessed UserHandle. */
     static UserHandle requireAvailableProfile(Context context, String profile) { return new AndroidBackend(context).userFor(profileId(profile)); }
 
+    /** Internal file handoff shares the same current-profile enabled/exported/permission filters. */
+    static List<Target> currentFileTargets(Context context, Intent request) {
+        return available(new AndroidBackend(context).resolve(request, PackageManager.MATCH_DEFAULT_ONLY), request.getPackage());
+    }
+
     private static final class AndroidBackend implements Backend {
         private final Context context; private final PackageManager packages; private final LauncherApps launcher; private final UserManager users;
         AndroidBackend(Context context) {

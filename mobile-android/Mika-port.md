@@ -1,5 +1,13 @@
 # Mika 能力迁移范围
 
+## 0.8.38 在对话中打开和分享手机文件、预览日志
+
+这次迁入了 Mika 查看器中的两个文件交接动作：`FileViewer.openElsewhere` 和 `FileViewer.share`。对应的手机 Agent 工具为 `open_file_in_app(package)` 和 `share_file_to_app(package)`。用户从 Android 文件选择器选一份文档，AI Anywhere 按文档提供方给出的 MIME 类型和指定动作查找当前资料的接收入口。确认后，接收应用取得所选文档的临时读取授权。模型收到 Android 是否接受此次交接的回执。接收端能否显示文档、用户是否选定联系人或发送成功，由接收应用决定。[Mika 文件交接实现](https://github.com/wangzan101/Mika/blob/6b903941fca6ac5fe11b4deb40a1d5f72e219ea4/app/src/main/java/com/wangzan101/mika/ui/viewer/FileViewerActivity.kt)
+
+「设备工具 → 查看文本或日志」实现了 Mika 纯文本查看场景，并加入字面查找与摘录。手机在本机解码 UTF-8，分页保留换行和表情。超过 1 MiB 时只预览文件开头，页面标明范围；文件含无效编码或二进制空字节时显示读取问题。选中的文字或当前页可以追加到原聊天草稿。此处的 Markdown 以源文本显示。[Mika 查看器](https://github.com/wangzan101/Mika/blob/6b903941fca6ac5fe11b4deb40a1d5f72e219ea4/app/src/main/java/com/wangzan101/mika/ui/viewer/FileViewerScreen.kt)
+
+在 Android 12 专用模拟器上，单文件交接通过 294 项检查。独立安装的接收应用在交接前无法读取测试文件，接收后凭临时只读授权核对了全部 8192 字节和实际 MIME 类型，退出后再次读取被系统拒绝。五次确认交接分别走过打开、分享和多入口选择；取消或找不到支持应用时，接收端没有收到文件。受控模型的十次本机 HTTPS 请求均未收到文件 URI、文件名或内容。独立的文本预览测试从系统选择器选中日志，核对中文、表情和换行，查找 `[a+b]` 后只将选中文字追加到原草稿。可运行 `tests/test-agent-upgrade.py --suite file-handoff` 复验。
+
 ## 0.8.37 在手机对话中复查卡顿、发热和耗电
 
 手机 Agent 增加了 Android 本机的短时性能采样。原有 `read_device_status` 可以先查看即时状态，新工具 `read_performance_trend` 允许模型根据上一步的读数选择内存、温度、电池或综合复查。输入 `/手机 性能复查` 则直接在当前设备做两次采样，适合没有网络时使用。此功能直接调用 Android 接口，独立于 Mika Dev 的连接状态。

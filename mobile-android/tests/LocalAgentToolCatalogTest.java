@@ -61,6 +61,12 @@ public final class LocalAgentToolCatalogTest {
                 require(LocalAgentCheckpoint.readOnly("read_performance_trend"));
                 require(fn.getString("description").contains("不能单独证明") && fn.getString("description").contains("停止"));
             }
+            if (fn.getString("name").equals("share_file_to_app") || fn.getString("name").equals("open_file_in_app")) {
+                JSONObject schema = fn.getJSONObject("parameters");
+                require(schema.getJSONObject("properties").length() == 1 && schema.getJSONArray("required").getString(0).equals("package"));
+                require(!LocalAgentCheckpoint.readOnly(fn.getString("name")));
+                require(fn.getString("description").contains("不返回URI"));
+            }
             if (fn.getString("name").equals("open_app_link")) {
                 JSONObject properties = fn.getJSONObject("parameters").getJSONObject("properties");
                 require(properties.length() == 2 && properties.has("package") && properties.has("url"));

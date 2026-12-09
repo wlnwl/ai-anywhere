@@ -23,6 +23,8 @@ final class LocalAgentToolCatalog {
             return new JSONArray()
                     .put(tool("read_device_status", "读取本手机的一项即时设备状态。network 读取 Android 提供给本应用的默认网络、传输方式、联网验证、门户、计费及后台省流量状态。读数计入本轮对话；特定网站或服务是否可达需要单独验证。", "topic", STATUS))
                     .put(tool("read_performance_trend", "在本手机后台做约3秒的两次实际采样，比较内存、发热或电池读数；focus可选memory、thermal、power、overview。仅报告这段短时间内可观察到的变化和缺失项，不能单独证明卡顿成因、长期耗电速度或电池健康；不修改设备设置。用户停止时取消采样。", "focus", PERFORMANCE_FOCUS))
+                    .put(tool("share_file_to_app", "用户通过系统选择器选一个文件，核对真实文件名、类型和当前资料目标后，经明确确认分享给指定package。多入口由用户选择；不支持目录、多文件或跨资料，不回落其他应用。只返回交接状态，不返回URI、文件名或文件内容，不代表接收方已发送或发布。", "package", null))
+                    .put(tool("open_file_in_app", "用户通过系统选择器选一个文件，预览真实文件信息并确认后，以临时只读权限交给当前资料指定package打开。多入口由用户选择；不读取正文，不授予写入权限，不回落其他应用。只返回交接状态，不返回URI或文件内容，不代表文件已成功显示。", "package", null))
                     .put(tool("read_media_status", "读取本机媒体音频是否活跃以及当前媒体音量。", null, null))
                     .put(tool("control_media_playback", "让 Android 向当前播放器发送播放、暂停、下一首或上一首按键。回执只确认按键已分派。", "action", new String[]{"play","pause","next","previous"}))
                     .put(tool("open_phone_screen", "经用户确认打开 Android 系统页面。battery 是电池用量，battery_saver 是省电模式，device_info 是关于手机。network 用于用户希望调整联网设置时，返回原对话后重新读取系统状态并与打开前对比。只查询时用 read_device_status，不需要打开设置。其他页面只报告是否打开。", "screen", SCREENS))

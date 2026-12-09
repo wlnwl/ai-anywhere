@@ -13,8 +13,8 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
     parser.add_argument("--mika-apk", type=Path, help="Real signed Mika Dev APK for the dedicated emulator's local-read consent tests")
-    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance"), default="full",
-                        help="Run all release checks or a focused Mika, app-link, or performance upgrade regression")
+    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance", "file-handoff"), default="full",
+                        help="Run all release checks or a focused Mika, app-link, performance, or file-handoff upgrade regression")
     parser.add_argument("--mika-history-fixture-apk", type=Path,
                         help="Separately signed test-only Mika persisted-history seed/cleanup instrumentation")
     parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
@@ -34,7 +34,7 @@ def main():
     if args.suite == "mika-chat" and (not dedicated or not args.mika_apk
                                      or not args.mika_history_fixture_apk):
         raise SystemExit("Mika chat checks require the dedicated AVD and both signed Mika APKs")
-    if args.suite in ("app-links", "performance") and not dedicated:
+    if args.suite in ("app-links", "performance", "file-handoff") and not dedicated:
         raise SystemExit("Focused receiver/performance fixtures require the dedicated emulator-5588")
 
     def install(apk, previous=False):
@@ -63,7 +63,7 @@ def main():
     mika_upgrade_mode = "legacy"
     if args.previous_apk:
         install(args.previous_apk, previous=True)
-        if args.suite in ("app-links", "performance"):
+        if args.suite in ("app-links", "performance", "file-handoff"):
             run("LocalAgentAppLinkSmoke", "seed", "links")
         if args.mika_apk:
             baseline = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
@@ -77,11 +77,21 @@ def main():
     install(args.apk)
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
-        if args.suite in ("app-links", "performance"):
+        if args.suite in ("app-links", "performance", "file-handoff"):
             run("LocalAgentAppLinkSmoke", "verify", "links")
         if args.mika_apk:
             run("LocalAgentMikaLocalReadSmoke",
                 "verify" if mika_upgrade_mode == "local" else "legacy_verify", "localRead")
+    if args.suite == "file-handoff":
+        run("LocalAgentFileHandoffSmoke")
+        run("LocalAgentTextPreviewSmoke")
+        run("LocalAgentAppsSmoke")
+        run("LocalAgentQueueSmoke")
+        run("LocalAgentQueueSmoke", "seed", "queue")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentQueueSmoke", "verify", "queue")
+        run("LocalAgentAppLinkSmoke")
+        return
     if args.suite == "performance":
         run("LocalAgentPerformanceSmoke")
         run("LocalAgentNetworkSmoke")
@@ -141,6 +151,8 @@ def main():
     run("LocalAgentModelRolesSmoke", "verify", "roles")
     run("LocalAgentDeviceSmoke")
     run("LocalAgentPerformanceSmoke")
+    run("LocalAgentFileHandoffSmoke")
+    run("LocalAgentTextPreviewSmoke")
     if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
         subprocess.run([sys.executable, str(Path(__file__).with_name("local-agent-ui") / "test-network-diagnostics.py"),
                         "--adb", args.adb, "--serial", args.serial,

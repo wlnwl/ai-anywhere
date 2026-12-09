@@ -25,6 +25,11 @@ public final class LocalAgentLifecycleTest {
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
     }
     private static void performanceCancellation() throws Exception {
+        check(LocalAgentTools.fileTarget(new JSONObject().put("package", "sample.receiver")).equals("sample.receiver"), "file tools accept only a target package, not a file chosen by the model");
+        for (JSONObject args : new JSONObject[]{new JSONObject(), new JSONObject().put("package", 7), new JSONObject().put("package", "sample.receiver").put("uri", "content://private/file"), new JSONObject().put("package", "sample.receiver").put("profile", "work")}) {
+            boolean rejected = false; try { LocalAgentTools.fileTarget(args); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "model-supplied file source or cross-profile override is rejected before picker");
+        }
         for (String focus : LocalAgentToolCatalog.PERFORMANCE_FOCUS)
             check(focus.equals(LocalAgentTools.performanceFocus(new JSONObject().put("focus", focus))), "performance focus uses exact known values");
         for (JSONObject args : new JSONObject[]{new JSONObject(), new JSONObject().put("focus", 1), new JSONObject().put("focus", "cpu"), new JSONObject().put("focus", "memory").put("duration", "999")}) {

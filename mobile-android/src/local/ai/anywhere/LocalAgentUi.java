@@ -47,6 +47,8 @@ final class LocalAgentUi {
     private final LocalAgentAppsUi appsUi;
     private final LocalAgentNetworkUi networkUi;
     private final LocalAgentMikaUi mikaUi;
+    private final LocalAgentFileShareUi fileShareUi;
+    private LocalAgentTextPreviewUi textPreview;
     private final LocalAgentTools tools;
     private final LocalAgentCheckpoint checkpoints;
     private final LocalAgentQueue queue;
@@ -97,6 +99,7 @@ final class LocalAgentUi {
         appsUi = new LocalAgentAppsUi(activity);
         networkUi = new LocalAgentNetworkUi(activity);
         mikaUi = new LocalAgentMikaUi(activity);
+        fileShareUi = new LocalAgentFileShareUi(activity);
         tools = new LocalAgentTools(activity);
         checkpoints = new LocalAgentCheckpoint(activity);
         queue = new LocalAgentQueue(activity);
@@ -255,6 +258,12 @@ final class LocalAgentUi {
         if(input==null)return;
         if(LocalAgentMikaUi.matches(input.getText().toString())){openMikaTasks(input.getText().toString());return;}
         String text = input.getText().toString().trim();
+        LocalAgentFileQuery.Request fileRequest = LocalAgentFileQuery.parse(text);
+        if (fileRequest != null) {
+            try {
+                if (fileRequest.explicit || LocalAgentFileQuery.local(fileRequest, credentials.load() != null)) { openFileHandoff(fileRequest); return; }
+            } catch (Exception unavailable) { banner("模型配置无法读取，尚未选择或交接文件。草稿已保留。", true); return; }
+        }
         LocalAgentAppLinkQuery.Request appLink = LocalAgentAppLinkQuery.parse(text);
         if (appLink != null) { openAppLink(appLink); return; }
         if (MikaTaskQuery.match(text) != MikaTaskQuery.Kind.NONE && selectedImage == null && imageRead == null) {
@@ -276,6 +285,12 @@ final class LocalAgentUi {
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
     private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+        LocalAgentFileQuery.Request fileRequest = LocalAgentFileQuery.parse(draft);
+        if (fileRequest != null && fileRequest.explicit) {
+            if (claim == null) openFileHandoff(fileRequest);
+            else banner("文件快捷命令请在当前对话中亲自选择，不从队列自动执行。队列已暂停。", true);
+            return false;
+        }
         if (LocalAgentMikaUi.matches(draft)) {
             if (claim == null) openMikaTasks(draft);
             else banner("Mika 任务不能从队列执行。请在当前对话中输入 /Mika 查看；队列已暂停。", true);
@@ -574,6 +589,8 @@ final class LocalAgentUi {
         sheet.content.addView(activity.popupUi.actionLink("Mika 任务", "查看公开任务与答复。也可直接问“Mika 最后一个任务怎么样？”；未配置模型时仅在本机预览。", () -> { sheet.dismiss(); openMikaTasks("/Mika"); }));
         sheet.content.addView(activity.popupUi.actionLink("连接 Mika", "保存或验证这部手机上的 Mika 连接", () -> { sheet.dismiss(); activity.mikaControl.openHistorySettings(); }));
         sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览后交接文字与 HTTPS 链接", () -> { sheet.dismiss(); appsUi.open(); }));
+        sheet.content.addView(activity.popupUi.actionLink("分享或打开文件", "只选一个本机文件，核对目标与真实类型后交接", () -> { sheet.dismiss(); openFileActions(); }));
+        sheet.content.addView(activity.popupUi.actionLink("查看文本或日志", "本机预览，选中的摘录追加到草稿后再决定是否发送", () -> { sheet.dismiss(); openTextPreview(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
@@ -610,6 +627,41 @@ final class LocalAgentUi {
         if (dialog == null || !dialog.isShowing() || sessionId.equals(deletingSession)) return;
         Dialog owner = dialog; String id = sessionId;
         networkUi.open(() -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession), this::networkReceipt);
+    }
+    private void openFileActions() {
+        DialogUi.Sheet menu = sheet("设备工具", "分享或打开文件", "先用系统选择器选一个文件，再选择当前资料中支持这个文件类型的应用。不会把文件内容发给模型。");
+        menu.content.addView(activity.popupUi.actionLink("分享一个文件", null, () -> { menu.dismiss(); openFileHandoff(new LocalAgentFileQuery.Request("", LocalAgentFileShare.Mode.SHARE, true)); }));
+        menu.content.addView(activity.popupUi.actionLink("用应用打开文件", null, () -> { menu.dismiss(); openFileHandoff(new LocalAgentFileQuery.Request("", LocalAgentFileShare.Mode.OPEN, true)); }));
+        menu.setSecondary("取消", menu::dismiss); menu.show();
+    }
+    private void openFileHandoff(LocalAgentFileQuery.Request request) {
+        if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession)) return;
+        if (running || center.isRunning(sessionId)) { banner("请等当前任务结束后再选择文件。草稿已保留。", false); return; }
+        if (request.workProfile) { banner("文件交接只支持当前资料，不会改用工作应用的个人副本。草稿已保留。", true); return; }
+        queueUi.pause(); Dialog owner = dialog; String id = sessionId;
+        java.util.function.BooleanSupplier current = () -> dialog == owner && owner.isShowing() && id.equals(sessionId) && !id.equals(deletingSession);
+        fileShareUi.open(request.query, false, request.mode, current, receipt -> {
+            if (!current.getAsBoolean()) return;
+            addRow("status", receipt); save(); render(); banner(receipt, false);
+        });
+    }
+    private void openTextPreview() {
+        if (dialog == null || !dialog.isShowing() || input == null || sessionId.equals(deletingSession)) return;
+        if (textPreview != null) textPreview.close();
+        Dialog owner = dialog; String id = sessionId;
+        textPreview = new LocalAgentTextPreviewUi(activity, excerpt -> {
+            if (dialog != owner || !owner.isShowing() || !id.equals(sessionId) || input == null || id.equals(deletingSession)) return;
+            try { fill(appendExcerpt(input.getText().toString(), excerpt)); save(); banner("摘录已追加到可编辑草稿，尚未发送。", false); }
+            catch (IllegalArgumentException tooLong) { banner(tooLong.getMessage(), true); }
+        });
+        textPreview.open();
+    }
+    static String appendExcerpt(String draft, String excerpt) {
+        if (excerpt == null || excerpt.isEmpty()) return draft;
+        if (excerpt.length() > 32000) throw new IllegalArgumentException("所选摘录超过 32000 字符，请缩小选取范围。原草稿未改变。");
+        String result = draft + (draft.isEmpty() ? "" : "\n\n") + excerpt;
+        if (result.length() > 64000) throw new IllegalArgumentException("追加后草稿超过 64000 字符，请先整理草稿。原内容未改变。");
+        return result;
     }
     private void openAppLink(LocalAgentAppLinkQuery.Request request) {
         if (dialog == null || !dialog.isShowing() || !activity.foreground || sessionId.equals(deletingSession)) return;
@@ -1027,15 +1079,17 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { mikaUi.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { fileShareUi.close(); if(textPreview!=null)textPreview.close(); mikaUi.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
-    void pause() { queueUi.pause(); mikaUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
-    void resume() { tools.onResume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
+    void pause() { queueUi.pause(); fileShareUi.pause(); mikaUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
+    void resume() { tools.onResume(); fileShareUi.resume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
     boolean onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         return tools.onRequestPermissionsResult(request, permissions, results);
     }
     boolean onActivityResult(int request, int result, Intent data) {
+        if (fileShareUi.onActivityResult(request, result, data)) return true;
+        if (textPreview != null && textPreview.onActivityResult(request, result, data)) return true;
         if (networkUi.onActivityResult(request, result, data)) return true;
         if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
         if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);
