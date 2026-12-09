@@ -208,33 +208,42 @@ final class LocalAgentUi {
         identity.addView(conversationHeading);
         identity.addView(text("手机 Agent · 本机", 12, palette.muted));
         header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button tasks = pill("任务", this::openTaskCenter); tasks.setContentDescription("打开手机任务中心"); header.addView(tasks);
+        Button tasks = pill("任务", this::openTaskCenter); tasks.setContentDescription("打开手机任务中心");
+        LinearLayout.LayoutParams tasksLp = new LinearLayout.LayoutParams(-2, -2); tasksLp.setMarginEnd(dp(6));
+        header.addView(tasks, tasksLp);
         header.addView(pill("对话", this::openSessions));
-        panel.addView(header);
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, -2); headerLp.bottomMargin = dp(8);
+        panel.addView(header, headerLp);
 
         LinearLayout options = new LinearLayout(activity);
         options.setGravity(Gravity.CENTER_VERTICAL);
-        options.addView(pill("新建", this::newChat));
+        LinearLayout.LayoutParams optGap = new LinearLayout.LayoutParams(-2, -2); optGap.setMarginEnd(dp(6));
+        options.addView(pill("新建", this::newChat), new LinearLayout.LayoutParams(optGap));
         modelButton = pill("模型设置", this::openModelSettings);
         modelButton.setSingleLine();
         modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         skillsButton = pill("技能与知识", this::openSkills);
-        modelButton.setMaxWidth(dp(180));
-        options.addView(modelButton, new LinearLayout.LayoutParams(-2, -2));
-        options.addView(pill("设备工具", this::openTools), new LinearLayout.LayoutParams(-2, -2));
+        modelButton.setMaxWidth(dp(196));
+        options.addView(modelButton, new LinearLayout.LayoutParams(optGap));
+        options.addView(pill("设备工具", this::openTools), new LinearLayout.LayoutParams(optGap));
         queueButton=pill("队列",queueUi::open); queueButton.setContentDescription("打开本机消息队列");
         options.addView(queueButton,new LinearLayout.LayoutParams(-2,-2));
         HorizontalScrollView optionsScroll=new HorizontalScrollView(activity); optionsScroll.setHorizontalScrollBarEnabled(false); optionsScroll.setFillViewport(true);
-        optionsScroll.addView(options,new HorizontalScrollView.LayoutParams(-2,-2));panel.addView(optionsScroll);
+        optionsScroll.addView(options,new HorizontalScrollView.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams scrollOptLp = new LinearLayout.LayoutParams(-1, -2); scrollOptLp.bottomMargin = dp(6);
+        panel.addView(optionsScroll, scrollOptLp);
         LinearLayout knowledge = new LinearLayout(activity);
         memoryButton = pill("记忆与资料", this::openMemory);
-        knowledge.addView(skillsButton, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout.LayoutParams skillLp = new LinearLayout.LayoutParams(0, -2, 1f); skillLp.setMarginEnd(dp(6));
+        knowledge.addView(skillsButton, skillLp);
         knowledge.addView(memoryButton, new LinearLayout.LayoutParams(0, -2, 1f));
-        panel.addView(knowledge);
+        LinearLayout.LayoutParams knowLp = new LinearLayout.LayoutParams(-1, -2); knowLp.bottomMargin = dp(6);
+        panel.addView(knowledge, knowLp);
         status = text("", 12, palette.muted);
-        status.setPadding(dp(8), dp(7), dp(8), dp(7));
+        status.setPadding(dp(12), dp(8), dp(12), dp(8));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        panel.addView(status);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2); statusLp.bottomMargin = dp(4);
+        panel.addView(status, statusLp);
         recoveryPanel = new LinearLayout(activity); recoveryPanel.setOrientation(LinearLayout.VERTICAL);
         recoveryText = text("", 13, palette.muted); recoveryText.setPadding(dp(8), dp(4), dp(8), dp(4));
         recoveryPanel.addView(recoveryText);
@@ -262,14 +271,15 @@ final class LocalAgentUi {
         imageLabel = text("", 12, palette.muted); imageRow.addView(imageLabel, new LinearLayout.LayoutParams(0, -2, 1f));
         imageRow.addView(pill("移除图片", () -> { draftRevision++; clearImage(); updateModelLabel(); }));
         attachments.addView(imageRow, new LinearLayout.LayoutParams(0, -2, 1f));
-        panel.addView(attachments);
+        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.topMargin = dp(4); attLp.bottomMargin = dp(6);
+        panel.addView(attachments, attLp);
         imageRow.setVisibility(View.GONE);
         LinearLayout composer = new LinearLayout(activity);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(12), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);
         input = new EditText(activity);
-        input.setTextColor(palette.text); input.setHintTextColor(palette.hint); input.setTextSize(16);
+        input.setTextColor(palette.text); input.setHintTextColor(palette.tertiary); input.setTextSize(16);
         input.setHint("问这部手机，或告诉 Agent 要做什么…");
         input.setBackground(null); input.setMinLines(1); input.setMaxLines(5);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -280,7 +290,9 @@ final class LocalAgentUi {
         input.setText(session.optString("draft"));
         input.setSelection(input.length());
         composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
-        composer.addView(pill("语音", this::voice));
+        Button voiceBtn = pill("语音", this::voice);
+        LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(-2, -2); voiceLp.setMarginEnd(dp(6));
+        composer.addView(voiceBtn, voiceLp);
         send = ChatSurfaceUi.createSendButton(activity, palette, this::send);
         send.setContentDescription("发送给手机 Agent");
         composer.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
@@ -437,7 +449,14 @@ final class LocalAgentUi {
             }
             catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); if(claim==null)openModelSettings(); return false; }
             if (config == null) {
-                banner("这条消息需要模型。配置后再发送，草稿已保留。", false); if(claim==null)openModelSettings(); return false;
+                if (claim == null && activity.localAgentRelay.isConnected()) {
+                    banner("请点选一个 AI Anywhere 线上模型即可发送，草稿已保留。", false);
+                    modelProfiles.openRelayPicker();
+                } else {
+                    banner("这条消息需要模型。可选用 AI Anywhere 线上模型或手动配置，草稿已保留。", false);
+                    if (claim == null) openModelSettings();
+                }
+                return false;
             }
             if(claim!=null && !claim.item.matches(config)){banner("模型配置已改变，队列已暂停；没有发送到其他服务。",true);return false;}
         }
@@ -514,7 +533,8 @@ final class LocalAgentUi {
             }, "local-agent-sample");
             sampling.start();
         } else {
-            call = new LocalAgentRunner(config, turnTools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision,claim,""), checkpoints, activeSession, text);
+            call = new LocalAgentRunner(config, turnTools, activity.localAgentRelay.transport())
+                    .run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision,claim,""), checkpoints, activeSession, text);
         }
         return true;
     }
@@ -657,7 +677,7 @@ final class LocalAgentUi {
         running = true; long activeRun = ++runId; String activeSession = sessionId;
         put(session, "pending", true); addRow("status", "继续上次任务，使用已保存的实际结果。");
         save(); render(); updateControls(); banner("正在恢复上次任务…", false);
-        call = new LocalAgentRunner(config, turnTools).resume(recovery,
+        call = new LocalAgentRunner(config, turnTools, activity.localAgentRelay.transport()).resume(recovery,
                 listener(activeRun, activeSession, "", null, -1,null,queueReceipt), checkpoints);
     }
     private void copyTask() {
@@ -904,12 +924,20 @@ final class LocalAgentUi {
         modelProfiles.openActiveEditor();
     }
 
+    void onRelayStateChanged() {
+        if (dialog != null && dialog.isShowing()) {
+            updateModelLabel();
+            if (transcript.length() == 0) render();
+        }
+    }
+
     private void updateModelLabel() {
         if (modelButton == null) return;
         try {
             LocalAgentCredentials.Snapshot models = credentials.snapshot();
             LocalAgentCredentials.Profile profile = models.active();
-            modelButton.setText(profile == null ? "配置模型" : profile.name);
+            boolean relayReady = activity.localAgentRelay.isConnected();
+            modelButton.setText(profile == null ? (relayReady ? "选用 AI Anywhere" : "配置模型") : profile.name);
             modelButton.setContentDescription(profile == null ? "配置模型" : "模型设置，" + profile.name + "，" + profile.config.model);
             if (selectedImage != null) {
                 LocalAgentCredentials.Profile visual = models.vision();
@@ -918,7 +946,13 @@ final class LocalAgentUi {
                 String selection = selectedImage.pageNumbers.isEmpty() ? first.width + " × " + first.height : selectedImage.label();
                 imageLabel.setText(selection + "\n" + destination);
                 if (!running) banner(destination, false);
-            } else if (!running) banner(profile == null ? "可直接查询手机状态；自由对话请先配置模型。" : "当前模型 · " + profile.config.model, false);
+            } else if (!running) {
+                String statusText = profile == null
+                        ? (relayReady ? "可直接查询手机状态；点「选用 AI Anywhere」即可免 Key 自由对话。" : "可直接查询手机状态；自由对话请先选用 AI Anywhere 模型或手动配置。")
+                        : (profile.config.isRelay() ? "AI Anywhere 中继 · " : "当前模型 · ") + profile.config.model;
+                banner(statusText, false);
+            }
+            if (transcript.length() == 0 && rows != null) render();
         } catch (Exception error) {
             if (selectedImage != null) imageLabel.setText(selectedImage.label() + "\n无法读取图片模型配置");
             modelButton.setText("重新配置模型");
@@ -1153,19 +1187,44 @@ final class LocalAgentUi {
         if (rows == null) return;
         rows.removeAllViews();
         if (transcript.length() == 0) {
-            TextView intro = text("在这部手机上开始\n\n无需选择电脑。你可以先查询实际内存、存储、电池和温度；配置模型后再自由对话和使用设备工具。\n\n聊天记录保存在本机。配置模型后，发送的内容与选中的知识会交给该模型服务处理。", 16, palette.muted);
-            intro.setPadding(dp(10), dp(20), dp(10), dp(16)); rows.addView(intro);
-            rows.addView(pill("这台手机还剩多少内存", () -> fill("这台手机还剩多少内存")));
+            boolean hasModel = false;
+            try { hasModel = credentials.snapshot().active() != null; } catch (Exception ignored) { }
+            boolean relayConnected = activity.localAgentRelay.isConnected();
+            TextView title = text("在这部手机上开始", 22, palette.text);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setLetterSpacing(DesignTokens.TRACKING_HEADLINE);
+            title.setPadding(dp(6), dp(22), dp(6), dp(6));
+            rows.addView(title);
+            String introCopy = hasModel
+                    ? "已就绪。可直接自由对话、查询本机状态，或调用手机设备工具。聊天记录仅保存在本机。"
+                    : relayConnected
+                        ? "无需手填 API Key，点下方按钮即可直接使用已连接的 AI Anywhere 线上模型；也可离线查询本机内存、存储、电池和温度。"
+                        : "无需选择电脑。你可以直接离线查询本机状态；登录 AI Anywhere 后即可一键使用线上模型，无需手填 API Key。";
+            TextView intro = text(introCopy, 14.5f, palette.muted);
+            intro.setLineSpacing(dp(4), 1.04f);
+            intro.setPadding(dp(6), 0, dp(6), dp(16));
+            rows.addView(intro);
+            if (!hasModel) {
+                Button quickRelay = ChatSurfaceUi.pillButton(activity, palette,
+                        relayConnected ? "一键选用 AI Anywhere 线上模型" : "登录 AI Anywhere 直接使用模型",
+                        true, false,
+                        relayConnected ? modelProfiles::openRelayPicker : activity::connection);
+                LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(-1, dp(46));
+                ctaLp.bottomMargin = dp(10);
+                rows.addView(quickRelay, ctaLp);
+            }
+            Button sample = pill("这台手机还剩多少内存", () -> fill("这台手机还剩多少内存"));
+            rows.addView(sample, new LinearLayout.LayoutParams(-2, -2));
         }
         for (int i = 0; i < transcript.length(); i++) {
             JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
             String role = item.optString("role"), value = item.optString("text");
             if ((role.equals("event") || role.equals("tool")) && !activity.showFullProcess()) continue;
             boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
-            TextView body = text(value, event ? 12 : 16, own ? palette.onAccent : error ? palette.error : event ? palette.muted : palette.text);
+            TextView body = text(value, event ? 12 : 16, own ? palette.userText : error ? palette.error : event ? palette.muted : palette.text);
             body.setTextIsSelectable(true); body.setLineSpacing(dp(3), 1.03f); body.setPadding(dp(14), dp(11), dp(14), dp(11));
             if (!event) body.setBackground(ChatSurfaceUi.bubble(activity, palette, own));
-            if (!event && !error) ReplyText.applyLinks(activity, body, value, own ? palette.onAccent : palette.text);
+            if (!event && !error) ReplyText.applyLinks(activity, body, value, own ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
             LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
             if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
             rows.addView(body, layout);

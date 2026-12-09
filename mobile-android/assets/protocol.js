@@ -4722,7 +4722,8 @@ directional-keys`),
   }
   var chatActions = {
     direct: ["direct.channels", "direct.history", "direct.send"],
-    research: ["collab.list", "collab.room.send", "collab.createProject", "collab.configureMember"]
+    research: ["collab.list", "collab.room.send", "collab.createProject", "collab.configureMember"],
+    phoneAgent: ["phoneAgent.models", "phoneAgent.complete"]
   };
   function chatRequest(area, action, payload, requestId, accountId, origin) {
     const fields = { requestId, action, teamAccountId, channelId: payload?.channelId };
@@ -4737,12 +4738,12 @@ directional-keys`),
     }
     const wireId = "native-chat-" + ++chatSequence;
     const expire = () => chatResponses.get(wireId)?.();
-    const timer = setTimeout(expire, 2e4);
+    const timer = setTimeout(expire, action === "phoneAgent.complete" ? 125e3 : 2e4);
     chatResponses.set(wireId, (frame) => {
       clearTimeout(timer);
       chatResponses.delete(wireId);
       const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
-      const sameAccount = action === "direct.channels" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
+      const sameAccount = action === "direct.channels" || action === "phoneAgent.models" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
       if (frame?.ok && sameAccount) {
         emit(responseType, { ...fields, ok: true, data: frame.data });
       } else {
@@ -5078,6 +5079,7 @@ directional-keys`),
   };
   globalThis.directRequest = chatRequest.bind(null, "direct");
   globalThis.researchRequest = chatRequest.bind(null, "research");
+  globalThis.phoneAgentRequest = chatRequest.bind(null, "phoneAgent");
   globalThis.researchRecipients = researchRecipients;
   globalThis.setForeground = (active) => {
     const previous = watchIds();

@@ -72,7 +72,9 @@ final class LocalAgentModelRolesUi {
         }));
         if (state.profiles.isEmpty()) picker.content.addView(activity.popupUi.label("还没有已保存的配置。请先在模型设置中添加并保存配置，再选择分工。"));
         for (LocalAgentCredentials.Profile profile : state.profiles) {
-            View row = activity.popupUi.actionLink(profile.name, profile.config.model + "\n" + java.net.URI.create(profile.config.endpoint).getAuthority(), () -> {
+            String sub = (profile.config.isRelay() ? "AI Anywhere 中继 · " : "") + profile.config.model
+                    + "\n" + java.net.URI.create(profile.config.endpoint).getAuthority();
+            View row = activity.popupUi.actionLink(profile.name, sub, () -> {
                 if (!live(picker) || !parent.dialog.isShowing()) return;
                 if (vision) selected.visionId = profile.id; else selected.mainId = profile.id;
                 picker.dismiss(); render.run();

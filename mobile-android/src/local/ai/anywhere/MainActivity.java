@@ -27,6 +27,7 @@ public class MainActivity extends Activity {
  ChatDiagnosticSession diagnosticSession;
  // Legacy UI classes remain source-compatible; ordinary startup never creates or contacts Mika.
  MikaAppControl mikaControl;
+ LocalAgentRelay localAgentRelay;
  LocalAgentUi localAgentUi;
  NativeWorkspaces workspaces;
  volatile DiagnosticScreenshot diagnosticScreenshot;
@@ -93,6 +94,7 @@ public class MainActivity extends Activity {
    palette = AppPalette.read(this);
    popupUi = new DialogUi(this, palette);
    diagnosticSession = new ChatDiagnosticSession(this);
+   localAgentRelay = new LocalAgentRelay(this);
    localAgentUi = new LocalAgentUi(this);
    workspaces = new NativeWorkspaces(this);
    RoutineScheduler.restore(this);
@@ -237,7 +239,7 @@ public class MainActivity extends Activity {
    composer = new LinearLayout(this);
    composer.setOrientation(LinearLayout.VERTICAL);
    composer.setPadding(dp(10), dp(8), dp(8), dp(8));
-   composer.setElevation(dp(1));
+   composer.setElevation(0f);
    images = new ImageComposer(this);
    if (b != null) images.pickerScope = b.getString("imagePickerScope");
    composer.addView(images.chip);
@@ -257,7 +259,7 @@ public class MainActivity extends Activity {
    modelSlot.addView(modelButton, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
    composerMeta.addView(modelSlot, new LinearLayout.LayoutParams(0, -2, 1f));
 
-   promptsButton = button("✦ 指令", this::openQuickPrompts);
+   promptsButton = button("指令", this::openQuickPrompts);
    promptsButton.setContentDescription("快捷指令");
    promptsButton.setTooltipText("快捷指令");
    promptsButton.setTextSize(12.5f);
@@ -423,7 +425,7 @@ public class MainActivity extends Activity {
    android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
    shape.setColor(color);
    shape.setCornerRadius(dp(radius));
-   shape.setStroke(dp(1), palette.softBorder);
+   shape.setStroke(dp(DesignTokens.STROKE_RIM_DP), palette.rim);
    return shape;
  }
 
@@ -446,7 +448,7 @@ public class MainActivity extends Activity {
    view.setMinHeight(dp(48));
    view.setMinimumWidth(0);
    view.setPadding(dp(12), dp(10), dp(12), dp(10));
-   view.setStateListAnimator(null);
+   DesignTokens.attachPressScale(view);
    LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
    layout.setMargins(dp(3), dp(5), dp(3), dp(5));
    view.setLayoutParams(layout);
@@ -457,7 +459,7 @@ public class MainActivity extends Activity {
 
  private void styleButton(Button view) {
    view.setTextColor(palette.text);
-   view.setBackground(buttonSurface(palette.buttonSurface, 20));
+   view.setBackground(buttonSurface(palette.panelStrongSurface, DesignTokens.RADIUS_PILL));
  }
 
  private Button iconButton(String label, Runnable action) {
@@ -480,33 +482,24 @@ public class MainActivity extends Activity {
  }
 
  private void setSendPressFeedback() {
-   if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
-   android.animation.StateListAnimator feedback = new android.animation.StateListAnimator();
-   feedback.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, sendScale(.97f));
-   feedback.addState(new int[]{}, sendScale(1f));
-   sendButton.setStateListAnimator(feedback);
- }
-
- private android.animation.ObjectAnimator sendScale(float scale) {
-   android.animation.ObjectAnimator motion = android.animation.ObjectAnimator.ofPropertyValuesHolder(sendButton,
-       android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
-       android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale));
-   motion.setDuration(120);
-   motion.setInterpolator(new android.view.animation.PathInterpolator(.23f, 1f, .32f, 1f));
-   return motion;
+   DesignTokens.attachPressScale(sendButton);
  }
 
  private void styleSendButton() {
    boolean enabled = sendButton.isEnabled();
-   sendButton.setBackground(buttonSurface(enabled ? palette.accent : palette.buttonSurface, 22));
-   setIcon(sendButton, UiIcon.Shape.SEND, enabled ? palette.onAccent : palette.hint, 22);
+   int fill = enabled ? palette.primaryCtaFill : palette.panelSurface;
+   int stroke = enabled ? android.graphics.Color.TRANSPARENT : palette.rim;
+   sendButton.setBackground(ChatSurfaceUi.ripple(this, palette, fill, stroke, DesignTokens.RADIUS_PILL));
+   setIcon(sendButton, UiIcon.Shape.SEND, enabled ? palette.primaryCtaInk : palette.tertiary, 22);
  }
 
  private void styleComposer() {
    boolean focused = draft.hasFocus();
-   android.graphics.drawable.GradientDrawable shape = surface(palette.cardSurface, 24);
-   shape.setStroke(dp(1), focused ? palette.accent : palette.border);
-   composer.setBackground(shape);
+   composer.setElevation(0f);
+   composer.setBackground(ChatSurfaceUi.rounded(this,
+       focused ? palette.panelStrongSurface : palette.panelSurface,
+       focused ? palette.glowRim : palette.rim,
+       DesignTokens.RADIUS_PANEL));
  }
 
  private void updateDeviceIndicator() {
@@ -529,72 +522,70 @@ public class MainActivity extends Activity {
  }
 
  private void styleHeaderButton(Button view, boolean primary) {
-   android.graphics.drawable.GradientDrawable fill = surface(
-       primary ? palette.accent : palette.headerButtonSurface, 22);
-   fill.setStroke(dp(1), primary ? palette.accent : palette.headerButtonBorder);
-   int rippleColor = primary ? (palette.onAccent & 0x00ffffff) | 0x26000000 : palette.ripple;
+   android.graphics.drawable.GradientDrawable fill = ChatSurfaceUi.rounded(this,
+       primary ? palette.primaryCtaFill : palette.panelSurface,
+       primary ? android.graphics.Color.TRANSPARENT : palette.rim,
+       DesignTokens.RADIUS_PILL);
+   int rippleColor = primary ? (palette.primaryCtaInk & 0x00ffffff) | 0x26000000 : palette.ripple;
    view.setBackgroundTintList(null);
    view.setBackground(new android.graphics.drawable.RippleDrawable(
        android.content.res.ColorStateList.valueOf(rippleColor), fill, null));
+   DesignTokens.attachPressScale(view);
  }
 
  private void applyPalette(AppPalette choice) {
    palette = choice;
    popupUi.setPalette(choice);
-   int padH = dp(choice.compact ? 10 : 14);
+   int padH = dp(choice.compact ? DesignTokens.SPACE_MARGIN_COMPACT : DesignTokens.SPACE_MARGIN);
    root.setPadding(padH, dp(choice.compact ? 4 : 6), padH, dp(choice.compact ? 6 : 10));
    status.setPadding(dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7),
        dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7));
-   canvas.setBackground(new android.graphics.drawable.GradientDrawable(
-       android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-       new int[]{choice.canvasStart, choice.canvasEnd}));
+   canvas.setBackground(DesignTokens.canvasBackground(choice));
    choice.applySystemBars(getWindow());
    colorHistory(appTitle);
    status.setTextColor(choice.muted);
-   android.graphics.drawable.GradientDrawable statusBackground = surface(choice.statusSurface, 12);
-   statusBackground.setStroke(0, android.graphics.Color.TRANSPARENT);
-   status.setBackground(statusBackground);
-   approvalTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.softBorder, 12));
-   approvalTasksButton.setTextColor(choice.selectedMuted);
-   runningTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 12));
+   status.setBackground(ChatSurfaceUi.rounded(this, choice.panelSurface, choice.divider, DesignTokens.RADIUS_ICON_TILE));
+   approvalTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.well, choice.glowRim, DesignTokens.RADIUS_PILL));
+   approvalTasksButton.setTextColor(choice.isObsidianMist ? choice.text : choice.selectedMuted);
+   runningTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    runningTasksButton.setTextColor(choice.text);
-   localAgentButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 16));
+   localAgentButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    localAgentButton.setTextColor(choice.text);
    approvalStatus.setTextColor(choice.accent);
-   imageButton.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 12));
-   imageButton.setTextColor(choice.muted); images.label.setTextColor(choice.text);
+   imageButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
+   imageButton.setTextColor(choice.iconTint); images.label.setTextColor(choice.text);
    images.remove.setTextColor(choice.muted);
    styleHeaderButton(sessionsButton, false);
-   setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
-   deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
+   setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.iconTint, 22);
+   deviceControl.setBackground(ChatSurfaceUi.ripple(this, choice, android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_ICON_TILE));
    deviceLabel.setTextColor(choice.muted);
-   assistantsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 18));
+   assistantsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    assistantsButton.setTextColor(choice.text);
-   workspaceButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 18));
-   workspaceButton.setTextColor(choice.selectedMuted);
+   workspaceButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.well, choice.glowRim, DesignTokens.RADIUS_PILL));
+   workspaceButton.setTextColor(choice.isObsidianMist ? choice.text : choice.selectedMuted);
    displayedDeviceState = "";
    updateDeviceIndicator();
    styleHeaderButton(moreButton, false);
-   setIcon(moreButton, UiIcon.Shape.MORE, choice.text, 22);
+   setIcon(moreButton, UiIcon.Shape.MORE, choice.iconTint, 22);
    styleComposer();
    draft.setTextColor(choice.text);
-   draft.setHintTextColor(choice.hint);
+   draft.setHintTextColor(choice.tertiary);
    draft.setHighlightColor(choice.highlight);
    if (Build.VERSION.SDK_INT >= 29) {
      android.graphics.drawable.GradientDrawable cursor = new android.graphics.drawable.GradientDrawable();
-     cursor.setColor(choice.accent);
+     cursor.setColor(choice.glow);
      cursor.setSize(dp(2), dp(24));
      draft.setTextCursorDrawable(cursor);
    }
    styleSendButton();
    modelButton.setTextColor(choice.text);
-   modelButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.buttonSurface, choice.border, 18));
-   styleButton(shellButton);
-   shellButton.setBackground(buttonSurface(choice.buttonSurface, 22));
-   setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.muted, 22);
+   modelButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
+   shellButton.setTextColor(choice.text);
+   shellButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
+   setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.iconTint, 22);
    if (promptsButton != null) {
-     promptsButton.setTextColor(choice.accent);
-     promptsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.softBorder, 18));
+     promptsButton.setTextColor(choice.text);
+     promptsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    }
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
@@ -745,7 +736,7 @@ public class MainActivity extends Activity {
    }
    String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_WARM, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_ALABASTER };
    String[] titles = { "黑曜深邃", "暖炭柔暗", "晴空冰晶", "暖玉素笺" };
-   String[] details = { "OLED 纯黑深邃 · 冷静高对比", "低蓝光暖炭 · 夜间护眼", "日光通透冰蓝 · 清爽聚焦", "纸感柔和暖玉 · 长时间阅读" };
+   String[] details = { "黑曜冷雾 · 霜玻璃微光", "低蓝光暖炭 · 夜间护眼", "冰川浅雾 · 通透冷白玻璃", "纸感柔和暖玉 · 长时间阅读" };
    for (int i = 0; i < presets.length; i++) {
      String presetId = presets[i];
      sheet.content.addView(popupUi.actionCard(titles[i], details[i], presetId.equals(palette.preset), () -> {
@@ -821,28 +812,19 @@ public class MainActivity extends Activity {
            palette.assistantBubble, palette.text, palette.accent, palette.secondaryAccent));
        return;
      }
-     int color = tone == HistoryTone.USER_TEXT ? palette.onAccent
-         : tone == HistoryTone.USER_META ? 0xd9ffffff
+     int color = tone == HistoryTone.USER_TEXT ? palette.userText
+         : tone == HistoryTone.USER_META ? palette.userMeta
          : tone == HistoryTone.ASSISTANT_LABEL ? ReplyColors.readable(palette.accent, palette.assistantBubble)
          : tone == HistoryTone.MUTED ? palette.muted
          : tone == HistoryTone.ACCENT ? palette.accent
          : tone == HistoryTone.ERROR ? palette.error : palette.text;
      label.setTextColor(color);
-     label.setLinkTextColor(tone == HistoryTone.USER_TEXT ? palette.onAccent : palette.accent);
+     label.setLinkTextColor(tone == HistoryTone.USER_TEXT
+         ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
    }
    if (tone == HistoryTone.USER_CARD || tone == HistoryTone.ASSISTANT_CARD) {
      boolean user = tone == HistoryTone.USER_CARD;
-     boolean rtl = getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-     float r = dp(19);
-     float tail = dp(6);
-     android.graphics.drawable.GradientDrawable bubble = new android.graphics.drawable.GradientDrawable();
-     bubble.setColor(user ? palette.userBubble : palette.assistantBubble);
-     boolean tailEnd = user != rtl;
-     bubble.setCornerRadii(tailEnd
-         ? new float[]{r, r, r, r, tail, tail, r, r}
-         : new float[]{r, r, r, r, r, r, tail, tail});
-     if (!user) bubble.setStroke(dp(1), palette.softBorder);
-     view.setBackground(bubble);
+     view.setBackground(ChatSurfaceUi.bubble(this, palette, user));
    }
    if (view instanceof ViewGroup) {
      ViewGroup container = (ViewGroup) view;
@@ -876,12 +858,14 @@ public class MainActivity extends Activity {
      if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
      if(type.equals("directResponse") || type.equals("directChanged")) { assistantChats.event(e); return; }
      if(type.equals("researchResponse") || type.equals("researchChanged")) { researchRoom.event(e); return; }
+     if(type.equals("phoneAgentResponse")) { localAgentRelay.event(e); return; }
      if(type.equals("taskInbox")) { taskInbox.receive(e); return; }
      if(type.equals("imageUploadProgress")){images.progress(e.optString("requestId"), e.optInt("percent"));return;}
      if(type.equals("status")){notice(e.optString("message"));return;}
      if(type.equals("teamRequired")&&isCurrentRelay(e)) {
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
        assistantChats.forgetAccount();
+       localAgentRelay.forgetAccount();
        invalidateRelay(); teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();
        if(sessionDrawer!=null)sessionDrawer.dismiss();
        if(actionsSheet!=null)actionsSheet.dismiss();
@@ -907,6 +891,8 @@ public class MainActivity extends Activity {
        taskInbox.authenticated(e.optString("teamAccountId"));
        assistantChats.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        researchRoom.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
+       localAgentRelay.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
+       if (localAgentUi != null) localAgentUi.onRelayStateChanged();
        teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
        phoneShellAccount = e.optString("teamAccountId", "");
        if (phoneShellAccount.isEmpty()) phoneShellAccount = teamUsername;
@@ -958,7 +944,7 @@ public class MainActivity extends Activity {
      if(type.equals("disconnected")||type.equals("error")) {
        if("relay".equals(e.optString("scope"))) {
          teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();dismissTeamDialog();
-         if(e.optInt("code")==4403&&isCurrentRelay(e)){assistantChats.forgetAccount();notifications.clear();notificationTarget=null;}
+         if(e.optInt("code")==4403&&isCurrentRelay(e)){assistantChats.forgetAccount();localAgentRelay.forgetAccount();notifications.clear();notificationTarget=null;}
          invalidateRelay();
          android.util.Log.i("AIAnywhere","relay unavailable code="+e.optInt("code")+" retrying="+e.optBoolean("retrying"));
        } else invalidateDeviceConnection();
@@ -1289,6 +1275,8 @@ public class MainActivity extends Activity {
    phoneShellAccount = "";
    assistantChats.disconnected();
    researchRoom.disconnected();
+   localAgentRelay.disconnected();
+   if (localAgentUi != null) localAgentUi.onRelayStateChanged();
    relayAuthenticated=false;inventory=new JSONArray();dismissDeviceSheet();invalidateDeviceConnection();
  }
 
@@ -1545,7 +1533,7 @@ public class MainActivity extends Activity {
      });
    }
    boolean rtl = getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-   int corner = dp(24);
+   int corner = dp(DesignTokens.RADIUS_PANEL_HERO);
    android.graphics.drawable.GradientDrawable panelSurface = surface(palette.sidebarSurface, 0);
    panelSurface.setCornerRadii(rtl
        ? new float[]{corner, corner, 0, 0, 0, 0, corner, corner}
@@ -1742,7 +1730,11 @@ public class MainActivity extends Activity {
    row.setMinimumHeight(dp(54));
    row.setFocusable(true);
    row.setSelected(selected);
-   row.setBackground(buttonSurface(selected ? palette.selectedSurface : palette.cardSurface, 14));
+   row.setBackground(ChatSurfaceUi.ripple(this, palette,
+       selected ? palette.well : palette.panelSurface,
+       selected ? palette.glowRim : palette.divider,
+       DesignTokens.RADIUS_ICON_TILE));
+   DesignTokens.attachPressScale(row);
    row.setOnClickListener(ignored -> open.run());
    row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
      @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -1776,10 +1768,10 @@ public class MainActivity extends Activity {
    if (selected) {
      TextView mark = text("✓", 13);
      mark.setTextIsSelectable(false);
-     mark.setTextColor(palette.onAccent);
+     mark.setTextColor(palette.primaryCtaInk);
      mark.setGravity(Gravity.CENTER);
      mark.setPadding(0, 0, 0, 0);
-     mark.setBackground(surface(palette.accent, 12));
+     mark.setBackground(ChatSurfaceUi.rounded(this, palette.primaryCtaFill, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_PILL));
      mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
      LinearLayout.LayoutParams markLayout = new LinearLayout.LayoutParams(dp(22), dp(22));
      markLayout.setMarginStart(dp(10));
@@ -2035,9 +2027,10 @@ public class MainActivity extends Activity {
  }
 
  private void styleWelcomeAction() {
-   welcomeAction.setTextColor(palette.onAccent);
+   welcomeAction.setTextColor(palette.primaryCtaInk);
    welcomeAction.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-   welcomeAction.setBackground(buttonSurface(palette.accent, 24));
+   welcomeAction.setBackground(ChatSurfaceUi.ripple(this, palette, palette.primaryCtaFill,
+       android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_PILL));
    if (secondaryWelcomeAction != null) styleButton(secondaryWelcomeAction);
  }
 
@@ -2134,7 +2127,8 @@ public class MainActivity extends Activity {
    if (reply) message.setTag(new ReplyText(value));
    else {
      if (user) message.setTag(HistoryTone.USER_TEXT);
-     ReplyText.applyLinks(this, message, value, user ? palette.onAccent : palette.accent);
+     ReplyText.applyLinks(this, message, value,
+         user ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
    }
    card.addView(message);
    if(!imagePath.isEmpty()) {
@@ -2540,7 +2534,7 @@ public class MainActivity extends Activity {
  void confirmTeamLogout() {
    DialogUi.Sheet sheet=popupUi.create("团队账号","退出 "+teamUsername+"？","此手机下次连接时需要重新登录。");
    sheet.setSecondary("取消",sheet::dismiss);
-   sheet.setPrimary("退出",()->{sheet.dismiss();assistantChats.forgetAccount();researchRoom.disconnected();js("teamSignOut()");});
+   sheet.setPrimary("退出",()->{sheet.dismiss();assistantChats.forgetAccount();localAgentRelay.forgetAccount();researchRoom.disconnected();js("teamSignOut()");});
    sheet.show();
  }
 
@@ -2645,6 +2639,7 @@ protected void onDestroy(){
  wechatMessages.close();
  if(workspaces!=null)workspaces.close();
  if(localAgentUi!=null)localAgentUi.close();
+ if(localAgentRelay!=null)localAgentRelay.destroy();
  OrganizerAccessibility.release(this);
  if(diagnosticSession!=null)diagnosticSession.clear();
  if(phoneQuerySheet!=null)phoneQuerySheet.dismiss();

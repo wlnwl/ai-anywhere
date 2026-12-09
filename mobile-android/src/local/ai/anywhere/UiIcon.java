@@ -21,7 +21,7 @@ final class UiIcon extends Drawable {
     UiIcon(Shape shape, int color) {
         this.shape = shape;
         paint.setColor(color);
-        paint.setStrokeWidth(1.75f);
+        paint.setStrokeWidth(DesignTokens.ICON_STROKE_PX);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
 

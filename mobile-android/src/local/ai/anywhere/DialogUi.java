@@ -61,7 +61,8 @@ final class DialogUi {
     }
 
     TextView label(String value) {
-        TextView label = text(value, 12, palette.muted);
+        TextView label = text(value, 11, palette.tertiary);
+        label.setLetterSpacing(DesignTokens.TRACKING_MICRO_CJK);
         label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
         layout.bottomMargin = dp(8);
@@ -72,7 +73,7 @@ final class DialogUi {
     EditText field(String hint, String value, boolean multi) {
         EditText input = new EditText(activity);
         input.setTextColor(palette.text);
-        input.setHintTextColor(palette.hint);
+        input.setHintTextColor(palette.tertiary);
         input.setTextSize(15);
         input.setHighlightColor(palette.highlight);
         input.setPadding(dp(14), dp(13), dp(14), dp(13));
@@ -88,11 +89,13 @@ final class DialogUi {
         }
         input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         StateListDrawable background = new StateListDrawable();
-        background.addState(new int[]{android.R.attr.state_focused}, rounded(palette.focusedSurface, palette.accent, 14));
-        background.addState(new int[]{}, rounded(palette.inputSurface, palette.border, 14));
+        background.addState(new int[]{android.R.attr.state_focused},
+                rounded(palette.panelStrongSurface, palette.glowRim, DesignTokens.RADIUS_ICON_TILE));
+        background.addState(new int[]{},
+                rounded(palette.panelSurface, palette.rim, DesignTokens.RADIUS_ICON_TILE));
         input.setBackground(background);
         if (Build.VERSION.SDK_INT >= 29) {
-            GradientDrawable cursor = rounded(palette.accent, Color.TRANSPARENT, 1);
+            GradientDrawable cursor = rounded(palette.glow, Color.TRANSPARENT, 1);
             cursor.setSize(dp(2), dp(24));
             input.setTextCursorDrawable(cursor);
         }
@@ -110,10 +113,12 @@ final class DialogUi {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(14), dp(12), dp(14), dp(12));
-        card.setMinimumHeight(dp(hasDetail ? 66 : 48));
+        card.setMinimumHeight(dp(hasDetail ? 66 : DesignTokens.SIZE_ROW_HEIGHT));
         card.setSelected(selected);
-        card.setBackground(ripple(rounded(selected ? palette.selectedSurface : palette.cardSurface,
-                selected ? palette.accent : palette.softBorder, 14), 14));
+        card.setBackground(ripple(rounded(selected ? palette.well : palette.panelSurface,
+                selected ? palette.glowRim : palette.divider, DesignTokens.RADIUS_ICON_TILE),
+                DesignTokens.RADIUS_ICON_TILE));
+        DesignTokens.attachPressScale(card);
         LinearLayout.LayoutParams cardLayout = new LinearLayout.LayoutParams(-1, -2);
         cardLayout.bottomMargin = dp(8);
         card.setLayoutParams(cardLayout);
@@ -121,6 +126,7 @@ final class DialogUi {
         LinearLayout copy = new LinearLayout(activity);
         copy.setOrientation(LinearLayout.VERTICAL);
         TextView heading = text(title, 15, palette.text);
+        heading.setLetterSpacing(DesignTokens.TRACKING_ROW_TITLE);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         copy.addView(heading, new LinearLayout.LayoutParams(-1, -2));
@@ -133,11 +139,11 @@ final class DialogUi {
             copy.addView(detail, detailLayout);
         }
         card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1f));
-        TextView check = text(selected ? "✓" : "", 14, palette.onAccent);
+        TextView check = text(selected ? "✓" : "", 14, palette.primaryCtaInk);
         check.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         check.setGravity(Gravity.CENTER);
-        GradientDrawable circle = rounded(selected ? palette.accent : Color.TRANSPARENT,
-                selected ? palette.accent : palette.indicatorOutline, 100);
+        GradientDrawable circle = rounded(selected ? palette.primaryCtaFill : Color.TRANSPARENT,
+                selected ? palette.primaryCtaFill : palette.indicatorOutline, DesignTokens.RADIUS_PILL);
         check.setBackground(circle);
         check.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout.LayoutParams checkLayout = new LinearLayout.LayoutParams(dp(23), dp(23));
@@ -165,7 +171,7 @@ final class DialogUi {
         TextView trailing = (TextView) card.getChildAt(1);
         trailing.setText("›");
         trailing.setTextSize(21);
-        trailing.setTextColor(palette.accent);
+        trailing.setTextColor(palette.muted);
         trailing.setBackground(null);
         card.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
@@ -204,14 +210,14 @@ final class DialogUi {
         button.setAllCaps(false);
         button.setTextSize(15);
         button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(primary ? palette.onAccent : palette.text);
+        button.setTextColor(primary ? palette.primaryCtaInk : palette.text);
         button.setMinHeight(dp(50));
         button.setMinimumHeight(dp(50));
         button.setMinimumWidth(0);
         button.setPadding(dp(16), dp(10), dp(16), dp(10));
-        button.setStateListAnimator(null);
-        button.setBackground(ripple(rounded(primary ? palette.accent : palette.buttonSurface,
-                primary ? palette.accent : Color.TRANSPARENT, 25), 25));
+        DesignTokens.attachPressScale(button);
+        button.setBackground(ripple(rounded(primary ? palette.primaryCtaFill : palette.panelStrongSurface,
+                primary ? Color.TRANSPARENT : palette.rim, DesignTokens.RADIUS_PILL), DesignTokens.RADIUS_PILL));
         return button;
     }
 
@@ -252,14 +258,11 @@ final class DialogUi {
             panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(dp(20), dp(12), dp(20), dp(20));
             panel.setFocusableInTouchMode(true);
-            GradientDrawable panelSurface = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{palette.dialogStart, palette.dialogEnd});
-            panelSurface.setCornerRadius(dp(28));
-            panelSurface.setStroke(dp(1), palette.border);
-            panel.setBackground(panelSurface);
+            panel.setBackground(DesignTokens.sheetSurface(palette,
+                    dp(DesignTokens.RADIUS_PANEL_HERO), dp(DesignTokens.STROKE_RIM_DP)));
 
             grabber = new View(activity);
-            grabber.setBackground(rounded(palette.indicatorOutline, Color.TRANSPARENT, 99));
+            grabber.setBackground(rounded(palette.indicatorOutline, Color.TRANSPARENT, DesignTokens.RADIUS_PILL));
             grabber.setAlpha(.55f);
             grabber.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             LinearLayout.LayoutParams grabberLayout = new LinearLayout.LayoutParams(dp(36), dp(5));
@@ -272,15 +275,15 @@ final class DialogUi {
             LinearLayout titles = new LinearLayout(activity);
             titles.setOrientation(LinearLayout.VERTICAL);
             if (eyebrow != null && !eyebrow.isEmpty()) {
-                TextView small = text(eyebrow, 11, palette.accent);
-                small.setLetterSpacing(.04f);
+                TextView small = text(eyebrow, 11, palette.tertiary);
+                small.setLetterSpacing(DesignTokens.TRACKING_MICRO_CJK);
                 small.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
                 LinearLayout.LayoutParams smallLayout = new LinearLayout.LayoutParams(-1, -2);
                 smallLayout.bottomMargin = dp(4);
                 titles.addView(small, smallLayout);
             }
             TextView heading = text(title, 21, palette.text);
-            heading.setLetterSpacing(-.015f);
+            heading.setLetterSpacing(DesignTokens.TRACKING_HEADLINE);
             heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             heading.setLineSpacing(dp(2), 1f);
             if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
@@ -289,12 +292,14 @@ final class DialogUi {
             Button close = footerButton(false);
             close.setText("×");
             close.setTextSize(22);
-            close.setTextColor(palette.muted);
+            close.setTextColor(palette.iconTint);
             close.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
             close.setMinHeight(0);
             close.setMinimumHeight(0);
             close.setPadding(0, 0, 0, dp(1));
-            close.setBackground(ripple(rounded(palette.buttonSurface, Color.TRANSPARENT, 22), 22));
+            close.setBackground(ripple(rounded(palette.panelSurface, palette.rim, DesignTokens.RADIUS_PILL),
+                    DesignTokens.RADIUS_PILL));
+            DesignTokens.attachPressScale(close);
             close.setContentDescription("关闭弹窗");
             close.setOnClickListener(view -> dismiss());
             LinearLayout.LayoutParams closeLayout = new LinearLayout.LayoutParams(dp(44), dp(44));

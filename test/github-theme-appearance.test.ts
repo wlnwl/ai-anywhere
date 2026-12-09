@@ -49,9 +49,9 @@ test('GitHub and imported themes apply native tokens and restore independently i
     initializeAppearance(true);
     assert.equal(getPalette(), 'graphite-night');
     assert.equal(root.dataset.externalPalette, '');
-    assert.equal(root.style.getPropertyValue('--theme-background'), '#0B1026');
-    assert.equal(root.style.getPropertyValue('--theme-accent'), '#B6A3FF');
-    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#70D8DB');
+    assert.equal(root.style.getPropertyValue('--theme-background'), '#0B0C0E');
+    assert.equal(root.style.getPropertyValue('--theme-accent'), '#9DC5E3');
+    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#8FD3A6');
 
     const imported = parseThemeImport('codex-theme-v1:{"name":"Sample","variant":"dark","theme":{"surface":"#123","ink":"#EEE","accent":"#AAF"}}');
     assert.ok(imported);
@@ -68,9 +68,9 @@ test('GitHub and imported themes apply native tokens and restore independently i
 
     setAppearance('day');
     assert.equal(getPalette(), 'graphite-day');
-    assert.equal(root.style.getPropertyValue('--theme-background'), '#F4F4FB');
-    assert.equal(root.style.getPropertyValue('--theme-accent'), '#694DB7');
-    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#15757D');
+    assert.equal(root.style.getPropertyValue('--theme-background'), '#DCE9F2');
+    assert.equal(root.style.getPropertyValue('--theme-accent'), '#336790');
+    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#247245');
     setAppearance('night');
     assert.equal(getPalette(), 'imported');
 

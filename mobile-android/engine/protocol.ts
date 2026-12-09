@@ -86,10 +86,11 @@ function isRelayReady() {
   return authenticated && socket?.readyState === WebSocket.OPEN;
 }
 
-type ChatArea = 'direct' | 'research';
+type ChatArea = 'direct' | 'research' | 'phoneAgent';
 const chatActions = {
   direct: ['direct.channels', 'direct.history', 'direct.send'],
   research: ['collab.list', 'collab.room.send', 'collab.createProject', 'collab.configureMember'],
+  phoneAgent: ['phoneAgent.models', 'phoneAgent.complete'],
 };
 
 // These conversations are scoped to a relay account, independently of the selected computer.
@@ -106,7 +107,7 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
   }
   const wireId = 'native-chat-' + (++chatSequence);
   const expire = () => chatResponses.get(wireId)?.();
-  const timer = setTimeout(expire, 20_000);
+  const timer = setTimeout(expire, action === 'phoneAgent.complete' ? 125_000 : 20_000);
   chatResponses.set(wireId, frame => {
     clearTimeout(timer);
     chatResponses.delete(wireId);
@@ -114,7 +115,7 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
     const uncertain = action === 'direct.send' ? 'direct_delivery_unknown'
       : action === 'collab.room.send' ? 'room_delivery_unknown'
       : action === 'collab.createProject' ? 'project_create_unknown' : 'relay_request_interrupted';
-    const sameAccount = action === 'direct.channels' ? frame?.data?.accountId === accountId
+    const sameAccount = action === 'direct.channels' || action === 'phoneAgent.models' ? frame?.data?.accountId === accountId
       : action !== 'collab.list' || frame?.data?.viewerId === accountId;
     if (frame?.ok && sameAccount) {
       emit(responseType, { ...fields, ok: true, data: frame.data });
@@ -466,6 +467,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 
 (globalThis as any).directRequest = chatRequest.bind(null, 'direct');
 (globalThis as any).researchRequest = chatRequest.bind(null, 'research');
+(globalThis as any).phoneAgentRequest = chatRequest.bind(null, 'phoneAgent');
 (globalThis as any).researchRecipients = researchRecipients;
 
 (globalThis as any).setForeground = (active: boolean) => {

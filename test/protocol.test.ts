@@ -143,7 +143,7 @@ test('presence indicator renders context usage as a compact outer ring', () => {
   assert.match(markup, /r="12.5"/);
   assert.match(markup, /transform="rotate\(-90 15 15\)"/);
   assert.match(markup, /stroke-dasharray="82 18"/);
-  assert.match(markup, /--context-ring-color:#e39661/);
+  assert.match(markup, /--context-ring-color:#efa648/);
   assert.match(markup, /data-context-percent="82"/);
   assert.match(markup, /上下文 82%/);
   assert.match(markup, /presence-context-popover/);
@@ -164,12 +164,12 @@ test('presence indicator blends context colors continuously and tolerates missin
     contextUsage: null,
   }));
 
-  assert.deepEqual(contextRingTone(65), { color: '#63a0ff', glow: 'rgba(99, 160, 255, .42)' });
-  assert.equal(contextRingTone(79).color, '#d8a069');
-  assert.equal(contextRingTone(80).color, '#e0a05e');
-  assert.equal(contextRingTone(81).color, '#e19b60');
-  assert.deepEqual(contextRingTone(100), { color: '#ef6672', glow: 'rgba(239, 102, 114, .42)' });
-  assert.match(critical, /--context-ring-color:#ef6672/);
+  assert.deepEqual(contextRingTone(65), { color: '#9dc5e3', glow: 'rgba(157, 197, 227, .42)' });
+  assert.equal(contextRingTone(79).color, '#eaab46');
+  assert.equal(contextRingTone(80).color, '#f0a93b');
+  assert.equal(contextRingTone(81).color, '#efa742');
+  assert.deepEqual(contextRingTone(100), { color: '#e8948a', glow: 'rgba(232, 148, 138, .42)' });
+  assert.match(critical, /--context-ring-color:#e8948a/);
   assert.match(critical, /stroke-dasharray="95 5"/);
   assert.doesNotMatch(unavailable, /presence-context-value/);
   assert.doesNotMatch(unavailable, /data-context-percent/);

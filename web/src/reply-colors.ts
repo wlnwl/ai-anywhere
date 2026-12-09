@@ -1,13 +1,14 @@
 import type { Appearance, ThemePalette } from './appearance';
 import { mixThemeColors, readableThemeColor, themeContrast, themeLuminance, THEME_FALLBACK_COLORS, type ThemeColors } from './theme-import';
+import { OBSIDIAN_MIST_COLORS } from './theme/tokens';
 import { roomReplySurfacePairs } from '../../src/shared/room-reply-palette';
 
 const accentsByPalette: Partial<Record<ThemePalette, readonly [string, string]>> = {
   'night-owl': ['#9BC5FF', '#E1AEF9'],
   prism: ['#BBA9FF', '#FFA9DA'],
-  obsidian: ['#86C9F8', '#D6BBFB'],
+  obsidian: [OBSIDIAN_MIST_COLORS.dark.glow, OBSIDIAN_MIST_COLORS.dark.positive],
   warm: ['#FFD18A', '#F5A8A0'],
-  crystal: ['#1253AB', '#78378E'],
+  crystal: [OBSIDIAN_MIST_COLORS.light.glowAccessible, OBSIDIAN_MIST_COLORS.light.positiveAccessible],
   alabaster: ['#1C54AE', '#923A71'],
 };
 

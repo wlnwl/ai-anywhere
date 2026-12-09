@@ -216,7 +216,9 @@ final class ModelUi {
         picker.setTextSize(13.5f);
         picker.setTextColor(palette.text);
         picker.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
-        picker.setBackground(ChatSurfaceUi.ripple((MainActivity) context, palette, palette.buttonSurface, palette.border, 14));
+        picker.setBackground(ChatSurfaceUi.ripple((MainActivity) context, palette,
+                palette.panelSurface, palette.rim, DesignTokens.RADIUS_ICON_TILE));
+        DesignTokens.attachPressScale(picker);
         LinearLayout.LayoutParams pickerLp = new LinearLayout.LayoutParams(0, -2, 1);
         pickerLp.setMarginStart(ui.dp(6));
         pickerLp.setMarginEnd(ui.dp(6));
@@ -232,8 +234,7 @@ final class ModelUi {
         Runnable showSelection = () -> {
             String label = effort.isEmpty() ? "默认" : effortName(effort);
             SpannableString heading = new SpannableString(label + "\n" + title + "  ▾");
-            int accent = ReasoningSeekBar.isPeak(effort) ? (palette.day ? 0xff753caa : 0xffc792ea)
-                    : (palette.day ? 0xff2458a5 : 0xff82aaff);
+            int accent = ReasoningSeekBar.isPeak(effort) ? palette.accent : palette.text;
             heading.setSpan(new ForegroundColorSpan(accent), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             heading.setSpan(new StyleSpan(Typeface.BOLD), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             picker.setText(heading);

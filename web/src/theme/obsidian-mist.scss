@@ -1,0 +1,1136 @@
+/*
+ * Obsidian Mist design system for AI Anywhere Web (v0.8.44, mobile + desktop).
+ * Strictly derived from DESIGN.md tokens while preserving full product layout,
+ * desktop multi-pane workbench ergonomics, and alternative theme presets.
+ */
+
+:root {
+  --om-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+  --om-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+  --om-font-mono: "SF Mono", ui-monospace, "SFMono-Regular", Menlo, "Cascadia Code", Consolas, monospace;
+
+  --om-radius-bar: 2px;
+  --om-radius-icon-tile: 14px;
+  --om-radius-panel: 24px;
+  --om-radius-panel-hero: 28px;
+  --om-radius-pill: 9999px;
+
+  --om-space-margin: 20px;
+  --om-space-panel-padding: 16px;
+  --om-space-panel-gap: 14px;
+  --om-space-section-gap: 24px;
+  --om-size-row: 50px;
+  --om-size-glyph: 40px;
+
+  --om-press-scale: .98;
+  --om-press-ms: 120ms;
+  --om-spring: cubic-bezier(.32, .72, 0, 1);
+
+  /* Dark (primary) Obsidian Mist tokens */
+  --om-canvas: #0b0c0e;
+  --om-canvas-haze-top: #1b1d20;
+  --om-canvas-haze-edge: #445664;
+  --om-panel: rgba(255, 255, 255, .06);
+  --om-panel-strong: rgba(255, 255, 255, .1);
+  --om-sheet-surface: rgba(18, 22, 27, .94);
+  --om-backdrop: rgba(6, 8, 12, .56);
+  --om-rim: rgba(255, 255, 255, .14);
+  --om-rim-highlight: rgba(255, 255, 255, .18);
+  --om-divider: rgba(255, 255, 255, .08);
+  --om-well: rgba(255, 255, 255, .14);
+  --om-track: rgba(255, 255, 255, .1);
+  --om-ink: #f4f7fa;
+  --om-secondary: #a9b4be;
+  --om-tertiary: #6c7780;
+  --om-icon: rgba(244, 247, 250, .8);
+  --om-cta-ink: #0b0c0e;
+  --om-glow: #9dc5e3;
+  --om-glow-halo: rgba(157, 197, 227, .35);
+  --om-glow-rim: rgba(157, 197, 227, .52);
+  --om-positive: #8fd3a6;
+  --om-positive-surface: rgba(143, 211, 166, .14);
+  --om-negative: #e8948a;
+  --om-negative-surface: rgba(232, 148, 138, .14);
+  --om-amber: #f0a93b;
+  --om-amber-surface: rgba(240, 169, 59, .14);
+  --om-canvas-bg:
+    radial-gradient(ellipse 68% 48% at 96% 12%, rgba(68, 86, 100, .4), transparent 64%),
+    radial-gradient(ellipse 62% 52% at 4% 88%, rgba(68, 86, 100, .34), transparent 64%),
+    linear-gradient(180deg, #1b1d20 0%, #0b0c0e 48%, #0f151b 100%);
+}
+
+:root[data-theme='day'] {
+  /* Light ("Mist" derivative) tokens */
+  --om-canvas: #dce9f2;
+  --om-canvas-haze-top: #eef4f8;
+  --om-canvas-haze-edge: #b9ccda;
+  --om-panel: rgba(255, 255, 255, .74);
+  --om-panel-strong: rgba(255, 255, 255, .88);
+  --om-sheet-surface: rgba(246, 250, 253, .97);
+  --om-backdrop: rgba(16, 24, 34, .32);
+  --om-rim: rgba(16, 18, 20, .14);
+  --om-rim-highlight: rgba(255, 255, 255, .88);
+  --om-divider: rgba(16, 18, 20, .1);
+  --om-well: rgba(16, 18, 20, .08);
+  --om-track: rgba(16, 18, 20, .12);
+  --om-ink: #101214;
+  --om-secondary: #4a5560;
+  --om-tertiary: #657380;
+  --om-icon: rgba(16, 18, 20, .8);
+  --om-cta-ink: #f4f7fa;
+  --om-glow: #4f86b0;
+  --om-glow-halo: rgba(157, 197, 227, .4);
+  --om-glow-rim: rgba(79, 134, 176, .48);
+  --om-positive: #2f8a55;
+  --om-positive-surface: rgba(47, 138, 85, .12);
+  --om-negative: #c2493e;
+  --om-negative-surface: rgba(194, 73, 62, .12);
+  --om-amber: #c98418;
+  --om-amber-surface: rgba(201, 132, 24, .14);
+  --om-canvas-bg:
+    radial-gradient(ellipse 68% 48% at 92% 14%, rgba(185, 204, 218, .55), transparent 64%),
+    radial-gradient(ellipse 62% 50% at 8% 88%, rgba(255, 255, 255, .48), transparent 64%),
+    linear-gradient(180deg, #eef4f8 0%, #dce9f2 56%, #cddce8 100%);
+}
+
+/* ==========================================================================
+   Active Obsidian Mist Surface Skin
+   Default v0.8.44 dark/light (`graphite-night`, `graphite-day`) + `obsidian`/`crystal`
+   ========================================================================== */
+:root:is([data-palette='graphite-night'], [data-palette='graphite-day'], [data-palette='obsidian'], [data-palette='crystal']) {
+  --appearance-text: var(--om-ink);
+  --appearance-muted: var(--om-secondary);
+  --appearance-border: var(--om-rim);
+  --appearance-surface: var(--om-canvas);
+  --appearance-card: var(--om-panel);
+  --appearance-field: var(--om-panel);
+  --appearance-card-shadow: none;
+  --appearance-control: var(--om-panel-strong);
+  --appearance-control-hover: var(--om-well);
+  --appearance-accent: var(--om-glow);
+  --appearance-positive: var(--om-positive);
+  --appearance-positive-surface: var(--om-positive-surface);
+  --appearance-error: var(--om-negative);
+  --appearance-warning: var(--om-amber);
+  --muted: var(--om-secondary);
+
+  font-family: var(--om-font-sans);
+  color: var(--om-ink);
+  background: var(--om-canvas);
+
+  body {
+    background: var(--om-canvas);
+    color: var(--om-ink);
+  }
+
+  /* 1. Atmospheric hazed canvas — never flat black or flat grey */
+  :is(.app-shell, .login-shell, .startup-shell, .workspace-page.collab-board) {
+    background: var(--om-canvas-bg);
+    color: var(--om-ink);
+    font-family: var(--om-font-sans);
+  }
+
+  .conversation {
+    background: transparent;
+  }
+
+  /* 2. Typography discipline: CJK-safe micro-labels, mixed-weight headings, tabular numerals */
+  :is(.eyebrow, .environment-picker-label, .run-details-sheet > header span, .assistant-directory-label) {
+    color: var(--om-tertiary);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .04em;
+    text-transform: none;
+  }
+
+  :is(.login-card h1, .empty-conversation h2, .new-session-dialog-head h2, .pairing-dialog h2, .run-details-sheet > header h2) {
+    font-family: var(--om-font-display);
+    color: var(--om-ink);
+    font-weight: 500;
+    letter-spacing: -.016em;
+    line-height: 1.22;
+  }
+
+  :is(.suite-vial-text, .suite-metric-row strong, .suite-stat-grid strong, .message-time,
+      .message-change-summary, .activity-metrics, .activity-elapsed, .session-meta time,
+      .room-byline time, .chat-outline-number, .turn-diff-heading small, .diff-line-number) {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 3. Topbar & Sidebar — smoked glass panes with 1px rim, zero drop shadow */
+  .app-shell.codex-chat-shell .topbar,
+  .topbar {
+    border-bottom: 1px solid var(--om-divider);
+    background: var(--om-panel);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    box-shadow: none;
+  }
+
+  .app-shell > .sidebar.chat-sidebar {
+    background: transparent;
+    border-right: 0;
+  }
+
+  .chat-nav-rail {
+    gap: 8px;
+    padding: 12px 6px;
+  }
+
+  .chat-sidebar .chat-nav-rail :is(button, a) {
+    width: 38px;
+    height: 38px;
+    border: 1px solid transparent;
+    border-radius: var(--om-radius-pill);
+    color: var(--om-secondary);
+    transition: background var(--om-press-ms) ease, color var(--om-press-ms) ease, border-color var(--om-press-ms) ease, transform var(--om-press-ms) var(--om-spring);
+  }
+
+  .chat-sidebar .chat-nav-rail :is(button, a):active {
+    transform: scale(var(--om-press-scale));
+  }
+
+  .chat-sidebar .chat-nav-rail [aria-expanded='true'] {
+    color: var(--om-ink);
+    background: var(--om-well);
+    border-color: var(--om-rim);
+  }
+
+  .chat-nav-panel {
+    margin: 8px 0;
+    padding: 10px 8px;
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-panel);
+    background: var(--om-panel);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    box-shadow: none;
+  }
+
+  /* Flatten nested cards inside sidebar panel */
+  .chat-nav-panel :is(.environment-picker, .sidebar-collab, .assistant-shortcut) {
+    background: transparent;
+    border-color: var(--om-divider);
+    box-shadow: none;
+  }
+
+  .chat-nav-panel .environment-shortcuts {
+    background: var(--om-track);
+    border-radius: var(--om-radius-pill);
+    padding: 3px;
+  }
+
+  .chat-nav-panel .environment-shortcut {
+    border-radius: var(--om-radius-pill);
+    color: var(--om-secondary);
+  }
+
+  .chat-nav-panel .environment-shortcut[aria-pressed='true'] {
+    background: var(--om-well);
+    border-color: var(--om-rim);
+    color: var(--om-ink);
+    box-shadow: none;
+  }
+
+  .chat-nav-panel .compact-search {
+    border: 1px solid var(--om-divider);
+    border-radius: var(--om-radius-pill);
+    background: var(--om-panel);
+    color: var(--om-secondary);
+  }
+
+  .chat-nav-panel .compact-search:focus-within {
+    border-color: var(--om-glow-rim);
+    background: var(--om-panel-strong);
+  }
+
+  .chat-sidebar .session-card {
+    border-radius: var(--om-radius-icon-tile);
+    padding: 7px 10px;
+    transition: background var(--om-press-ms) ease, transform var(--om-press-ms) var(--om-spring);
+  }
+
+  .chat-sidebar .session-card:active {
+    transform: scale(var(--om-press-scale));
+  }
+
+  .chat-sidebar .session-card.active {
+    background: var(--om-well);
+    color: var(--om-ink);
+    box-shadow: inset 0 0 0 1px var(--om-rim);
+  }
+
+  .chat-sidebar .session-title {
+    color: var(--om-ink);
+    font-weight: 500;
+    letter-spacing: -.01em;
+  }
+
+  .chat-sidebar .session-card.active .session-title {
+    font-weight: 600;
+  }
+
+  .chat-sidebar .session-running-dot {
+    background: var(--om-positive);
+    box-shadow: 0 0 0 0 var(--om-positive-surface);
+  }
+
+  .chat-sidebar .session-unread-dot {
+    background: var(--om-glow);
+    box-shadow: 0 0 8px var(--om-glow-halo);
+  }
+
+  .chat-nav-theme-controls {
+    border-top-color: var(--om-divider);
+  }
+
+  /* 4. Circular Frosted Glyph Buttons */
+  :is(.icon-button, .sidebar-tool, .suite-close, .collab-close, .pairing-dialog header > button,
+      .run-details-sheet > header button, .account-dialog-head > button, .image-lightbox-close,
+      .codex-chat-shell .topbar .icon-button) {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    color: var(--om-icon);
+    background: var(--om-panel);
+    box-shadow: none;
+    transition: background var(--om-press-ms) ease, color var(--om-press-ms) ease, border-color var(--om-press-ms) ease, transform var(--om-press-ms) var(--om-spring);
+  }
+
+  :is(.icon-button, .sidebar-tool, .suite-close, .collab-close, .account-trigger, .dm-start-chat):active:not(:disabled) {
+    transform: scale(var(--om-press-scale));
+  }
+
+  .sidebar-tool.active {
+    color: var(--om-ink);
+    background: var(--om-well);
+    border-color: var(--om-rim);
+    box-shadow: none;
+  }
+
+  .account-trigger {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    color: var(--om-ink);
+    background: var(--om-panel);
+    box-shadow: none;
+  }
+
+  .codex-chat-shell .conversation-title {
+    padding: 4px 12px;
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    background: var(--om-panel);
+  }
+
+  .codex-chat-shell .conversation-title > strong {
+    color: var(--om-ink);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -.012em;
+  }
+
+  .codex-chat-shell .conversation-title > span {
+    color: var(--om-secondary);
+    background: transparent;
+  }
+
+  /* 5. Single Luminous Glacier Glow — Presence / Context Ring */
+  .presence {
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+    border: 1px solid var(--om-rim);
+    background: var(--om-panel);
+    box-shadow: none;
+  }
+
+  .presence .presence-context-track {
+    stroke: var(--om-track);
+  }
+
+  .presence .presence-context-value {
+    stroke: var(--context-ring-color, var(--om-glow));
+    filter: drop-shadow(0 0 5px var(--context-ring-glow, var(--om-glow-halo)));
+  }
+
+  .presence.online {
+    border-color: var(--om-rim);
+    background: var(--om-panel-strong);
+  }
+
+  .presence.online i {
+    background: var(--om-glow);
+    box-shadow: 0 0 10px var(--om-glow-halo);
+  }
+
+  .presence.running,
+  .presence.waiting {
+    border-color: var(--om-glow-rim);
+    background: var(--om-panel-strong);
+    box-shadow: 0 0 14px var(--om-glow-halo);
+  }
+
+  .presence.running::before,
+  .presence.waiting::before {
+    border-top-color: var(--om-glow);
+    border-right-color: var(--om-glow-halo);
+  }
+
+  .presence.running::after {
+    border-color: var(--om-glow-halo);
+  }
+
+  .presence.failed {
+    border-color: var(--om-negative);
+    background: var(--om-negative-surface);
+  }
+
+  .presence.failed i {
+    background: var(--om-negative);
+    box-shadow: none;
+  }
+
+  .presence .presence-context-popover {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-icon-tile);
+    color: var(--om-ink);
+    background: var(--om-sheet-surface);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: none;
+  }
+
+  /* 6. Direct Chat Messages — Frosted Smoked Panes */
+  .codex-chat-shell .message.user,
+  .message.user {
+    border: 1px solid var(--om-rim);
+    border-radius: 22px 22px 6px 22px;
+    color: var(--om-ink);
+    background: var(--om-well);
+    box-shadow: none;
+    font-size: 15px;
+    letter-spacing: -.008em;
+    line-height: 1.54;
+  }
+
+  .codex-chat-shell .message.user a,
+  .message.user a {
+    color: var(--om-glow);
+  }
+
+  .codex-chat-shell .message.assistant,
+  .message.assistant {
+    padding: 12px 16px;
+    border: 1px solid var(--om-rim);
+    border-radius: 22px 22px 22px 6px;
+    color: var(--om-ink);
+    background: var(--om-panel);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: none;
+    font-size: 14.5px;
+    letter-spacing: -.006em;
+    line-height: 1.6;
+  }
+
+  .message:is(.user, .assistant)::before,
+  .message.assistant.live::after {
+    content: none;
+  }
+
+  .message.error {
+    border: 1px solid var(--om-negative);
+    color: var(--om-negative);
+    background: var(--om-negative-surface);
+  }
+
+  .message pre,
+  .progress-markdown pre {
+    border: 1px solid var(--om-divider);
+    border-radius: var(--om-radius-icon-tile);
+    background: rgba(11, 12, 14, .45);
+    font-family: var(--om-font-mono);
+  }
+
+  .message code,
+  .progress-markdown code {
+    border: 1px solid var(--om-divider);
+    background: var(--om-panel-strong);
+    font-family: var(--om-font-mono);
+  }
+
+  .message blockquote,
+  .progress-markdown blockquote {
+    border-left: 2px solid var(--om-rim);
+    color: var(--om-secondary);
+  }
+
+  .message a,
+  .progress-markdown a {
+    color: var(--om-glow);
+  }
+
+  .message-meta {
+    color: var(--om-tertiary);
+  }
+
+  .message-change-summary .additions,
+  .activity-metrics .additions,
+  .suite-stage-strip .additions,
+  .turn-diff-heading .additions {
+    color: var(--om-positive);
+  }
+
+  .message-change-summary .deletions,
+  .activity-metrics .deletions,
+  .suite-stage-strip .deletions,
+  .turn-diff-heading .deletions {
+    color: var(--om-negative);
+  }
+
+  .message-delivery.confirmed { color: var(--om-positive); }
+  .message-delivery.unconfirmed { color: var(--om-amber); }
+
+  .progress-card {
+    border: 1px solid var(--om-rim);
+    border-left: 2px solid var(--om-glow);
+    border-radius: var(--om-radius-icon-tile);
+    color: var(--om-secondary);
+    background: var(--om-panel);
+    box-shadow: none;
+  }
+
+  .progress-card.live::after {
+    background: linear-gradient(transparent, var(--om-glow), transparent);
+  }
+
+  /* 7. Composer — Frosted 24px Glass Capsule with Restrained Focus Halo */
+  .execution-strip {
+    background: transparent;
+  }
+
+  .tool-purpose {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-panel);
+    color: var(--om-secondary);
+    background: var(--om-panel-strong);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    box-shadow: none;
+  }
+
+  .composer-wrap {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .codex-chat-shell .composer,
+  .composer {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-panel);
+    color: var(--om-ink);
+    background: var(--om-panel-strong);
+    backdrop-filter: blur(28px) saturate(140%);
+    -webkit-backdrop-filter: blur(28px) saturate(140%);
+    box-shadow: none;
+    transition: border-color 160ms ease, box-shadow 180ms ease, background 160ms ease;
+  }
+
+  .app-shell.codex-chat-shell .composer:focus-within,
+  .composer:focus-within {
+    border-color: var(--om-glow-rim);
+    background: var(--om-panel-strong);
+    box-shadow: 0 0 18px var(--om-glow-halo);
+  }
+
+  .codex-chat-shell .composer textarea,
+  .composer textarea {
+    font-family: var(--om-font-sans);
+    color: var(--om-ink);
+  }
+
+  .composer textarea::placeholder {
+    color: var(--om-tertiary);
+  }
+
+  .prompt-chips > button {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    color: var(--om-secondary);
+    background: var(--om-panel);
+    font-weight: 500;
+  }
+
+  /* 8. Primary CTAs — Crisp Monochrome Ink Pill (NEVER glacier-filled buttons!) */
+  :is(.send-button, .codex-chat-shell .dm-composer-toolbar .send-button, .login-card .primary,
+      .login-card .pair-device-button, .primary,
+      .collab-board .collab-primary, .new-session-dialog-actions .primary-action,
+      .model-config-popover footer .primary-action, .suite-action-link,
+      .account-dialog-action, .async-question-actions button, .workspace-page .room-send) {
+    border: 1px solid transparent;
+    border-radius: var(--om-radius-pill);
+    color: var(--om-cta-ink);
+    background: var(--om-ink);
+    box-shadow: none;
+    font-weight: 600;
+    transition: opacity var(--om-press-ms) ease, transform var(--om-press-ms) var(--om-spring), background var(--om-press-ms) ease;
+  }
+
+  :is(.send-button, .login-card .primary, .login-card .pair-device-button, .primary, .collab-board .collab-primary,
+      .new-session-dialog-actions .primary-action, .model-config-popover footer .primary-action,
+      .suite-action-link, .account-dialog-action, .async-question-actions button,
+      .workspace-page .room-send):active:not(:disabled) {
+    transform: scale(var(--om-press-scale));
+  }
+
+  :is(.send-button, .primary, .collab-board .collab-primary, .workspace-page .room-send):disabled {
+    opacity: 1;
+    border: 1px solid var(--om-rim);
+    color: var(--om-secondary);
+    background: var(--om-track);
+    cursor: not-allowed;
+  }
+
+  /* Selected chips / segments / toggles use Well + Rim */
+  :is(.suite-density-toggle.active, .suite-mini-btn[aria-pressed='true'],
+      .collab-connect-nav button[aria-pressed='true'], .model-fast-button.active) {
+    border: 1px solid var(--om-rim);
+    color: var(--om-ink);
+    background: var(--om-well);
+    box-shadow: none;
+  }
+
+  .permission-mode-options > button {
+    border: 1px solid var(--om-divider);
+    border-radius: var(--om-radius-icon-tile);
+    background: var(--om-panel);
+    color: var(--om-secondary);
+  }
+
+  .permission-mode-options > button.selected {
+    border-color: var(--om-rim);
+    background: var(--om-well);
+    color: var(--om-ink);
+  }
+
+  .permission-mode-options > button.full,
+  .permission-mode-summary.full {
+    color: var(--om-amber);
+  }
+
+  .permission-mode-summary,
+  .model-config-summary > span {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    background: var(--om-panel);
+    color: var(--om-secondary);
+  }
+
+  .model-config-summary .model-config-model {
+    color: var(--om-ink);
+  }
+
+  .model-config-summary .fast.active,
+  .permission-mode-summary.auto {
+    border-color: var(--om-rim);
+    color: var(--om-ink);
+    background: var(--om-well);
+  }
+
+  /* 9. Frosted Sheets, Modals & Popovers — 28px/24px glass, 1px rim, ZERO nested cards & ZERO drop shadows */
+  :is(.login-card, .pairing-dialog, .new-session-dialog, .run-details-sheet,
+      .model-config-popover, .permission-mode-popover, .custom-select-menu,
+      .suite-popover, .chat-outline, .dm-shortcuts > .prompt-chips, .collab-board) {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-panel);
+    color: var(--om-ink);
+    background: var(--om-sheet-surface);
+    backdrop-filter: blur(32px) saturate(145%);
+    -webkit-backdrop-filter: blur(32px) saturate(145%);
+    box-shadow: none;
+  }
+
+  :is(.login-card, .pairing-dialog, .new-session-dialog, .run-details-sheet) {
+    border-radius: var(--om-radius-panel-hero);
+    box-shadow: inset 0 1px 0 var(--om-rim-highlight);
+  }
+
+  :is(.pairing-dialog, .new-session-dialog, .run-details-sheet, .account-dialog)::backdrop {
+    background: var(--om-backdrop);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+
+  :is(.login-card input, .new-session-field input, .new-session-field textarea,
+      .pairing-value-row input, .suite-theme-form textarea, .custom-select-trigger,
+      .message-edit-dialog textarea) {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-icon-tile);
+    color: var(--om-ink);
+    background: var(--om-panel);
+  }
+
+  :is(.login-card input, .new-session-field input, .new-session-field textarea,
+      .pairing-value-row input, .suite-theme-form textarea):focus {
+    border-color: var(--om-glow-rim) !important;
+    box-shadow: 0 0 0 3px var(--om-glow-halo);
+  }
+
+  .pair-device-button:not(.login-card .pair-device-button),
+  .new-session-dialog-actions button:not(.primary-action),
+  .model-config-popover footer button:not(.primary-action),
+  .run-details-sheet > footer button:not(.danger),
+  .dm-start-chat {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-pill);
+    color: var(--om-ink);
+    background: var(--om-panel-strong);
+    box-shadow: none;
+  }
+
+  .run-details-sheet > footer .danger,
+  .new-session-dialog-actions .delete-session-confirm {
+    border: 1px solid var(--om-negative);
+    border-radius: var(--om-radius-pill);
+    color: var(--om-cta-ink);
+    background: var(--om-negative);
+  }
+
+  /* Flatten nested boxes inside frosted popovers/dialogs into hairline-divided groups */
+  .suite-popover-head,
+  .suite-footer,
+  .chat-outline-header,
+  .new-session-dialog-head,
+  .new-session-dialog-actions,
+  .pairing-dialog header,
+  .run-details-sheet > header,
+  .run-details-sheet > footer {
+    border-color: var(--om-divider);
+  }
+
+  .suite-stat-grid > div {
+    border: 0;
+    border-inline-end: 1px solid var(--om-divider);
+    border-radius: 0;
+    background: transparent;
+    padding: 6px 8px;
+  }
+
+  .suite-stat-grid > div:last-child {
+    border-inline-end: 0;
+  }
+
+  .suite-palette-chip {
+    border: 1px solid var(--om-divider);
+    border-radius: var(--om-radius-icon-tile);
+    background: var(--om-panel);
+    color: var(--om-secondary);
+  }
+
+  .suite-palette-chip.active {
+    border-color: var(--om-rim);
+    background: var(--om-well);
+    color: var(--om-ink);
+    box-shadow: none;
+  }
+
+  .suite-theme-details {
+    border-color: var(--om-divider);
+    border-radius: var(--om-radius-icon-tile);
+  }
+
+  .suite-meter {
+    height: 4px;
+    border-radius: var(--om-radius-bar);
+    background: var(--om-track);
+  }
+
+  .suite-meter > i {
+    border-radius: var(--om-radius-bar);
+  }
+
+  .suite-vial {
+    border-color: var(--om-rim);
+    background: var(--om-track);
+  }
+
+  :is(.account-dialog-session, .account-dialog-status, .account-dialog-login,
+      .account-dialog-quota, .account-dialog-confirm) {
+    border: 0;
+    border-top: 1px solid var(--om-divider);
+    border-radius: 0;
+    padding: 12px 2px;
+    background: transparent;
+  }
+
+  .account-quota-window meter::-webkit-meter-bar {
+    border-radius: var(--om-radius-bar);
+    background: var(--om-track);
+  }
+
+  .account-quota-window meter::-webkit-meter-optimum-value {
+    border-radius: var(--om-radius-bar);
+    background: var(--om-ink);
+  }
+
+  .async-question-card {
+    border: 1px solid var(--om-rim);
+    border-radius: var(--om-radius-panel);
+    background: var(--om-panel-strong);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: none;
+  }
+
+  .async-question-card:not(.answered)::before {
+    background: var(--om-glow);
+  }
+
+  .async-question-card > strong {
+    color: var(--om-ink);
+  }
+
+  .async-question-options label {
+    border-color: var(--om-divider);
+    border-radius: var(--om-radius-icon-tile);
+    background: var(--om-panel);
+  }
+
+  .async-question-options label:has(input:checked) {
+    border-color: var(--om-rim);
+    background: var(--om-well);
+  }
+
+  .async-question-options input {
+    accent-color: var(--om-glow);
+  }
+
+  /* 10. Reasoning Slider — Light-trail bar, zero purple gradients */
+  .reasoning-slider {
+    --track-color: var(--om-track);
+    --tick-color: var(--om-tertiary);
+    --focus-color: var(--om-glow);
+    --thumb-border: 1px solid var(--om-rim);
+    --thumb-shadow: 0 0 8px var(--om-glow-halo);
+    --blue-fill: linear-gradient(90deg, var(--om-secondary), var(--om-ink));
+    --purple-fill: linear-gradient(90deg, var(--om-glow), var(--om-ink));
+  }
+
+  .reasoning-level-label {
+    color: var(--om-ink);
+  }
+
+  :is([data-effort='xhigh'], [data-effort='max'], [data-effort='ultra']) .reasoning-level-label {
+    color: var(--om-glow);
+  }
+
+  /* 11. Appearance Toggle — Frosted capsule with crisp knob & high-contrast glyphs */
+  .appearance-toggle {
+    border: 1px solid var(--om-rim);
+    background: var(--om-panel-strong);
+    box-shadow: none;
+  }
+
+  .appearance-toggle:focus-visible {
+    outline: 2px solid var(--om-glow);
+  }
+
+  .appearance-stop {
+    opacity: .78;
+  }
+
+  .appearance-thumb {
+    border: 1px solid var(--om-rim-highlight);
+    background: var(--om-well);
+    box-shadow: none;
+  }
+
+  &[data-theme='day'] .appearance-thumb {
+    border-color: var(--om-rim);
+    background: #ffffff;
+  }
+
+  &[data-theme='day'] .appearance-stop-night {
+    box-shadow: inset 3px -2px 0 #3a4f66;
+  }
+
+  /* 12. Workspace, Run Workbench & Collaboration Room (v0.8.44 desktop multi-pane + mobile) */
+  .workspace-page.collab-board {
+    --room-key: var(--om-glow);
+    --workspace-chrome: var(--om-panel);
+    --workspace-rail: var(--om-panel);
+    --workspace-tabstrip: var(--om-panel);
+    --workspace-menu: var(--om-sheet-surface);
+    --workspace-pane: transparent;
+    --workspace-surface: transparent;
+    --workspace-field: var(--om-panel-strong);
+    --workspace-border: var(--om-divider);
+    --workspace-muted: var(--om-secondary);
+    --workspace-hover: var(--om-well);
+
+    border: 0;
+    border-radius: 0;
+    background: var(--om-canvas-bg);
+
+    .collab-head {
+      background: var(--om-panel);
+      backdrop-filter: blur(28px) saturate(140%);
+      -webkit-backdrop-filter: blur(28px) saturate(140%);
+      border-bottom: 1px solid var(--om-divider);
+    }
+
+    .workspace-project-tabs {
+      background: transparent;
+    }
+
+    .workspace-project-tabs button[aria-current] {
+      color: var(--om-ink);
+      background: var(--om-well);
+      border-bottom-color: var(--om-glow);
+    }
+
+    .run-workbench {
+      --run-accent: var(--om-glow);
+      --run-live: var(--om-positive);
+      --run-chrome: var(--om-panel);
+      --run-panel: var(--om-panel);
+      --run-selected: var(--om-well);
+      --run-border: var(--om-divider);
+    }
+
+    .run-graph-panel {
+      background: radial-gradient(ellipse at 78% 4%, var(--om-glow-halo), transparent 58%), transparent;
+    }
+
+    .run-graph .run-node:not([aria-pressed='true']) {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-icon-tile);
+      background: var(--om-panel-strong);
+      box-shadow: none;
+    }
+
+    .run-graph .run-node[aria-pressed='true'] {
+      border: 1px solid var(--om-glow-rim);
+      border-radius: var(--om-radius-icon-tile);
+      background: var(--om-well);
+      box-shadow: inset 3px 0 var(--om-glow);
+    }
+
+    .project-room {
+      background: transparent;
+    }
+
+    .room-heading {
+      border-bottom: 1px solid var(--om-divider);
+    }
+
+    .room-people {
+      background: var(--om-panel);
+      border-inline-start: 1px solid var(--om-divider);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+    }
+
+    .room-roster button[aria-pressed='true'] {
+      background: var(--om-well);
+      border-color: var(--om-rim);
+      border-radius: var(--om-radius-icon-tile);
+    }
+
+    .room-response[data-assistant-reply] {
+      border-radius: var(--om-radius-icon-tile);
+      padding: 10px 14px;
+    }
+
+    .room-composer {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-panel);
+      background: var(--om-panel-strong);
+      backdrop-filter: blur(28px) saturate(140%);
+      -webkit-backdrop-filter: blur(28px) saturate(140%);
+      box-shadow: none;
+    }
+
+    .room-composer:focus-within {
+      border-color: var(--om-glow-rim);
+      box-shadow: 0 0 18px var(--om-glow-halo);
+    }
+
+    .room-mention-list,
+    .room-shortcuts-panel {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-icon-tile);
+      background: var(--om-sheet-surface);
+      backdrop-filter: blur(28px);
+      -webkit-backdrop-filter: blur(28px);
+      box-shadow: none;
+    }
+
+    .collab-section,
+    .publication-form,
+    .publication-card {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-panel);
+      background: var(--om-panel);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      box-shadow: none;
+    }
+
+    .task-map-scroll {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-panel);
+      background: var(--om-panel);
+    }
+
+    .task-map-node {
+      border: 1px solid var(--om-rim);
+      border-radius: var(--om-radius-icon-tile);
+      background: var(--om-panel-strong);
+    }
+
+    .task-map-node.running { border-inline-start-color: var(--om-glow); }
+    .task-map-node.completed { border-inline-start-color: var(--om-positive); }
+    .task-map-node.failed { border-inline-start-color: var(--om-negative); }
+
+    .room-avatar.human {
+      color: var(--om-ink);
+      background: var(--om-well);
+      border-radius: var(--om-radius-pill);
+    }
+
+    .room-avatar.agent {
+      color: var(--om-positive);
+      background: var(--om-positive-surface);
+      border-radius: var(--om-radius-pill);
+    }
+  }
+
+  /* 13. Startup shell */
+  .startup-bar,
+  .startup-sidebar {
+    border-color: var(--om-divider);
+  }
+
+  .startup-sidebar i,
+  .startup-placeholder {
+    background: var(--om-track);
+  }
+
+  /* 14. Fine-pointer hover states only (touch-safe!) */
+  @media (hover: hover) and (pointer: fine) {
+    :is(.icon-button, .sidebar-tool, .account-trigger, .dm-start-chat,
+        .prompt-chips > button, .chat-sidebar .chat-nav-rail :is(button, a),
+        .chat-sidebar .chat-nav-row, .chat-sidebar .session-card:not(.active),
+        .suite-palette-chip:not(.active), .suite-mini-btn:enabled):hover {
+      background: var(--om-well);
+      color: var(--om-ink);
+      border-color: var(--om-rim);
+    }
+
+    :is(.send-button, .login-card .primary, .login-card .pair-device-button, .primary, .collab-board .collab-primary,
+        .suite-action-link, .account-dialog-action, .workspace-page .room-send):hover:not(:disabled) {
+      opacity: .9;
+    }
+  }
+
+  /* 15. Mobile viewport craft (40-44px touch targets, 28px bottom sheets, safe-area rhythm) */
+  @media (max-width: 760px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
+    .app-shell > .sidebar.chat-sidebar {
+      background: var(--om-sheet-surface);
+      backdrop-filter: blur(32px) saturate(145%);
+      -webkit-backdrop-filter: blur(32px) saturate(145%);
+      border-right: 1px solid var(--om-rim);
+      box-shadow: none;
+    }
+
+    .chat-nav-panel {
+      margin: 6px 8px 6px 0;
+      border-radius: 20px;
+    }
+
+    .codex-chat-shell .topbar {
+      min-height: 56px;
+      padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+      gap: 6px;
+    }
+
+    .codex-chat-shell .topbar .icon-button,
+    .codex-chat-shell .topbar .dm-account,
+    .presence {
+      min-width: 40px;
+      min-height: 40px;
+      width: 40px;
+      height: 40px;
+    }
+
+    .codex-chat-shell .dm-composer-toolbar .send-button,
+    .send-button {
+      width: 40px;
+      height: 40px;
+    }
+
+    .dm-composer-toolbar .attach-button,
+    .dm-shortcuts summary {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--om-radius-pill);
+    }
+
+    :is(.run-details-sheet, .new-session-dialog) {
+      border-radius: var(--om-radius-panel-hero) var(--om-radius-panel-hero) 0 0;
+    }
+
+    .suite-popover {
+      border-radius: var(--om-radius-panel-hero);
+    }
+  }
+
+  /* 16. Accessibility: reduced transparency & high contrast */
+  @media (prefers-reduced-transparency: reduce) {
+    :is(.topbar, .chat-nav-panel, .composer, .room-composer, .login-card, .pairing-dialog,
+        .new-session-dialog, .run-details-sheet, .model-config-popover, .permission-mode-popover,
+        .custom-select-menu, .suite-popover, .chat-outline, .tool-purpose, .message.assistant,
+        .workspace-page .collab-head, .workspace-page .room-people, .collab-section,
+        .publication-card, .publication-form) {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      background: var(--om-canvas-haze-top);
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    --om-rim: rgba(244, 247, 250, .34);
+    --om-divider: rgba(244, 247, 250, .24);
+    --om-secondary: #d4dde6;
+    --om-tertiary: #a9b4be;
+  }
+}
+
+:root[data-theme='day']:is([data-palette='graphite-day'], [data-palette='crystal']) {
+  .message pre,
+  .progress-markdown pre {
+    background: rgba(16, 18, 20, .05);
+  }
+
+  .appearance-thumb {
+    background: #ffffff;
+    border-color: var(--om-rim-subtle);
+  }
+
+  :is(.login-card, .pairing-dialog, .new-session-dialog, .run-details-sheet,
+      .model-config-popover, .permission-mode-popover, .custom-select-menu,
+      .suite-popover, .chat-outline, .chat-nav-panel, .composer, .room-composer,
+      .message.user, .message.assistant, .icon-button, .account-trigger, .presence) {
+    border-color: var(--om-rim-subtle);
+    box-shadow: inset 0 1px 0 var(--om-rim);
+  }
+
+  @media (prefers-contrast: more) {
+    --om-rim-subtle: rgba(16, 18, 20, .36);
+    --om-divider: rgba(16, 18, 20, .28);
+    --om-secondary: #222a32;
+    --om-tertiary: #424f5b;
+  }
+}

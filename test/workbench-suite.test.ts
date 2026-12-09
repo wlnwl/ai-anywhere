@@ -56,10 +56,10 @@ test('direct chat defaults to midnight and mist and remembers explicit palettes'
     env.storage.setItem('codex-anywhere.appearance', 'night');
     initializeAppearance();
     assert.equal(getPalette(), 'graphite-night');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0B1026');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0B0C0E');
     setAppearance('day');
     assert.equal(getPalette(), 'graphite-day');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#F4F4FB');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#DCE9F2');
     setAppearance('night');
     assert.equal(getPalette(), 'graphite-night');
     assert.equal(env.storage.getItem('codex-anywhere.palette'), null);

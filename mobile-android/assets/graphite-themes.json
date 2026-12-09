@@ -2,33 +2,33 @@
   {
     "id": "graphite-night",
     "appearance": "night",
-    "name": "夜蓝 · 柔紫",
-    "source": "https://stringers.io/styles/cards/graphite-query.md",
+    "name": "黑曜冷雾",
+    "source": "https://stringers.io/styles/cards/obsidian-mist.md",
     "colors": {
-      "background": "#0B1026",
-      "sidebar": "#10162C",
-      "panel": "#171F39",
-      "border": "#303B58",
-      "text": "#EEF0FF",
-      "muted": "#A6B0CA",
-      "accent": "#B6A3FF",
-      "secondaryAccent": "#70D8DB"
+      "background": "#0B0C0E",
+      "sidebar": "#13161B",
+      "panel": "#191D23",
+      "border": "#2C343D",
+      "text": "#F4F7FA",
+      "muted": "#A9B4BE",
+      "accent": "#9DC5E3",
+      "secondaryAccent": "#8FD3A6"
     }
   },
   {
     "id": "graphite-day",
     "appearance": "day",
-    "name": "雾白 · 柔紫",
-    "source": "https://stringers.io/styles/cards/graphite-query.md",
+    "name": "冰川浅雾",
+    "source": "https://stringers.io/styles/cards/obsidian-mist.md",
     "colors": {
-      "background": "#F4F4FB",
-      "sidebar": "#EBEDF8",
-      "panel": "#FEFEFF",
-      "border": "#CED2E4",
-      "text": "#222843",
-      "muted": "#56617B",
-      "accent": "#694DB7",
-      "secondaryAccent": "#15757D"
+      "background": "#DCE9F2",
+      "sidebar": "#E5F0F7",
+      "panel": "#F5F9FC",
+      "border": "#C2D2DE",
+      "text": "#101214",
+      "muted": "#4A5560",
+      "accent": "#336790",
+      "secondaryAccent": "#247245"
     }
   }
 ]

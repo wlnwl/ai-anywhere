@@ -40,8 +40,21 @@ final class LocalAgentModelProfilesUi {
     void open() { close(); manager(); }
     void openActiveEditor() {
         close();
-        try { editor(credentials.snapshot().active(), false); }
-        catch (Exception error) { unavailable(); }
+        try {
+            LocalAgentCredentials.Profile active = credentials.snapshot().active();
+            if (active == null && activity.localAgentRelay.isConnected()) {
+                manager();
+            } else if (active != null && active.config.isRelay()) {
+                manager();
+            } else {
+                editor(active, false);
+            }
+        } catch (Exception error) { unavailable(); }
+    }
+
+    void openRelayPicker() {
+        close();
+        relayPicker();
     }
     private DialogUi.Sheet sheet(String title, String detail) {
         owned.removeIf(existing -> !existing.dialog.isShowing());
@@ -54,24 +67,206 @@ final class LocalAgentModelProfilesUi {
     private void manager() {
         final LocalAgentCredentials.Snapshot state;
         try { state = credentials.snapshot(); } catch (Exception error) { unavailable(); return; }
-        DialogUi.Sheet sheet = sheet("模型配置", "最多保存 " + LocalAgentCredentials.MAX_PROFILES + " 项命名配置，名称、地址、模型和 API Key 均在本机加密。选用只影响后续发送；不会发起测试请求或改变已发任务。");
+        DialogUi.Sheet sheet = sheet("模型配置", "可直接选用已连接的 AI Anywhere 线上模型（免填 API Key），也可在本机加密保存最多 " + LocalAgentCredentials.MAX_PROFILES + " 项自定义模型配置。");
+        String relaySubtitle = activity.localAgentRelay.isConnected()
+                ? "免填 API Key · 直接使用当前服务器已配置的模型渠道"
+                : "连接并登录 AI Anywhere 服务器后，可一键选用线上模型";
+        sheet.content.addView(activity.popupUi.actionLink("使用 AI Anywhere 线上模型", relaySubtitle, () -> {
+            sheet.dismiss();
+            relayPicker();
+        }));
         sheet.content.addView(activity.popupUi.actionLink("模型分工", LocalAgentModelRolesUi.mainLabel(state, state.activeId) + "\n"
                 + LocalAgentModelRolesUi.visionLabel(state, state.visionMode, state.visionProfileId, state.activeId),
                 () -> roles(() -> { if (sheet.dialog.isShowing()) { sheet.dismiss(); manager(); } })));
-        if (state.profiles.isEmpty()) sheet.content.addView(activity.popupUi.label("还没有模型配置。可先添加一项，手机本机查询仍可直接使用。"));
+        if (state.profiles.isEmpty()) sheet.content.addView(activity.popupUi.label("还没有已保存的模型配置。推荐点上方「使用 AI Anywhere 线上模型」，也可手动添加自定义 API。"));
         else if (state.active() == null) sheet.content.addView(activity.popupUi.label("当前未选用模型。请选择一项后再自由对话。"));
         for (LocalAgentCredentials.Profile profile : state.profiles) {
             boolean selected = profile.id.equals(state.activeId);
-            View row = activity.popupUi.actionLink(profile.name, (selected ? "当前使用 · " : "") + protocol(profile.config.provider) + " · " + profile.config.model
-                    + "\n" + URI.create(profile.config.endpoint).getAuthority(), () -> { sheet.dismiss(); detail(profile); });
+            String summary = profile.config.isRelay()
+                    ? (selected ? "当前使用 · " : "") + "AI Anywhere 中继 · 免 API Key · " + profile.config.model
+                        + "\n" + URI.create(profile.config.endpoint).getAuthority()
+                    : (selected ? "当前使用 · " : "") + protocol(profile.config.provider) + " · " + profile.config.model
+                        + "\n" + URI.create(profile.config.endpoint).getAuthority();
+            View row = activity.popupUi.actionLink(profile.name, summary, () -> { sheet.dismiss(); detail(profile); });
             row.setContentDescription("模型配置：" + profile.name + (selected ? "，当前使用" : "")); sheet.content.addView(row);
         }
-        sheet.setPrimary("添加模型配置", () -> { sheet.dismiss(); editor(null, true); });
+        sheet.setPrimary("添加自定义 API", () -> { sheet.dismiss(); editor(null, true); });
         sheet.setSecondary("关闭", sheet::dismiss); sheet.show();
     }
+    private void relayPicker() {
+        if (!activity.localAgentRelay.isConnected()) {
+            DialogUi.Sheet login = sheet("尚未登录 AI Anywhere",
+                    "先连接团队服务器并登录账号，手机 Agent 就能直接调用服务端已配置好的模型渠道，无需在手机端填写 API Key。");
+            login.setPrimary("去连接服务器", () -> { login.dismiss(); activity.connection(); });
+            login.setSecondary("手动填写 API", () -> { login.dismiss(); editor(null, true); });
+            login.show();
+            return;
+        }
+        DialogUi.Sheet picker = sheet("AI Anywhere 线上模型",
+                "密钥由已连接的 AI Anywhere 服务端安全托管，手机端无需填写 API Key；点选后立即保存并启用。");
+        EditText search = activity.popupUi.field("搜索渠道或模型名称", "", false);
+        search.setContentDescription("搜索 AI Anywhere 模型");
+        search.setVisibility(View.GONE);
+        picker.content.addView(search);
+        TextView status = activity.popupUi.label("正在从 AI Anywhere 服务端读取可用模型…");
+        picker.content.addView(status);
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        picker.content.addView(list);
+        final List<LocalAgentRelay.ModelOption> loaded = new ArrayList<>();
+        final String[] loadedOrigin = { activity.localAgentRelay.currentOrigin() };
+        Runnable renderRows = () -> {
+            if (!picker.dialog.isShowing()) return;
+            String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+            LocalAgentCredentials.Profile currentActive = null;
+            try { currentActive = credentials.snapshot().active(); } catch (Exception ignored) { }
+            list.removeAllViews();
+            int shown = 0;
+            for (LocalAgentRelay.ModelOption option : loaded) {
+                String haystack = (option.channelName + " " + option.model + " " + option.provider).toLowerCase(Locale.ROOT);
+                if (!query.isEmpty() && !haystack.contains(query)) continue;
+                shown++;
+                boolean active = false;
+                if (currentActive != null && currentActive.config.isRelay()) {
+                    active = option.channelId.equals(currentActive.config.relayChannelId())
+                            && option.model.equals(currentActive.config.model)
+                            && loadedOrigin[0].equalsIgnoreCase(currentActive.config.relayOrigin());
+                }
+                String title = option.channelName + " · " + option.model;
+                String subtitle = (active ? "当前使用 · " : "") + protocol(option.protocol) + " · AI Anywhere 中继（免 API Key）";
+                View card = activity.popupUi.actionCard(title, subtitle, active, () -> {
+                    if (!picker.dialog.isShowing()) return;
+                    try {
+                        activateRelayOption(loadedOrigin[0], option);
+                        picker.dismiss();
+                        changed.run();
+                        activity.notice("手机 Agent 已切换为 AI Anywhere：" + option.model);
+                    } catch (IllegalArgumentException invalid) {
+                        picker.setError(invalid.getMessage());
+                    } catch (Exception saveError) {
+                        picker.setError("无法保存所选 AI Anywhere 模型，请重试。");
+                    }
+                });
+                list.addView(card);
+            }
+            if (loaded.isEmpty()) {
+                list.addView(activity.popupUi.label("当前服务端尚未启用支持对话与工具调用的模型渠道。可在网页端「工作台 → 模型渠道」中启用后刷新。"));
+            } else if (shown == 0) {
+                list.addView(activity.popupUi.label("没有匹配的模型，请清空搜索词重试。"));
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { renderRows.run(); }
+            public void afterTextChanged(Editable s) {}
+        });
+        Runnable[] fetch = new Runnable[1];
+        fetch[0] = () -> {
+            if (!picker.dialog.isShowing()) return;
+            picker.setError(null);
+            picker.setBusy(true, "正在刷新…");
+            status.setText("正在从 AI Anywhere 服务端读取可用模型…");
+            activity.localAgentRelay.listModels(new LocalAgentRelay.ModelsListener() {
+                public void onModels(String origin, List<LocalAgentRelay.ModelOption> options) {
+                    handler.post(() -> {
+                        if (!picker.dialog.isShowing()) return;
+                        picker.setBusy(false, null);
+                        loadedOrigin[0] = origin;
+                        loaded.clear();
+                        loaded.addAll(options);
+                        search.setVisibility(options.size() > 6 ? View.VISIBLE : View.GONE);
+                        status.setText("已连接 " + URI.create(origin).getAuthority() + " · 共 " + options.size() + " 个可直接使用的模型");
+                        renderRows.run();
+                    });
+                }
+                public void onError(String message) {
+                    handler.post(() -> {
+                        if (!picker.dialog.isShowing()) return;
+                        picker.setBusy(false, null);
+                        status.setText("读取失败，请检查网络连接或重试。");
+                        picker.setError(message);
+                    });
+                }
+            });
+        };
+        picker.setPrimary("刷新列表", () -> fetch[0].run());
+        picker.setSecondary("返回", () -> { picker.dismiss(); manager(); });
+        picker.show();
+        fetch[0].run();
+    }
+
+    private void activateRelayOption(String relayOrigin, LocalAgentRelay.ModelOption option) throws Exception {
+        LocalAgentRunner.Config config = LocalAgentRunner.Config.forRelay(option.protocol, relayOrigin, option.channelId, option.model);
+        LocalAgentCredentials.Snapshot state = credentials.snapshot();
+        for (LocalAgentCredentials.Profile existing : state.profiles) {
+            if (existing.config.isRelay()
+                    && existing.config.endpoint.equals(config.endpoint)
+                    && existing.config.model.equals(config.model)
+                    && existing.config.provider == config.provider) {
+                credentials.select(existing.id);
+                return;
+            }
+        }
+        String baseName = "AI Anywhere · " + option.channelName;
+        if (option.model != null && !option.model.isEmpty() && !option.channelName.equalsIgnoreCase(option.model)) {
+            String candidate = option.channelName + " · " + option.model;
+            baseName = candidate.length() <= LocalAgentCredentials.MAX_NAME ? candidate : baseName;
+        }
+        String uniqueName = uniqueProfileName(state, baseName);
+        credentials.saveProfile(null, uniqueName, config, true);
+    }
+
+    private static String uniqueProfileName(LocalAgentCredentials.Snapshot state, String rawBase) {
+        String base = rawBase.trim();
+        if (base.isEmpty()) base = "AI Anywhere";
+        if (base.length() > LocalAgentCredentials.MAX_NAME) base = base.substring(0, LocalAgentCredentials.MAX_NAME).trim();
+        String candidate = base;
+        for (int n = 2; n <= 32; n++) {
+            boolean collision = false;
+            for (LocalAgentCredentials.Profile profile : state.profiles) {
+                if (profile.name.equalsIgnoreCase(candidate)) { collision = true; break; }
+            }
+            if (!collision) return candidate;
+            String suffix = " " + n;
+            int maxBase = Math.max(1, LocalAgentCredentials.MAX_NAME - suffix.length());
+            candidate = (base.length() > maxBase ? base.substring(0, maxBase).trim() : base) + suffix;
+        }
+        return base;
+    }
+
     private void detail(LocalAgentCredentials.Profile profile) {
-        DialogUi.Sheet sheet = sheet(profile.name, protocol(profile.config.provider) + "\n模型：" + profile.config.model + "\n" + profile.config.endpoint + "\nAPI Key 已加密保存，不在此显示。");
-        sheet.content.addView(activity.popupUi.actionLink("修改这项配置", "可改名称、协议、地址、模型或密钥", () -> { sheet.dismiss(); editor(profile, true); }));
+        boolean relay = profile.config.isRelay();
+        String description = relay
+                ? "AI Anywhere 中继 · " + protocol(profile.config.provider)
+                    + "\n模型：" + profile.config.model
+                    + "\n服务器：" + profile.config.relayOrigin()
+                    + "\n密钥由 AI Anywhere 服务端托管，手机端无需保存 API Key。"
+                : protocol(profile.config.provider) + "\n模型：" + profile.config.model
+                    + "\n" + profile.config.endpoint + "\nAPI Key 已加密保存，不在此显示。";
+        DialogUi.Sheet sheet = sheet(profile.name, description);
+        if (relay) {
+            final TextView probeStatus = activity.popupUi.label("");
+            probeStatus.setVisibility(View.GONE);
+            final LocalAgentRunner.Call[] activeProbe = { null };
+            sheet.content.addView(activity.popupUi.actionLink("测试这个中继模型", "验证当前 AI Anywhere 中继对话与工具调用往返", () -> {
+                if (activeProbe[0] != null) return;
+                probeStatus.setVisibility(View.VISIBLE);
+                probeStatus.setText("正在通过 AI Anywhere 中继测试模型…");
+                activeProbe[0] = new LocalAgentModelProbe(activity).start(profile.config, message -> handler.post(() -> {
+                    activeProbe[0] = null;
+                    if (sheet.dialog.isShowing()) probeStatus.setText(message);
+                }));
+            }));
+            sheet.content.addView(probeStatus);
+            sheet.content.addView(activity.popupUi.actionLink("切换其他 AI Anywhere 模型", "从当前服务器选择其他已启用的渠道或模型", () -> {
+                if (activeProbe[0] != null) activeProbe[0].cancel();
+                sheet.dismiss();
+                relayPicker();
+            }));
+            sheet.dialog.setOnDismissListener(ignored -> { if (activeProbe[0] != null) activeProbe[0].cancel(); });
+        } else {
+            sheet.content.addView(activity.popupUi.actionLink("修改这项配置", "可改名称、协议、地址、模型或密钥", () -> { sheet.dismiss(); editor(profile, true); }));
+        }
         sheet.content.addView(activity.popupUi.actionLink("删除这项配置", "只删除这项；其他配置和聊天记录保留", () -> confirmDelete(profile, sheet, this::manager)));
         sheet.setPrimary("使用这个配置", () -> {
             try { credentials.select(profile.id); sheet.dismiss(); changed.run(); manager(); }
@@ -94,7 +289,10 @@ final class LocalAgentModelProfilesUi {
         final boolean editingActive;
         try { editingActive = profile != null && profile.id.equals(credentials.snapshot().activeId); }
         catch (Exception error) { unavailable(); return; }
-        DialogUi.Sheet sheet = sheet("模型设置", "选择服务实际使用的接口协议。自由对话和所选资料会发送到此服务；API Key 与配置内容使用 Android 密钥库加密。主模型及图片与 PDF 使用哪项配置，可在“模型分工”中选择。保存不会改变已发任务。");
+        DialogUi.Sheet sheet = sheet("模型设置", "可直接使用已连接的 AI Anywhere 线上模型（免填 API Key），也可自定义第三方模型接口；配置内容使用 Android 密钥库加密。");
+        sheet.content.addView(activity.popupUi.actionLink("使用 AI Anywhere 线上模型",
+                activity.localAgentRelay.isConnected() ? "免填 API Key · 直接调用服务端已配置模型" : "登录 AI Anywhere 后即可一键选用",
+                () -> { sheet.dismiss(); relayPicker(); }));
         EditText name = activity.popupUi.field("配置名称", profile == null ? "" : profile.name, false);
         name.setContentDescription("模型配置名称"); name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(LocalAgentCredentials.MAX_NAME)});
         sheet.content.addView(activity.popupUi.label("配置名称")); sheet.content.addView(name);

@@ -1,6 +1,7 @@
 import { assistantReplyColors } from './reply-colors';
 import { GRAPHITE_PALETTES } from './graphite-palettes';
 import { GITHUB_THEME_PALETTES, type GitHubPaletteId } from './github-theme-palettes';
+import { OBSIDIAN_MIST_SWATCHES } from './theme/tokens';
 import { parseThemeImport, themeLuminance, type ImportedTheme, type ThemeColors } from './theme-import';
 
 export { GITHUB_THEME_PALETTES };
@@ -13,9 +14,9 @@ export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance
   ...GRAPHITE_PALETTES,
   { id: 'night-owl', appearance: 'night', swatch: 'linear-gradient(140deg, #011627 30%, #669df6)', color: '#011627', labelZh: '夜枭蓝', labelEn: 'Night Owl' },
   { id: 'prism', appearance: 'night', swatch: 'linear-gradient(140deg, #17133a 30%, #669df6)', color: '#0d0b1e', labelZh: '霓虹棱镜', labelEn: 'Neon Prism' },
-  { id: 'obsidian', appearance: 'night', swatch: '#0b0b0d', color: '#0b0b0d', labelZh: '黑曜深邃', labelEn: 'Obsidian' },
+  { id: 'obsidian', appearance: 'night', swatch: OBSIDIAN_MIST_SWATCHES.dark, color: '#0B0C0E', labelZh: '黑曜深邃', labelEn: 'Obsidian' },
   { id: 'warm', appearance: 'night', swatch: '#181613', color: '#10100f', labelZh: '暖炭柔暗', labelEn: 'Warm Coal' },
-  { id: 'crystal', appearance: 'day', swatch: '#e8eef6', color: '#e8eef6', labelZh: '晴空冰晶', labelEn: 'Crystal' },
+  { id: 'crystal', appearance: 'day', swatch: OBSIDIAN_MIST_SWATCHES.light, color: '#DCE9F2', labelZh: '晴空冰晶', labelEn: 'Crystal' },
   { id: 'alabaster', appearance: 'day', swatch: '#ebe6dc', color: '#ebe6dc', labelZh: '暖玉素笺', labelEn: 'Alabaster' },
 ];
 

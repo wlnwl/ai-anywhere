@@ -530,6 +530,25 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   { turn: directChats.send(actor, channel.id, payload.clientMessageId, payload.text,
                     channelBusy(channel.id), botArkTurnTimeout(channel, 8 * 60_000)) };
               }
+            } else if (action === 'phoneAgent.models' || action === 'phoneAgent.complete') {
+              if (!channels || !meta.account) throw new Error('account_login_required');
+              if (action === 'phoneAgent.models') {
+                data = { accountId: meta.account.accountId, channels: channels.phoneAgentModels() };
+              } else {
+                const controller = new AbortController();
+                const abort = () => controller.abort();
+                socket.once('close', abort);
+                try {
+                  data = await channels.completePhoneAgent(
+                    String(payload.channelId || ''),
+                    typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : undefined,
+                    payload.payload,
+                    controller.signal,
+                  );
+                } finally {
+                  socket.off('close', abort);
+                }
+              }
             } else if (action === 'device.rename') {
               if (accounts && meta.account?.role !== 'owner') throw new Error('account_forbidden');
               data = deviceRegistry.renameConnector(String(payload.deviceId || ''), payload.label);

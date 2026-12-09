@@ -11,6 +11,15 @@ import { channelBotModels } from './channel-bot-models.js';
 import type { CollabAssignment } from '../shared/collaboration.js';
 
 export type { AgentProvider } from '../shared/agent-providers.js';
+export type PhoneAgentProtocol = 'OPENAI_COMPATIBLE' | 'OPENAI_RESPONSES' | 'ANTHROPIC';
+export type PhoneAgentChannel = {
+  id: string;
+  name: string;
+  provider: AgentProvider;
+  protocol: PhoneAgentProtocol;
+  model: string;
+  models: string[];
+};
 export type AgentChannel = { id: string; name: string; provider: AgentProvider; model: string; models?: string[]; modelEfforts?: Record<string, string[]>; baseUrl: string; enabled: boolean; directChat?: boolean; webSearch?: boolean; botArkMode?: BotArkMode; botArkNode?: BotArkNode };
 type StoredChannel = AgentChannel & { apiKey: string; botArkAccountId?: string };
 type ChannelOptions = { allowedOrigins?: string[]; fetch?: typeof fetch };
@@ -64,7 +73,17 @@ async function responseJson(response: Response): Promise<ProviderResponse> {
   catch { throw new Error('agent_api_invalid_response'); }
 }
 
+function phoneAgentProtocol(provider: AgentProvider): PhoneAgentProtocol | null {
+  if (isBotArkProvider(provider) || provider === 'dot') return null;
+  if (provider === 'anthropic') return 'ANTHROPIC';
+  if (provider === 'amd') return 'OPENAI_RESPONSES';
+  return 'OPENAI_COMPATIBLE';
+}
+
 const DOT_RELAY_REQUEST_TIMEOUT_MS = 15_000;
+const PHONE_AGENT_REQUEST_BYTES = 4 * 1024 * 1024;
+const PHONE_AGENT_RESPONSE_BYTES = 1024 * 1024;
+const PHONE_AGENT_ERROR_BYTES = 16 * 1024;
 
 export class AgentChannels {
   private channels: StoredChannel[] = [];
@@ -233,6 +252,106 @@ export class AgentChannels {
 
   async runDirect(id: string, text: string, requestId: string, signal: AbortSignal) {
     return this.complete(id, text, { requestId }, signal);
+  }
+
+  phoneAgentModels(): PhoneAgentChannel[] {
+    const result: PhoneAgentChannel[] = [];
+    for (const row of this.channels) {
+      if (!row.enabled) continue;
+      const protocol = phoneAgentProtocol(row.provider);
+      if (!protocol) continue;
+      const models = row.models?.length ? [...row.models] : [row.model];
+      result.push({ id: row.id, name: row.name, provider: row.provider, protocol, model: row.model, models });
+    }
+    return result;
+  }
+
+  async completePhoneAgent(
+    id: string,
+    requestedModel: string | undefined,
+    rawPayload: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ status: number; body?: Record<string, unknown>; errorText?: string }> {
+    const channel = this.channels.find(row => row.id === id);
+    if (!channel) throw new Error('agent_channel_not_found');
+    if (!channel.enabled) throw new Error('agent_channel_disabled');
+    const protocol = phoneAgentProtocol(channel.provider);
+    if (!protocol) throw new Error('phone_agent_channel_unsupported');
+    const baseUrl = this.baseUrl(channel.provider, channel.baseUrl);
+    const allowedModels = channel.models?.length ? channel.models : [channel.model];
+    const targetModel = requestedModel ? field(requestedModel, 200, 'invalid_agent_model') : channel.model;
+    if (!allowedModels.includes(targetModel)) throw new Error('agent_model_not_in_list');
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+      throw new Error('invalid_phone_agent_payload');
+    }
+    const bodyObj: Record<string, unknown> = { ...(rawPayload as Record<string, unknown>), model: targetModel, stream: false };
+    const encoded = JSON.stringify(bodyObj);
+    if (Buffer.byteLength(encoded, 'utf8') > PHONE_AGENT_REQUEST_BYTES) {
+      throw new Error('phone_agent_payload_too_large');
+    }
+    const path = protocol === 'ANTHROPIC' ? '/messages' : protocol === 'OPENAI_RESPONSES' ? '/responses' : '/chat/completions';
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      authorization: 'Bearer ' + channel.apiKey,
+    };
+    if (protocol === 'ANTHROPIC') {
+      if (baseUrl === agentProviders.anthropic.baseUrl) {
+        headers['anthropic-version'] = '2023-06-01';
+        headers['x-api-key'] = channel.apiKey;
+        delete headers.authorization;
+      } else {
+        headers['anthropic-version'] = '2026-10-21';
+      }
+    }
+    const deadline = AbortSignal.timeout(120_000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    try {
+      const response = await (this.fetcher ?? fetch)(baseUrl + path, {
+        method: 'POST',
+        headers,
+        body: encoded,
+        signal: stop,
+        redirect: 'manual',
+      });
+      const limit = response.ok ? PHONE_AGENT_RESPONSE_BYTES : PHONE_AGENT_ERROR_BYTES;
+      let rawText = '';
+      if (response.body) {
+        const reader = response.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let bytes = 0;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > limit) {
+            await reader.cancel();
+            if (response.ok) throw new Error('agent_api_response_too_large');
+            chunks.push(value.subarray(0, Math.max(0, value.byteLength - (bytes - limit))));
+            break;
+          }
+          chunks.push(value);
+        }
+        rawText = Buffer.concat(chunks).toString('utf8');
+      }
+      if (!response.ok) {
+        try {
+          const parsed = JSON.parse(rawText);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { status: response.status, body: parsed as Record<string, unknown>, errorText: rawText.slice(0, 4096) };
+          }
+        } catch { /* return raw text */ }
+        return { status: response.status, errorText: rawText.slice(0, 4096) };
+      }
+      let parsed: unknown;
+      try { parsed = JSON.parse(rawText); } catch { throw new Error('agent_api_invalid_response'); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('agent_api_invalid_response');
+      return { status: response.status, body: parsed as Record<string, unknown> };
+    } catch (error) {
+      if (stop.aborted) throw new Error(signal?.aborted ? 'agent_api_cancelled' : 'agent_api_timeout');
+      if (error instanceof Error && /^agent_api_(invalid_response|empty_response|response_too_large)$/.test(error.message)) throw error;
+      throw new Error('agent_api_unavailable');
+    }
   }
 
   private sendBotArkText(channel: StoredChannel, platform: BotArkBot['platform'], text: string, requestId: string, signal: AbortSignal) {

@@ -66,11 +66,28 @@ final class LocalAgentRunner {
 
     static final class Config {
         static final String LEGACY_PROFILE_ID = "legacy-model";
+        static final String RELAY_API_KEY = "__AI_ANYWHERE_RELAY__";
+        static final String RELAY_PATH_PREFIX = "/__aianywhere_relay__/channel/";
         final Provider provider;
         final String endpoint;
         final String model;
         final String apiKey;
         final String profileId;
+
+        static Config forRelay(Provider provider, String relayOrigin, String channelId, String model) {
+            if (provider == null || provider == Provider.GEMINI)
+                throw new IllegalArgumentException("AI Anywhere 中继不支持该协议类型。");
+            if (relayOrigin == null || relayOrigin.trim().isEmpty() || channelId == null || channelId.trim().isEmpty())
+                throw new IllegalArgumentException("缺少 AI Anywhere 服务器或渠道标识。");
+            String origin = relayOrigin.trim();
+            while (origin.endsWith("/")) origin = origin.substring(0, origin.length() - 1);
+            String encoded;
+            try { encoded = java.net.URLEncoder.encode(channelId.trim(), "UTF-8"); }
+            catch (java.io.UnsupportedEncodingException impossible) { throw new IllegalStateException(impossible); }
+            String suffix = provider == Provider.ANTHROPIC ? "/messages"
+                    : provider == Provider.OPENAI_RESPONSES ? "/responses" : "/chat/completions";
+            return new Config(provider, origin + RELAY_PATH_PREFIX + encoded + suffix, model, RELAY_API_KEY);
+        }
 
         Config(String endpoint, String model, String apiKey) {
             this(Provider.OPENAI_COMPATIBLE, endpoint, model, apiKey);
@@ -142,6 +159,27 @@ final class LocalAgentRunner {
             return savedId == null || savedId.isEmpty() ? profileId.isEmpty() || profileId.equals(LEGACY_PROFILE_ID) : profileId.equals(savedId);
         }
 
+        boolean isRelay() {
+            return RELAY_API_KEY.equals(apiKey) && relayChannelId() != null;
+        }
+
+        String relayOrigin() {
+            URI uri = URI.create(endpoint);
+            return uri.getScheme() + "://" + uri.getRawAuthority();
+        }
+
+        String relayChannelId() {
+            URI uri = URI.create(endpoint);
+            String rawPath = uri.getRawPath();
+            if (rawPath == null || !rawPath.startsWith(RELAY_PATH_PREFIX)) return null;
+            int restStart = RELAY_PATH_PREFIX.length();
+            int slash = rawPath.indexOf('/', restStart);
+            String segment = slash > restStart ? rawPath.substring(restStart, slash) : rawPath.substring(restStart);
+            if (segment.isEmpty()) return null;
+            try { return java.net.URLDecoder.decode(segment, "UTF-8"); }
+            catch (IllegalArgumentException | java.io.UnsupportedEncodingException invalid) { return null; }
+        }
+
         private static boolean controls(String value) {
             for (int i = 0; i < value.length(); i++) if (Character.isISOControl(value.charAt(i))) return true;
             return false;
@@ -187,27 +225,60 @@ final class LocalAgentRunner {
 
     interface Connections { HttpURLConnection open(URL endpoint) throws IOException; }
 
+    static final class RelayResponse {
+        final int status;
+        final JSONObject body;
+        final String errorText;
+        final String errorMessage;
+
+        RelayResponse(int status, JSONObject body, String errorText, String errorMessage) {
+            this.status = status;
+            this.body = body;
+            this.errorText = errorText == null ? "" : errorText;
+            this.errorMessage = errorMessage == null ? "" : errorMessage;
+        }
+
+        static RelayResponse error(int status, String message) {
+            return new RelayResponse(status, null, "", message);
+        }
+    }
+
+    interface RelayTransport {
+        RelayResponse complete(String relayOrigin, String channelId, String model, JSONObject payload, Cancellation cancellation)
+                throws IOException, JSONException;
+    }
+
     private final Config config;
     private final ToolDispatcher tools;
     private final Connections connections;
+    private final RelayTransport relay;
     private final int requestTimeoutMs;
     private final int turnTimeoutMs;
     private final Mode mode;
 
     LocalAgentRunner(Config config, ToolDispatcher tools) {
-        this(config, tools, url -> (HttpURLConnection) url.openConnection(), 45000, 180000);
+        this(config, tools, url -> (HttpURLConnection) url.openConnection(), LocalAgentRelay.activeTransport(), 45000, 180000, Mode.CHAT);
+    }
+
+    LocalAgentRunner(Config config, ToolDispatcher tools, RelayTransport relay) {
+        this(config, tools, url -> (HttpURLConnection) url.openConnection(), relay, 45000, 180000, Mode.CHAT);
     }
 
     /** Package-private transport seam for actual loopback HTTP tests; production always validates HTTPS. */
     LocalAgentRunner(Config config, ToolDispatcher tools, Connections connections, int requestTimeoutMs, int turnTimeoutMs) {
-        this(config, tools, connections, requestTimeoutMs, turnTimeoutMs, Mode.CHAT);
+        this(config, tools, connections, LocalAgentRelay.activeTransport(), requestTimeoutMs, turnTimeoutMs, Mode.CHAT);
     }
 
     LocalAgentRunner(Config config, ToolDispatcher tools, Connections connections, int requestTimeoutMs, int turnTimeoutMs, Mode mode) {
+        this(config, tools, connections, LocalAgentRelay.activeTransport(), requestTimeoutMs, turnTimeoutMs, mode);
+    }
+
+    LocalAgentRunner(Config config, ToolDispatcher tools, Connections connections, RelayTransport relay,
+                     int requestTimeoutMs, int turnTimeoutMs, Mode mode) {
         if (config == null || tools == null || connections == null || requestTimeoutMs <= 0 || turnTimeoutMs <= 0) {
             throw new IllegalArgumentException("请先配置模型和本机工具。");
         }
-        this.config = config; this.tools = tools; this.connections = connections;
+        this.config = config; this.tools = tools; this.connections = connections; this.relay = relay;
         this.requestTimeoutMs = requestTimeoutMs; this.turnTimeoutMs = turnTimeoutMs; this.mode = mode;
     }
 
@@ -1001,6 +1072,7 @@ final class LocalAgentRunner {
     private JSONObject request(Call call, JSONObject payload) throws IOException, JSONException, AgentException {
         byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_REQUEST_BYTES) throw fail(Code.LIMIT, "本轮上下文过长，请新建会话。");
+        if (config.isRelay()) return relayRequest(call, payload);
         HttpURLConnection connection = connections.open(new URL(config.endpoint));
         boolean successfulHttp = false;
         LocalAgentTokenUsage usage = LocalAgentTokenUsage.missing();
@@ -1068,6 +1140,39 @@ final class LocalAgentRunner {
                 catch (RuntimeException ignored) { }
             }
         }
+    }
+
+    private JSONObject relayRequest(Call call, JSONObject payload) throws IOException, JSONException, AgentException {
+        RelayTransport transport = relay != null ? relay : LocalAgentRelay.activeTransport();
+        if (transport == null) {
+            throw fail(Code.CONFIG, "当前尚未登录 AI Anywhere 中继，请先回到首页连接服务器后再使用中继模型。");
+        }
+        RelayResponse response = transport.complete(config.relayOrigin(), config.relayChannelId(), config.model, payload, call);
+        call.throwIfCancelled();
+        if (!response.errorMessage.isEmpty()) {
+            throw new AgentException(new Failure(response.status == 401 ? Code.CONFIG : Code.NETWORK,
+                    response.errorMessage, response.status));
+        }
+        int status = response.status;
+        if (status < 200 || status >= 300) {
+            String detail = response.errorText.isEmpty() && response.body != null
+                    ? response.body.toString().toLowerCase(java.util.Locale.ROOT)
+                    : response.errorText.toLowerCase(java.util.Locale.ROOT);
+            if (rejectsContext(detail)) throw new AgentException(new Failure(Code.LIMIT,
+                    "模型的上下文容量不足，已停止本轮。请减少所选资料或新建会话；原记录没有删除。", status), true);
+            if (call.hasImage && (status == 400 || status == 422) && rejectsVision(detail)) {
+                throw new AgentException(new Failure(Code.VISION_UNSUPPORTED, "所选模型或接口不支持图片输入，请选择支持视觉的模型。", status));
+            }
+            String message = status == 401 || status == 403 ? "AI Anywhere 上游模型服务拒绝认证，请在工作台检查该渠道配置。"
+                    : status == 429 ? "上游模型服务正在限流或额度不足，请稍后重试。"
+                    : "AI Anywhere 上游模型返回 HTTP " + status + "，请检查工作台渠道配置或切换其他模型。";
+            throw new AgentException(new Failure(Code.HTTP, message, status));
+        }
+        if (response.body == null) throw fail(Code.PROTOCOL, "AI Anywhere 中继没有返回有效的模型 JSON 响应。");
+        LocalAgentTokenUsage usage = LocalAgentTokenUsage.parse(config.provider, response.body);
+        try { call.listener.onUsage(config.provider, config.model, usage); }
+        catch (RuntimeException ignored) { }
+        return response.body;
     }
 
     private static String errorText(HttpURLConnection connection) throws IOException {

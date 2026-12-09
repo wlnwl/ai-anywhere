@@ -3,7 +3,6 @@ package local.ai.anywhere;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Matrix;
@@ -15,8 +14,8 @@ final class ReasoningSeekBar extends SeekBar {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final AppPalette palette;
     private final float unit;
-    private final Shader blue = new LinearGradient(0, 0, 1, 0, 0xff347af1, 0xff488efc, Shader.TileMode.CLAMP);
-    private final Shader purple;
+    private final Shader steady;
+    private final Shader peakFill;
     private final Matrix transform = new Matrix();
     private ValueAnimator movement;
     private float position;
@@ -27,7 +26,12 @@ final class ReasoningSeekBar extends SeekBar {
         super(context);
         this.palette = palette;
         this.level = level;
-        purple = new LinearGradient(0, 0, 1, 0, 0xff544fe6, palette.day ? 0xff9244bb : 0xffc792ea, Shader.TileMode.CLAMP);
+        int start = palette.isObsidianMist
+                ? (palette.day ? 0xFF6B9EC4 : 0xFF5D819B)
+                : palette.accent;
+        int end = palette.glow;
+        steady = new LinearGradient(0, 0, 1, 0, start, end, Shader.TileMode.CLAMP);
+        peakFill = new LinearGradient(0, 0, 1, 0, end, palette.primaryCtaFill, Shader.TileMode.CLAMP);
         unit = getResources().getDisplayMetrics().density;
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         int inset = Math.round(14 * unit);
@@ -69,31 +73,37 @@ final class ReasoningSeekBar extends SeekBar {
         float cy = getHeight() / 2f, radius = 9 * unit, thumb = 11 * unit;
         float x = left + (getMax() == 0 ? 0 : position / getMax()) * travel;
         boolean peak = isPeak(level);
-        paint.setColor(palette.day ? 0xffdbe1ea : 0xff293547);
+        paint.setColor(palette.track);
         canvas.drawRoundRect(left - thumb, cy - radius, left + travel + thumb, cy + radius, radius, radius, paint);
-        Shader fill = peak ? purple : blue;
-        transform.setScale(x - left + thumb, 1);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(unit);
+        paint.setColor(palette.rim);
+        canvas.drawRoundRect(left - thumb, cy - radius, left + travel + thumb, cy + radius, radius, radius, paint);
+        paint.setStyle(Paint.Style.FILL);
+        Shader fill = peak ? peakFill : steady;
+        transform.setScale(Math.max(1f, x - left + thumb), 1);
         transform.postTranslate(left - thumb, 0);
         fill.setLocalMatrix(transform);
-        paint.setColor(Color.WHITE);
+        paint.setColor(palette.primaryCtaFill);
         paint.setShader(fill);
         canvas.drawRoundRect(left - thumb, cy - radius, x, cy + radius, radius, radius, paint);
         paint.setShader(null);
-        if ("ultra".equals(level) || "max".equals(level)) {
-            paint.setColor("ultra".equals(level) ? 0xccffffff : 0x88ffffff);
-            for (int i = 0; left + (i * 19 + 5) * unit < x - thumb; i++) {
-                canvas.drawCircle(left + (i * 19 + 5) * unit, cy + ((i * 7) % 11 - 5) * unit, .85f * unit, paint);
-            }
-        }
         for (int i = 0; i <= getMax(); i++) {
             float tick = left + (getMax() == 0 ? 0 : (float) i / getMax()) * travel;
-            paint.setColor(tick <= x ? 0x99403065 : palette.hint);
-            canvas.drawCircle(tick, cy, 1.6f * unit, paint);
+            paint.setColor(tick <= x ? ChatSurfaceUi.withAlpha(palette.primaryCtaInk, 150) : palette.tertiary);
+            canvas.drawCircle(tick, cy, 1.5f * unit, paint);
         }
-        paint.setColor(isFocused() ? (peak ? 0xffa78bfa : 0xff609bff) : 0x44303650);
-        canvas.drawCircle(x, cy, thumb + (isFocused() ? 2 : 1) * unit, paint);
-        paint.setColor(Color.WHITE);
+        if (isFocused() || dragging) {
+            paint.setColor(palette.glowHalo);
+            canvas.drawCircle(x, cy, thumb + 2.5f * unit, paint);
+        }
+        paint.setColor(palette.primaryCtaFill);
         canvas.drawCircle(x, cy, thumb, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(unit);
+        paint.setColor(palette.rim);
+        canvas.drawCircle(x, cy, thumb, paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     @Override protected void onDetachedFromWindow() {

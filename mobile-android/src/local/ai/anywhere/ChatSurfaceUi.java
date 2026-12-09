@@ -1,8 +1,5 @@
 package local.ai.anywhere;
 
-import android.animation.ObjectAnimator;
-import android.animation.StateListAnimator;
-import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -18,7 +15,6 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -51,9 +47,7 @@ final class ChatSurfaceUi {
                 ? android.R.style.Theme_Material_Light_NoActionBar
                 : android.R.style.Theme_Material_NoActionBar);
         FrameLayout canvas = new FrameLayout(activity);
-        canvas.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{palette.canvasStart, palette.canvasEnd}));
+        canvas.setBackground(DesignTokens.canvasBackground(palette));
         LinearLayout root = new LinearLayout(activity) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
                 int width = Math.min(MeasureSpec.getSize(widthSpec), activity.dp(640));
@@ -61,7 +55,7 @@ final class ChatSurfaceUi {
             }
         };
         root.setOrientation(LinearLayout.VERTICAL);
-        int padH = activity.dp(palette.compact ? 10 : 14);
+        int padH = activity.dp(palette.compact ? DesignTokens.SPACE_MARGIN_COMPACT : DesignTokens.SPACE_MARGIN);
         root.setPadding(padH, activity.dp(palette.compact ? 4 : 6), padH, activity.dp(palette.compact ? 6 : 10));
         root.setClipChildren(true);
         root.setFocusableInTouchMode(true);
@@ -102,7 +96,7 @@ final class ChatSurfaceUi {
 
     static GradientDrawable bubble(MainActivity activity, AppPalette palette, boolean own) {
         boolean rtl = activity.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-        float r = activity.dp(19);
+        float r = activity.dp(DesignTokens.RADIUS_PANEL - 2);
         float tail = activity.dp(6);
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(own ? palette.userBubble : palette.assistantBubble);
@@ -110,7 +104,8 @@ final class ChatSurfaceUi {
         shape.setCornerRadii(tailEnd
                 ? new float[]{r, r, r, r, tail, tail, r, r}
                 : new float[]{r, r, r, r, r, r, tail, tail});
-        if (!own) shape.setStroke(activity.dp(1), palette.softBorder);
+        if (palette.isObsidianMist) shape.setStroke(activity.dp(DesignTokens.STROKE_RIM_DP), palette.rim);
+        else if (!own) shape.setStroke(activity.dp(1), palette.softBorder);
         return shape;
     }
 
@@ -132,7 +127,7 @@ final class ChatSurfaceUi {
         button.setMinHeight(activity.dp(44));
         button.setMinimumHeight(activity.dp(44));
         button.setPadding(activity.dp(11), 0, activity.dp(11), 0);
-        button.setStateListAnimator(null);
+        DesignTokens.attachPressScale(button);
         button.setOnClickListener(ignored -> action.run());
         styleHeaderIconButton(activity, button, palette, shape, active);
         return button;
@@ -140,11 +135,11 @@ final class ChatSurfaceUi {
 
     static void styleHeaderIconButton(MainActivity activity, Button button, AppPalette palette,
                                       UiIcon.Shape shape, boolean active) {
-        int fill = active ? palette.selectedSurface : palette.headerButtonSurface;
-        int stroke = active ? palette.accent : palette.headerButtonBorder;
-        int tint = active ? palette.accent : palette.text;
+        int fill = active ? palette.well : palette.panelSurface;
+        int stroke = active ? palette.glowRim : palette.rim;
+        int tint = active ? (palette.isObsidianMist ? palette.text : palette.accent) : palette.iconTint;
         button.setBackgroundTintList(null);
-        button.setBackground(ripple(activity, palette, fill, stroke, 22));
+        button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
         button.setCompoundDrawablesRelative(icon(activity, shape, tint, 20), null, null, null);
     }
 
@@ -161,7 +156,7 @@ final class ChatSurfaceUi {
         button.setMinHeight(activity.dp(38));
         button.setMinimumHeight(activity.dp(38));
         button.setPadding(activity.dp(13), activity.dp(6), activity.dp(13), activity.dp(6));
-        button.setStateListAnimator(null);
+        DesignTokens.attachPressScale(button);
         button.setOnClickListener(ignored -> action.run());
         stylePillButton(activity, button, palette, primary, tinted, true);
         return button;
@@ -169,22 +164,22 @@ final class ChatSurfaceUi {
 
     static void stylePillButton(MainActivity activity, Button button, AppPalette palette,
                                 boolean primary, boolean tinted, boolean enabled) {
-        int fill = !enabled ? palette.statusSurface
-                : primary ? palette.accent
-                : tinted ? palette.selectedSurface
-                : palette.buttonSurface;
-        int stroke = !enabled ? palette.softBorder
-                : primary ? palette.accent
-                : tinted ? palette.accent
-                : palette.softBorder;
-        int textColor = !enabled ? palette.hint
-                : primary ? palette.onAccent
-                : tinted ? palette.accent
+        int fill = !enabled ? palette.panelSurface
+                : primary ? palette.primaryCtaFill
+                : tinted ? palette.well
+                : palette.panelStrongSurface;
+        int stroke = !enabled ? palette.divider
+                : primary ? Color.TRANSPARENT
+                : tinted ? palette.glowRim
+                : palette.rim;
+        int textColor = !enabled ? palette.tertiary
+                : primary ? palette.primaryCtaInk
+                : tinted ? (palette.isObsidianMist ? palette.text : palette.accent)
                 : palette.text;
         button.setTypeface(Typeface.DEFAULT, primary || tinted ? Typeface.BOLD : Typeface.NORMAL);
         button.setTextColor(textColor);
         button.setBackgroundTintList(null);
-        button.setBackground(ripple(activity, palette, fill, stroke, 19));
+        button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
     }
 
     static Button createSendButton(MainActivity activity, AppPalette palette, Runnable action) {
@@ -198,25 +193,9 @@ final class ChatSurfaceUi {
         button.setMinimumHeight(activity.dp(44));
         button.setGravity(Gravity.CENTER);
         button.setOnClickListener(ignored -> action.run());
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            StateListAnimator feedback = new StateListAnimator();
-            feedback.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, scaleAnimator(button, .95f));
-            feedback.addState(new int[]{}, scaleAnimator(button, 1f));
-            button.setStateListAnimator(feedback);
-        } else {
-            button.setStateListAnimator(null);
-        }
+        DesignTokens.attachPressScale(button);
         styleSendButton(activity, button, palette, false, false);
         return button;
-    }
-
-    private static ObjectAnimator scaleAnimator(View view, float scale) {
-        ObjectAnimator motion = ObjectAnimator.ofPropertyValuesHolder(view,
-                android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
-                android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale));
-        motion.setDuration(110);
-        motion.setInterpolator(new PathInterpolator(.23f, 1f, .32f, 1f));
-        return motion;
     }
 
     static void styleSendButton(MainActivity activity, Button button, AppPalette palette,
@@ -228,30 +207,36 @@ final class ChatSurfaceUi {
             button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             button.setCompoundDrawablesRelative(null, null, null, null);
             button.setPadding(activity.dp(14), 0, activity.dp(14), 0);
-            int fill = enabled ? palette.connecting : palette.buttonSurface;
-            button.setTextColor(enabled ? Color.WHITE : palette.hint);
-            button.setBackground(ripple(activity, palette, fill, Color.TRANSPARENT, 22));
+            int fill = enabled ? palette.connecting : palette.panelSurface;
+            int stroke = enabled ? Color.TRANSPARENT : palette.rim;
+            button.setTextColor(enabled ? (palette.isObsidianMist ? DesignTokens.DARK_CANVAS : Color.WHITE) : palette.tertiary);
+            button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
             button.setContentDescription("重试发送");
         } else {
             button.setText("");
             button.setPadding(activity.dp(11), 0, activity.dp(11), 0);
-            int fill = enabled ? palette.accent : palette.buttonSurface;
-            button.setBackground(ripple(activity, palette, fill, Color.TRANSPARENT, 22));
+            int fill = enabled ? palette.primaryCtaFill : palette.panelSurface;
+            int stroke = enabled ? Color.TRANSPARENT : palette.rim;
+            button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
             button.setCompoundDrawablesRelative(
-                    icon(activity, UiIcon.Shape.SEND, enabled ? palette.onAccent : palette.hint, 22),
+                    icon(activity, UiIcon.Shape.SEND, enabled ? palette.primaryCtaInk : palette.tertiary, 22),
                     null, null, null);
             button.setContentDescription("发送消息");
         }
     }
 
     static void styleComposerCard(MainActivity activity, LinearLayout card, AppPalette palette, boolean focused) {
-        card.setBackground(rounded(activity, palette.cardSurface, focused ? palette.accent : palette.border, 24));
+        card.setElevation(0f);
+        card.setBackground(rounded(activity,
+                focused ? palette.panelStrongSurface : palette.panelSurface,
+                focused ? palette.glowRim : palette.rim,
+                DesignTokens.RADIUS_PANEL));
     }
 
     static void styleCursor(MainActivity activity, EditText input, AppPalette palette) {
         if (Build.VERSION.SDK_INT >= 29) {
             GradientDrawable cursor = new GradientDrawable();
-            cursor.setColor(palette.accent);
+            cursor.setColor(palette.glow);
             cursor.setSize(activity.dp(2), activity.dp(22));
             input.setTextCursorDrawable(cursor);
         }
@@ -260,9 +245,9 @@ final class ChatSurfaceUi {
     static void styleBanner(MainActivity activity, TextView view, AppPalette palette, boolean error) {
         view.setTextColor(error ? palette.error : palette.muted);
         view.setBackground(rounded(activity,
-                error ? palette.errorSurface : palette.statusSurface,
-                error ? palette.errorBorder : Color.TRANSPARENT,
-                12));
+                error ? palette.errorSurface : palette.panelSurface,
+                error ? palette.errorBorder : palette.divider,
+                DesignTokens.RADIUS_ICON_TILE));
     }
 
     static TextView avatarBadge(MainActivity activity, String name, int fill, int textColor, int sizeDp) {
@@ -291,7 +276,7 @@ final class ChatSurfaceUi {
         chip.setTextColor(textColor);
         chip.setIncludeFontPadding(false);
         chip.setPadding(activity.dp(8), activity.dp(3), activity.dp(8), activity.dp(3));
-        chip.setBackground(rounded(activity, fill, stroke, 10));
+        chip.setBackground(rounded(activity, fill, stroke, DesignTokens.RADIUS_PILL));
         return chip;
     }
 

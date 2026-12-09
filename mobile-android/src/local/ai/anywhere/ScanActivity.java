@@ -12,7 +12,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback,Cam
    int padBottom = Math.round(16 * d);
    LinearLayout root = new LinearLayout(this);
    root.setOrientation(LinearLayout.VERTICAL);
-   root.setBackgroundColor(palette.canvasStart);
+   root.setBackground(DesignTokens.canvasBackground(palette));
    hint = new TextView(this);
    hint.setText("将配对二维码放入取景框\n识别在手机本地完成");
    hint.setTextColor(palette.text);
@@ -30,10 +30,12 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback,Cam
    cancel.setTextColor(palette.text);
    cancel.setMinHeight(Math.round(50 * d));
    android.graphics.drawable.GradientDrawable btnBg = new android.graphics.drawable.GradientDrawable();
-   btnBg.setColor(palette.buttonSurface);
-   btnBg.setCornerRadius(Math.round(25 * d));
+   btnBg.setColor(palette.panelStrongSurface);
+   btnBg.setCornerRadius(Math.round(DesignTokens.RADIUS_PILL * d));
+   btnBg.setStroke(Math.max(1, Math.round(DesignTokens.STROKE_RIM_DP * d)), palette.rim);
    cancel.setBackground(new android.graphics.drawable.RippleDrawable(
        android.content.res.ColorStateList.valueOf(palette.ripple), btnBg, null));
+   DesignTokens.attachPressScale(cancel);
    cancel.setOnClickListener(view -> finish());
    LinearLayout.LayoutParams cancelLayout = new LinearLayout.LayoutParams(-1, -2);
    int m = Math.round(16 * d);
