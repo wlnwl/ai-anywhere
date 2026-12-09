@@ -1,13 +1,19 @@
-# AI Anywhere · Graphite
+# AI Anywhere · Midnight violet and Lavender mist
 
-AI Anywhere opens in Graphite on a fresh installation. Both clients use the same light and dark palette definitions in `web/src/graphite-palettes.ts`. A user's saved theme takes precedence. The base surfaces and teal controls adapt [Stringers Graphite Query](https://stringers.io/styles/cards/graphite-query.md).
+AI Anywhere opens in **Midnight violet** (夜蓝 · 柔紫) on a fresh installation. Its light counterpart is **Lavender mist** (雾白 · 柔紫). Both themes reserve violet for primary controls and use teal sparingly for secondary emphasis. Their flat surfaces and compact controls draw on [Stringers Graphite Query](https://stringers.io/styles/cards/graphite-query.md).
 
-| Surface | Dark | Light |
+The web app and Android share the definitions in `web/src/graphite-palettes.ts`. The stored IDs remain `graphite-night` and `graphite-day` so existing selections survive an upgrade. A user's saved theme takes precedence.
+
+| Role | 夜蓝 · 柔紫 | 雾白 · 柔紫 |
 | --- | --- | --- |
-| Canvas | `#141414` | `#F2F2F0` |
-| Panel | `#1F1F1F` | `#FFFFFF` |
-| Body text | `#D9D9D6` | `#2B2B2B` |
-| Primary control | `#22B8CF` | `#006C7C` |
+| Canvas | `#0B1026` | `#F4F4FB` |
+| Sidebar | `#10162C` | `#EBEDF8` |
+| Panel | `#171F39` | `#FEFEFF` |
+| Border | `#303B58` | `#CED2E4` |
+| Body text | `#EEF0FF` | `#222843` |
+| Secondary text | `#A6B0CA` | `#56617B` |
+| Primary control | `#B6A3FF` | `#694DB7` |
+| Secondary accent | `#70D8DB` | `#15757D` |
 
 ## Interaction
 

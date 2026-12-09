@@ -244,7 +244,7 @@
 .run-nav-label { display: grid; min-width: 0; gap: 2px; }
 .run-nav-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--workspace-muted); }
 .run-nav button[data-state=attention] .run-nav-dot { background: #d89b4f; }
-.run-nav button[data-state=running] .run-nav-dot { background: var(--run-accent); }
+.run-nav button[data-state=running] .run-nav-dot { background: var(--run-live, var(--run-accent)); }
 .run-nav button[data-state=completed] .run-nav-dot { background: var(--appearance-positive, #30d158); }
 
 .run-nav strong,
@@ -435,7 +435,7 @@
 .run-status.executing,
 .run-status.running,
 .run-node[data-state=running] small {
-  color: var(--run-accent);
+  color: var(--run-live, var(--run-accent));
 }
 
 .run-plan,

@@ -1,16 +1,16 @@
 import type { ThemeColors } from './theme-import.js';
 
-// Source for the Web and bundled Android variants. Light teal is darkened for text controls.
+// Keep the stored palette IDs so existing selections follow the updated Web and Android colors.
 const variants = [
   {
-    id: 'graphite-night', appearance: 'night', labelZh: '石墨 · 深色', labelEn: 'Graphite dark',
-    colors: { background: '#141414', sidebar: '#191919', panel: '#1F1F1F', border: '#4A4A4A',
-      text: '#D9D9D6', muted: '#AAAAA7', accent: '#22B8CF', secondaryAccent: '#A0D3D9' },
+    id: 'graphite-night', appearance: 'night', labelZh: '夜蓝 · 柔紫', labelEn: 'Midnight violet',
+    colors: { background: '#0B1026', sidebar: '#10162C', panel: '#171F39', border: '#303B58',
+      text: '#EEF0FF', muted: '#A6B0CA', accent: '#B6A3FF', secondaryAccent: '#70D8DB' },
   },
   {
-    id: 'graphite-day', appearance: 'day', labelZh: '石墨 · 浅色', labelEn: 'Graphite light',
-    colors: { background: '#F2F2F0', sidebar: '#ECECEA', panel: '#FFFFFF', border: '#B9B9B6',
-      text: '#2B2B2B', muted: '#646461', accent: '#006C7C', secondaryAccent: '#375F67' },
+    id: 'graphite-day', appearance: 'day', labelZh: '雾白 · 柔紫', labelEn: 'Lavender mist',
+    colors: { background: '#F4F4FB', sidebar: '#EBEDF8', panel: '#FEFEFF', border: '#CED2E4',
+      text: '#222843', muted: '#56617B', accent: '#694DB7', secondaryAccent: '#15757D' },
   },
 ] as const satisfies readonly { id: string; appearance: string; labelZh: string; labelEn: string; colors: ThemeColors }[];
 

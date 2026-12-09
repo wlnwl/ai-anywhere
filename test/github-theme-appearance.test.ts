@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import {
   getAppearance, getImportedTheme, getPalette, initializeAppearance, removeImportedTheme,
   GITHUB_THEME_PALETTES, setAppearance, setImportedTheme, setPalette,
 } from '../web/src/appearance.js';
-import { parseThemeImport } from '../web/src/theme-import.js';
+import { GRAPHITE_PALETTES } from '../web/src/graphite-palettes.js';
+import { parseThemeImport, themeContrast, themeLuminance } from '../web/src/theme-import.js';
+
+test('the Android bundle mirrors the web defaults and both palettes meet text contrast across surfaces', () => {
+  const asset = new URL('../mobile-android/assets/graphite-themes.json', import.meta.url);
+  const android = JSON.parse(readFileSync(asset, 'utf8'));
+  assert.deepEqual(android, GRAPHITE_PALETTES.map(({ id, appearance, labelZh, source, colors }) =>
+    ({ id, appearance, name: labelZh, source, colors })));
+  for (const { id, colors } of GRAPHITE_PALETTES) {
+    for (const ink of ['text', 'muted', 'accent', 'secondaryAccent'] as const) {
+      for (const surface of ['background', 'sidebar', 'panel'] as const) {
+        const ratio = themeContrast(themeLuminance(colors[ink]), themeLuminance(colors[surface]));
+        assert.ok(ratio >= 4.5, `${id}: ${ink} on ${surface} has contrast ${ratio}`);
+      }
+    }
+  }
+});
 
 test('GitHub and imported themes apply native tokens and restore independently in chat and workspace', () => {
   const { document } = parseHTML('<html><head><meta name="theme-color"></head></html>');
@@ -32,7 +49,9 @@ test('GitHub and imported themes apply native tokens and restore independently i
     initializeAppearance(true);
     assert.equal(getPalette(), 'graphite-night');
     assert.equal(root.dataset.externalPalette, '');
-    assert.equal(root.style.getPropertyValue('--theme-background'), '#141414');
+    assert.equal(root.style.getPropertyValue('--theme-background'), '#0B1026');
+    assert.equal(root.style.getPropertyValue('--theme-accent'), '#B6A3FF');
+    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#70D8DB');
 
     const imported = parseThemeImport('codex-theme-v1:{"name":"Sample","variant":"dark","theme":{"surface":"#123","ink":"#EEE","accent":"#AAF"}}');
     assert.ok(imported);
@@ -49,6 +68,9 @@ test('GitHub and imported themes apply native tokens and restore independently i
 
     setAppearance('day');
     assert.equal(getPalette(), 'graphite-day');
+    assert.equal(root.style.getPropertyValue('--theme-background'), '#F4F4FB');
+    assert.equal(root.style.getPropertyValue('--theme-accent'), '#694DB7');
+    assert.equal(root.style.getPropertyValue('--theme-secondary-accent'), '#15757D');
     setAppearance('night');
     assert.equal(getPalette(), 'imported');
 

@@ -49,16 +49,17 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
   };
 }
 
-test('appearance defaults to Graphite for direct chat and remembers explicit palettes', () => {
+test('direct chat defaults to midnight and mist and remembers explicit palettes', () => {
   const env = installDom();
   try {
     assert.deepEqual(THEME_PALETTES.map(item => item.id), ['graphite-night', 'graphite-day', 'night-owl', 'prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
     env.storage.setItem('codex-anywhere.appearance', 'night');
     initializeAppearance();
     assert.equal(getPalette(), 'graphite-night');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#141414');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0B1026');
     setAppearance('day');
     assert.equal(getPalette(), 'graphite-day');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#F4F4FB');
     setAppearance('night');
     assert.equal(getPalette(), 'graphite-night');
     assert.equal(env.storage.getItem('codex-anywhere.palette'), null);

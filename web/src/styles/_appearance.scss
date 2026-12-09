@@ -439,8 +439,35 @@ $day-colors: ();
   }
 
   :root:is([data-palette='graphite-night'], [data-palette='graphite-day']) {
+    --appearance-border: var(--theme-border);
+    accent-color: var(--theme-accent);
+
     :is(.app-shell, .conversation, .login-shell, .startup-shell, .workspace-page.collab-board) {
       background: var(--theme-background);
+    }
+
+    .workspace-page.collab-board {
+      --workspace-pane: var(--theme-panel);
+      --workspace-field: color-mix(in srgb, var(--theme-panel) 38%, var(--theme-background));
+    }
+
+    .run-workbench {
+      --run-chrome: var(--theme-sidebar);
+      --run-live: var(--theme-secondary-accent);
+      --run-selected: color-mix(in srgb, var(--theme-accent) 17%, var(--theme-panel));
+    }
+
+    .run-graph-panel {
+      background: radial-gradient(ellipse at 75% 0%, color-mix(in srgb, var(--theme-accent) 8%, transparent), transparent 65%),
+        var(--theme-background);
+    }
+
+    .run-graph { background-color: transparent; }
+    .run-graph .run-node:not([aria-pressed=true]) { background-color: var(--theme-panel); }
+    .run-graph .run-node[aria-pressed=true] { box-shadow: inset 3px 0 var(--theme-accent); }
+
+    @media (prefers-contrast: more) {
+      --appearance-border: color-mix(in srgb, var(--theme-border) 35%, var(--theme-text));
     }
   }
 }

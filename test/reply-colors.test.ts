@@ -17,8 +17,7 @@ function assertReadable(colors: ReturnType<typeof assistantReplyColors>) {
 }
 
 test('built-in and GitHub reply palettes meet 4.5:1 on both text and inline-code surfaces', () => {
-  for (const item of THEME_PALETTES) assertReadable(assistantReplyColors(item.color, item.appearance, item.id));
-  for (const item of GITHUB_THEME_PALETTES) {
+  for (const item of [...THEME_PALETTES, ...GITHUB_THEME_PALETTES]) {
     assertReadable(assistantReplyColors(item.color, item.appearance, item.id, item.colors));
   }
 });
@@ -46,7 +45,7 @@ test('imported theme colors close to their backgrounds are adjusted for readable
 });
 
 test('room palettes give different agents readable solid backgrounds in day and night modes', () => {
-  for (const palette of [...THEME_PALETTES.map(item => ({ ...item, colors: undefined })), ...GITHUB_THEME_PALETTES]) {
+  for (const palette of [...THEME_PALETTES, ...GITHUB_THEME_PALETTES]) {
     const surfaces = new Set<string>();
     for (let slot = 0; slot < 96; slot += 1) {
       const colors = roomAssistantReplyColors(slot, palette.appearance, palette.id, palette.colors);
