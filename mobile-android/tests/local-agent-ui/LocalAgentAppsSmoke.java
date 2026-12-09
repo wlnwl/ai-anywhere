@@ -214,7 +214,17 @@ public final class LocalAgentAppsSmoke extends Instrumentation {
     private static String renderedText(View view){StringBuilder text=new StringBuilder();if(view instanceof TextView)text.append(((TextView)view).getText()).append('\n');if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)text.append(renderedText(group.getChildAt(i)));}return text.toString();}
     private Bundle receipt(String method){Bundle value=getTargetContext().getContentResolver().call(HandoffFixtureProvider.URI,method,nonce,null);if(value==null)throw new IllegalStateException("missing external receipt");return value;}
     private void setText(String label,String value){AccessibilityNodeInfo node=waitNode(label,false);Bundle args=new Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,value);check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args),"native search text set");}
-    private void click(String label){AccessibilityNodeInfo node=waitNode(label,false);while(node!=null){if(node.isClickable()&&node.isEnabled()&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;node=node.getParent();}throw new IllegalStateException("not clickable "+label);}
+    private void click(String label){
+        long until=SystemClock.elapsedRealtime()+10000;int scrolls=0;
+        while(SystemClock.elapsedRealtime()<until){
+            // A debounced search replaces its rows; reacquire a node if Android rejects an obsolete one.
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow(),node=findNode(root,label,false);
+            while(node!=null){if(node.isVisibleToUser()&&node.isClickable()&&node.isEnabled()&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;node=node.getParent();}
+            AccessibilityNodeInfo scroll=findScrollable(root);if(scroll!=null&&scrolls++<4)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+            SystemClock.sleep(90);
+        }
+        throw new IllegalStateException("not clickable "+label);
+    }
     private AccessibilityNodeInfo waitNode(String label,boolean contains){long until=SystemClock.elapsedRealtime()+10000;int scrolls=0;while(SystemClock.elapsedRealtime()<until){AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow(),node=findNode(root,label,contains);if(node!=null)return node;AccessibilityNodeInfo scroll=findScrollable(root);if(scroll!=null&&scrolls++<4)scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);SystemClock.sleep(90);}throw new IllegalStateException("missing UI "+label);}
     private static AccessibilityNodeInfo findNode(AccessibilityNodeInfo node,String label,boolean contains){if(node==null)return null;for(CharSequence text:new CharSequence[]{node.getText(),node.getContentDescription()})if(text!=null&&(contains?text.toString().contains(label):text.toString().equals(label)))return node;for(int i=0;i<node.getChildCount();i++){AccessibilityNodeInfo found=findNode(node.getChild(i),label,contains);if(found!=null)return found;}return null;}
     private static AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo node){if(node==null)return null;if(node.isScrollable()&&"local.ai.anywhere".contentEquals(node.getPackageName()))return node;for(int i=0;i<node.getChildCount();i++){AccessibilityNodeInfo found=findScrollable(node.getChild(i));if(found!=null)return found;}return null;}
