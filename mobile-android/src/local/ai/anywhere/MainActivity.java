@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
  LocalShellUi phoneShell;
  TaskNotifications notifications;
  TaskInboxUi taskInbox;
- Button taskButton;
+ private Button approvalTasksButton, runningTasksButton;
  TaskNotifications.Target notificationTarget;
  TextView approvalStatus;
  String lastPresenceDevice="", lastPresenceRelay="", approvalStatusRequest="";
@@ -157,8 +157,6 @@ public class MainActivity extends Activity {
    deviceControl.addView(appTitle, new LinearLayout.LayoutParams(-1, -2));
 
    deviceLabel = new TextView(this);
-   deviceLabel.setText(selectedDeviceId.isEmpty() ? "选择电脑"
-       : prefs.getString("deviceName:" + selectedDeviceId, "选择电脑"));
    deviceLabel.setTextSize(12);
    deviceLabel.setCompoundDrawablePadding(dp(4));
    deviceLabel.setSingleLine();
@@ -183,6 +181,12 @@ public class MainActivity extends Activity {
    bar.addView(workspaceButton, new LinearLayout.LayoutParams(-2, -2));
    moreButton = iconButton("更多操作", this::openActions);
    bar.addView(moreButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+   bar.addOnLayoutChangeListener((v, l, t, r, btm, ol, ot, or, ob) -> {
+     // Give the conversation title and execution source room at large font sizes.
+     int visibility = r-l < dp(300) * getResources().getConfiguration().fontScale ? View.GONE : View.VISIBLE;
+     assistantsButton.setVisibility(visibility);
+     workspaceButton.setVisibility(visibility);
+   });
    root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
    status = text("请连接服务器并选择电脑", 13);
@@ -192,21 +196,22 @@ public class MainActivity extends Activity {
    LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
    statusLayout.topMargin = dp(4);
    statusLayout.bottomMargin = dp(4);
-   LinearLayout statusBar = new LinearLayout(this);
-   statusBar.setGravity(Gravity.CENTER_VERTICAL);
-   statusBar.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+   LinearLayout taskBar = new LinearLayout(this);
+   taskBar.setGravity(Gravity.CENTER_VERTICAL);
+   approvalTasksButton = button("", () -> taskInbox.open("approval"));
+   runningTasksButton = button("", () -> taskInbox.open("running"));
    localAgentButton = button("手机 Agent", () -> localAgentUi.open());
-   localAgentButton.setSingleLine();
    localAgentButton.setContentDescription("打开手机 Agent，无需连接电脑");
-   statusBar.addView(localAgentButton, new LinearLayout.LayoutParams(-2, -2));
-   taskButton = button("任务", () -> taskInbox.open());
-   taskButton.setSingleLine();
-   taskButton.setPaddingRelative(dp(12), 0, dp(12), 0);
-   LinearLayout.LayoutParams taskLayout = new LinearLayout.LayoutParams(-2, -2);
-   taskLayout.setMarginStart(dp(6));
-   statusBar.addView(taskButton, taskLayout);
-   taskInbox = new TaskInboxUi(this, taskButton);
-   root.addView(statusBar, statusLayout);
+   for (Button entry : new Button[]{approvalTasksButton, runningTasksButton, localAgentButton}) {
+     entry.setSingleLine(false);
+     entry.setPaddingRelative(dp(4), dp(5), dp(4), dp(5));
+     LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1f);
+     if (taskBar.getChildCount() > 0) cell.setMarginStart(dp(4));
+     taskBar.addView(entry, cell);
+   }
+   taskInbox = new TaskInboxUi(this, approvalTasksButton, runningTasksButton);
+   root.addView(taskBar, new LinearLayout.LayoutParams(-1, -2));
+   root.addView(status, statusLayout);
 
    approvalStatus=text("",13);
    approvalStatus.setPadding(dp(10),dp(6),dp(10),dp(8));
@@ -549,8 +554,10 @@ public class MainActivity extends Activity {
    android.graphics.drawable.GradientDrawable statusBackground = surface(choice.statusSurface, 12);
    statusBackground.setStroke(0, android.graphics.Color.TRANSPARENT);
    status.setBackground(statusBackground);
-   taskButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 16));
-   taskButton.setTextColor(choice.selectedMuted);
+   approvalTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.softBorder, 12));
+   approvalTasksButton.setTextColor(choice.selectedMuted);
+   runningTasksButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 12));
+   runningTasksButton.setTextColor(choice.text);
    localAgentButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 16));
    localAgentButton.setTextColor(choice.text);
    approvalStatus.setTextColor(choice.accent);
@@ -599,6 +606,9 @@ public class MainActivity extends Activity {
    DialogUi.Sheet sheet = popupUi.create("", "更多操作", "");
    actionsSheet = sheet;
    sheet.dialog.setOnDismissListener(dialog -> { if (actionsSheet == sheet) actionsSheet = null; });
+   if (workspaceButton.getVisibility() == View.GONE) {
+     addActionRow(sheet, "助手", () -> { endComputerDiagnostic(); assistantChats.open(); }, "协作工作台", this::openWorkspace);
+   }
    addActionRow(sheet, "连接", this::connection, "刷新", this::refresh);
    addActionRow(sheet, "权限", this::readPermissions, accountControlAvailable ? "账号" : "状态", () -> {
      if (!ready) { notice("请先连接电脑"); return; }
@@ -725,7 +735,14 @@ public class MainActivity extends Activity {
          sheet.dismiss();
          new AndroidThemeUi(this, popupUi).open(palette, this::applyPaletteChoice);
        }));
-   sheet.content.addView(popupUi.label("光学主题（4 套预设）"));
+   sheet.content.addView(popupUi.label("界面主题"));
+   for (GithubThemes.Theme theme : GithubThemes.graphite(this)) {
+     sheet.content.addView(popupUi.actionCard(theme.name, null, theme.id.equals(palette.preset), () -> {
+       applyPaletteChoice(palette.withGithubTheme(theme));
+       sheet.dismiss();
+       openWorkbenchSuite();
+     }));
+   }
    String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_WARM, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_ALABASTER };
    String[] titles = { "黑曜深邃", "暖炭柔暗", "晴空冰晶", "暖玉素笺" };
    String[] details = { "OLED 纯黑深邃 · 冷静高对比", "低蓝光暖炭 · 夜间护眼", "日光通透冰蓝 · 清爽聚焦", "纸感柔和暖玉 · 长时间阅读" };
@@ -1369,7 +1386,7 @@ public class MainActivity extends Activity {
      phoneShell.disconnect(ready);
      saveComposerDraft();
      accounts.close();models.select("",false);sends.disconnect(selectedDeviceId);generation++;cancelHistoryPoll();historyRequestId="";historyDirty=false;
-     selectedDeviceId=id;selectingDevice=true;deviceLabel.setText(label);
+     selectedDeviceId=id;selectingDevice=true;
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
      historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;conversationStream.clear();earlierSummary.clear();
      sessionPages=new SessionPages();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
@@ -1981,9 +1998,14 @@ public class MainActivity extends Activity {
 
  private void updateConversationHeader() {
    bindComposerDraft();
-   String fallback = "antigravity".equals(agentId) ? "Antigravity · AI Anywhere" : "AI Anywhere";
-   appTitle.setText(thread.isEmpty() || conversationTitle.trim().isEmpty()
-       ? fallback : conversationTitle);
+   appTitle.setText(thread.isEmpty() || conversationTitle.trim().isEmpty() ? "AI Anywhere" : conversationTitle);
+   String host = prefs.getString("deviceName:" + selectedDeviceId, selectedDeviceId);
+   String runtime = prefs.getString("deviceAgent:" + selectedDeviceId, "");
+   String source = host;
+   if (!runtime.isEmpty() && !host.regionMatches(true, 0, runtime + " · ", 0, runtime.length() + 3)) {
+     source = runtime + " · " + host;
+   }
+   deviceLabel.setText(selectedDeviceId.isEmpty() ? "选择电脑" : source);
    updateDeviceIndicator();
  }
 
@@ -2656,6 +2678,8 @@ protected void onDestroy(){
    agentId = nextAgent.isEmpty() ? "codex" : nextAgent;
    String nextLabel = data.optString("agentLabel", "").trim();
    agentLabel = !nextLabel.isEmpty() ? nextLabel : ("antigravity".equals(agentId) ? "Antigravity" : "Codex");
+   String runtime = "antigravity".equals(agentId) ? "agy" : agentLabel;
+   prefs.edit().putString("deviceAgent:" + selectedDeviceId, runtime).apply();
    JSONObject caps = data.optJSONObject("capabilities");
    desktopProjectsAvailable = caps != null && caps.optBoolean("desktopProjects");
    updateProjectFilter();

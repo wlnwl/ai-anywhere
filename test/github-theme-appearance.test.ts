@@ -30,9 +30,9 @@ test('GitHub and imported themes apply native tokens and restore independently i
     assert.equal(GITHUB_THEME_PALETTES.length, 7);
 
     initializeAppearance(true);
-    assert.equal(getPalette(), 'obsidian');
-    assert.equal(root.dataset.externalPalette, undefined);
-    assert.ok(!root.style.getPropertyValue('--theme-background'));
+    assert.equal(getPalette(), 'graphite-night');
+    assert.equal(root.dataset.externalPalette, '');
+    assert.equal(root.style.getPropertyValue('--theme-background'), '#141414');
 
     const imported = parseThemeImport('codex-theme-v1:{"name":"Sample","variant":"dark","theme":{"surface":"#123","ink":"#EEE","accent":"#AAF"}}');
     assert.ok(imported);
@@ -48,15 +48,15 @@ test('GitHub and imported themes apply native tokens and restore independently i
     assert.equal(getImportedTheme()?.name, 'Sample');
 
     setAppearance('day');
-    assert.equal(getPalette(), 'crystal');
+    assert.equal(getPalette(), 'graphite-day');
     setAppearance('night');
     assert.equal(getPalette(), 'imported');
 
     removeImportedTheme();
     initializeAppearance(true);
-    assert.equal(getPalette(), 'obsidian');
+    assert.equal(getPalette(), 'graphite-night');
     assert.equal(getImportedTheme(), null);
-    assert.equal(root.dataset.externalPalette, undefined);
+    assert.equal(root.dataset.externalPalette, '');
   } finally {
     if (oldDocument) Object.defineProperty(globalThis, 'document', oldDocument);
     else Reflect.deleteProperty(globalThis, 'document');

@@ -268,16 +268,49 @@
 
 .run-overview-title h3 {
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: clamp(15px, 1.6vw, 21px);
   font-weight: 650;
   line-height: 1.3;
 }
 
+.run-overview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
 .run-overview-title {
+  flex: 1 1 18rem;
+  min-width: 0;
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 4px 10px;
+}
+
+.run-next-action {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  max-width: min(100%, 32ch);
+  overflow-wrap: anywhere;
+}
+
+.run-next-action:empty { display: none; }
+.run-next-action small { color: var(--workspace-muted); font-size: 12px; line-height: 1.4; }
+.collab-board .run-workbench .run-next-action button {
+  min-height: 36px;
+  padding-inline: 14px;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.run-view-body [tabindex="-1"]:focus-visible {
+  outline: 2px solid var(--run-accent);
+  outline-offset: -2px;
 }
 
 .run-overview .publication-blocker {
@@ -776,11 +809,14 @@
 }
 
 @media (max-width: 880px) {
+  .collab-board .run-workbench .run-next-action button { min-height: 48px; }
   .collab-board .run-workbench :is(input:not([type=checkbox]), select, textarea) { font-size: 16px; }
   .collab-board .run-workbench :is(.run-view-tabs button, .run-worker-tabs button, .run-mobile-toggle, .run-create) { min-height: 36px; }
 }
 
 @container orca-pane (max-width: 520px) {
+  .run-overview-row { align-items: start; }
+  .run-next-action { max-width: 100%; }
   .run-candidates { grid-template-columns: minmax(0, 1fr); }
   .run-plan-toolbar { justify-content: flex-start; }
   .collab-board .run-workbench .run-view-tabs button { padding-inline: 10px; }

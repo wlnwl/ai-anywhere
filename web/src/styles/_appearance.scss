@@ -437,4 +437,10 @@ $day-colors: ();
       }
     }
   }
+
+  :root:is([data-palette='graphite-night'], [data-palette='graphite-day']) {
+    :is(.app-shell, .conversation, .login-shell, .startup-shell, .workspace-page.collab-board) {
+      background: var(--theme-background);
+    }
+  }
 }

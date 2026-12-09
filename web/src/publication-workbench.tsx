@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { COLLAB_TASK_MAX_FILE_BYTES, type CollabFile, type CollabProject, type CollabPublication, type CollabTask, type PublicationAgent, type PublicationPlan, type PublicationStep } from '../../src/shared/collaboration';
 import { validatePublicationPlan } from '../../src/shared/publication-plan';
 import { ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, isRoomTaskText, type RoomAttachment } from '../../src/shared/room-attachments';
@@ -99,6 +100,27 @@ function dependsOn(steps: PublicationStep[], key: string, target: string, visite
 
 function currentTasks(run: Run, tasks: CollabTask[]) {
   return tasks.filter(task => task.publicationId === run.id && (task.publicationRound ?? 1) === (run.round ?? 1));
+}
+
+type RunView = 'canvas' | 'execution' | 'review' | 'delivery';
+
+function nextRunAction(run: Run, workers: CollabTask[], waiting: CollabTask | undefined, reviewer: CollabTask | undefined, author: boolean):
+  { view: RunView; label: string; task?: CollabTask } | undefined {
+  if (run.archivedAt || run.status === 'completed') return { view: 'delivery', label: t('查看交付', 'View delivery') };
+  if (run.status === 'proposed' || (run.status === 'blocked' && !run.confirmedAt)) return;
+  if (waiting) {
+    const label = waiting.approval?.decision === null ? t('查看审批请求', 'View approval request')
+      : author ? t('答复 Agent', 'Answer agent') : t('查看 Agent 提问', 'View agent question');
+    return { view: 'execution', label, task: waiting };
+  }
+  if (run.mode === 'compare' && !run.selectedCandidateId &&
+    workers.some(task => task.publicationRole === 'work' && task.status === 'completed' && task.worktreePatchHash)) {
+    return { view: 'review', label: t('对比候选改动', 'Compare changes') };
+  }
+  if (reviewer && reviewer.status !== 'queued' && reviewer.status !== 'cancelled') {
+    return { view: 'review', label: t('查看独立复查', 'View independent review') };
+  }
+  if (workers.length) return { view: 'execution', label: t('查看执行进度', 'View progress') };
 }
 
 function taskState(task?: CollabTask) {
@@ -226,7 +248,6 @@ function StepGraph({ plan, selected, linkSource, selectedLink, editable, taskByS
               if (!editable || linkSource || event.button !== 0) return;
               drag.current = { key: step.key, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
               event.currentTarget.setPointerCapture?.(event.pointerId);
-              select(step.key);
             }}
             onPointerMove={event => {
               const saved = drag.current;
@@ -238,7 +259,10 @@ function StepGraph({ plan, selected, linkSource, selectedLink, editable, taskByS
               const saved = drag.current;
               if (saved?.pointerId === event.pointerId && Math.hypot(event.clientX - saved.x, event.clientY - saved.y) >= 5) {
                 const next = pointAt(event);
-                if (next) move(step.key, next);
+                if (next) {
+                  select(step.key);
+                  move(step.key, next);
+                }
               }
               drag.current = undefined;
               setDragAt(undefined);
@@ -325,7 +349,8 @@ function StepInspector({ plan, step, agents, attachments, sharedFiles, editable,
   </fieldset>;
 }
 
-function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId, divider }: {
+function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId, divider, actionHost }: {
+  actionHost: HTMLDivElement | null;
   divider: ReactNode;
   run: Run; tasks: CollabTask[]; agents: RunAgent[]; viewerId?: string; name(id: string): string;
   attachments: RoomAttachment[]; sharedFiles: CollabFile[]; attachmentForRun?: RoomAttachment; clearAttachment?(): void;
@@ -340,13 +365,15 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
   const [notice, setNotice] = useState('');
   const [check, setCheck] = useState(false);
   const [replanCoordinator, setReplanCoordinator] = useState('');
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorId = useId();
+  const actionHintId = useId();
   const dirty = !!draft && JSON.stringify(draft.plan) !== JSON.stringify(draft.base);
   const conflict = dirty && draft.revision !== run.revision;
   const plan = dirty ? draft.plan : initial;
   const selected = plan.steps.find(step => step.key === picked) ?? plan.steps[0];
   const author = viewerId === run.authorId;
-  const editable = author && (run.status === 'proposed' || run.status === 'blocked') && !run.confirmedAt;
+  const editable = author && (run.status === 'proposed' || run.status === 'blocked') && !run.confirmedAt && !run.archivedAt;
   const compare = run.mode === 'compare';
   const eligible = agents.filter(agent => agent.online !== false && agent.publicationRead === true);
   const assignees = new Set(plan.steps.map(step => step.assigneeId));
@@ -388,6 +415,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
       paths: [], dependsOn: [], deliverable: '' }],
       layout: { ...layout, [key]: spot } });
     setPicked(key);
+    setInspectorOpen(true);
   }
 
   function assignAgent(agentId: string, point?: Position, stepKey?: string) {
@@ -402,10 +430,12 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
     if (!step) return addStep(agentId, point);
     setPlan({ ...plan, steps: plan.steps.map(item => item.key === step.key ? { ...item, assigneeId: agentId } : item) });
     setPicked(step.key);
+    setInspectorOpen(true);
   }
 
   function pickStep(key: string) {
     setPicked(key);
+    setInspectorOpen(true);
     setSelectedLink(undefined);
     if (!linkSource) return;
     if (dependsOn(plan.steps, linkSource, key)) {
@@ -471,10 +501,32 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
   </div>;
   if (!run.plan && !editable) return replanControls || null;
 
+  // The editor remains mounted across tabs so its header action always sees the current draft and revision.
+  const needsSave = dirty || !run.plan;
+  const validationHint = conflict
+    ? t('方案已有新版本，请在画布中核对更改。', 'The plan has changed. Review your edits on the canvas.')
+    : !plan.steps.length ? t('先在画布中添加步骤，并选择独立复查员。', 'Add a step and choose an independent reviewer on the canvas.')
+    : issue;
+  const actionHint = needsSave ? validationHint : '';
+  async function submitPlan() {
+    if (!needsSave) {
+      await commit('collab.confirmPublication', address);
+      return;
+    }
+    const updated = await commit('collab.updatePublicationPlan', { ...address, plan: proposal });
+    if (updated) { setDraft(undefined); setCheck(false); }
+  }
   return <section className="run-plan" aria-label={t('方案工作区', 'Plan workspace')}>
+    {editable && actionHost && createPortal(<>
+      <button type="button" className="collab-primary" disabled={needsSave ? !canSave : busy || !!run.blocker}
+        aria-describedby={actionHint ? actionHintId : undefined} onClick={() => void submitPlan()}>
+        {needsSave ? t('保存方案', 'Save plan') : t('确认方案并开工', 'Confirm plan and start')}
+      </button>
+      {actionHint && <small id={actionHintId}>{actionHint}</small>}
+    </>, actionHost)}
     <div className="run-section-heading run-pane-heading">
       <h4>{t('分工画布', 'Assignment canvas')}</h4>
-      {selected && <button type="button" aria-expanded={inspectorOpen} onClick={() => setInspectorOpen(previous => !previous)}>
+      {selected && <button type="button" aria-expanded={inspectorOpen} aria-controls={inspectorId} onClick={() => setInspectorOpen(previous => !previous)}>
         {inspectorOpen ? t('收起步骤属性', 'Hide step properties') : t('显示步骤属性', 'Show step properties')}</button>}
     </div>
     {editable && <div className="run-plan-toolbar run-graph-actions">
@@ -495,7 +547,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
           { ...step, attachmentIds: [...(step.attachmentIds ?? []), attachmentForRun.id] } : step) });
         clearAttachment?.();
       }}>{t('把附件加入当前步骤', 'Attach the file to the selected step')}</button>}
-    {check && <p className={issue ? 'collab-error' : 'collab-meta'} role="status">{issue || t('方案通过检查。保存后即可确认。', 'Plan checks passed. Save it before confirmation.')}</p>}
+    {check && <p className={issue ? 'collab-error' : 'collab-meta'} role="status">{issue || t('方案通过检查。', 'Plan checks passed.')}</p>}
     {conflict && <div className="run-draft-conflict" role="status">
       <p>{t('此方案有新版本。你可以查看新版，或把当前编辑重新应用到新版草稿，再检查并保存。', 'A newer plan is available. Load it, or reapply your changes to the latest draft before checking and saving.')}</p>
       <div className="run-plan-toolbar">
@@ -523,7 +575,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
         taskByStep={taskByStep} name={name} select={pickStep} move={move} pickLink={link => { setSelectedLink(link); setLinkSource(undefined); }}
         dropAgent={(id, point, key) => assignAgent(id, point, key)} />
       {selected && inspectorOpen && divider}
-      {selected && <aside hidden={!inspectorOpen} className="run-inspector-pane" aria-label={t('步骤属性', 'Step properties')}><StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
+      {selected && <aside id={inspectorId} hidden={!inspectorOpen} className="run-inspector-pane" aria-label={t('步骤属性', 'Step properties')}><StepInspector plan={plan} step={selected} agents={eligible} attachments={attachments} sharedFiles={sharedFiles} name={name} editable={editable && !busy}
         compare={compare} remove={() => remove(selected.key)} move={point => move(selected.key, point)}
         change={values => { setSelectedLink(undefined); setPlan(previous => ({ ...previous, steps: previous.steps.map(step =>
           step.key === selected.key ? { ...step, ...values } : step) })); }} /></aside>}
@@ -545,14 +597,6 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
         {replanControls}
         {run.previousPlan && <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.updatePublicationPlan',
           { ...address, restorePrevious: true })}>{t(`恢复方案 v${run.previousPlan.revision}`, `Restore plan v${run.previousPlan.revision}`)}</button>}
-        <button type="button" disabled={!canSave}
-          onClick={async () => {
-            const updated = await commit('collab.updatePublicationPlan', { ...address, plan: proposal });
-            if (updated) { setDraft(undefined); setCheck(false); }
-          }}>
-          {t('保存方案', 'Save plan')}</button>
-        <button type="button" className="collab-primary" disabled={busy || dirty || !run.plan || !!run.blocker}
-          onClick={() => void commit('collab.confirmPublication', address)}>{t('确认方案并开工', 'Confirm plan and start')}</button>
       </div>
     </div>}
   </section>;
@@ -735,7 +779,9 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
   }, [project.id, request]);
   const runs = [...(project.publications ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   const run = runs.find(item => item.id === selectedId);
-  const [view, setView] = useState<'canvas' | 'execution' | 'review' | 'delivery'>(() => initialExecution ? 'execution' : run?.archivedAt ? 'delivery' : 'canvas');
+  const [view, setView] = useState<RunView>(() => initialExecution ? 'execution' : run?.archivedAt ? 'delivery' : 'canvas');
+  const [actionHost, setActionHost] = useState<HTMLDivElement | null>(null);
+  const destinationPane = useRef<HTMLDivElement>(null);
   const [taskId, setTaskId] = useState('');
   const tasks = run ? project.tasks.filter(task => task.publicationId === run.id) : [];
   const current = run ? currentTasks(run, tasks) : [];
@@ -743,6 +789,18 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
   const awaiting = workers.filter(needsReply);
   const work = workers.find(task => task.id === taskId) ?? awaiting[0] ?? workers.find(task => task.status === 'running') ?? workers[0];
   const reviewing = current.find(task => task.publicationRole === 'review');
+  const next = run && nextRunAction(run, workers, awaiting[0], reviewing, viewerId === run.authorId);
+  function openNextAction() {
+    if (!next) return;
+    // Mount the requested worker or review panel before handing keyboard focus to it.
+    flushSync(() => {
+      if (next.task) setTaskId(next.task.id);
+      setView(next.view);
+    });
+    const question = next.task && next.task.approval?.decision !== null
+      ? destinationPane.current?.querySelector<HTMLTextAreaElement>('textarea[name="reply"]') : null;
+    (question ?? destinationPane.current)?.focus();
+  }
   const receiptProps = { projectId: project.id, tasks, viewerId, name, busy, commit, loadPatch, attachmentAccess };
   const attachments = Array.from(new Map(project.roomMessages?.flatMap(message => message.attachments?.map(file => [file.id, file] as const) ?? [])).values()).reverse();
   const devices = agents.filter(agent => !agent.id.startsWith('api:'));
@@ -800,15 +858,20 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
         </section>
         : <>
           <header className="run-overview">
-            <div className="run-overview-title">
-              <h3>{run.goal}</h3>
-              <span className={'run-status ' + run.status}>{run.archivedAt ? t('已归档', 'Archived') : publicationStages[run.status] ?? run.status}</span>
+            <div className="run-overview-row">
+              <div className="run-overview-title">
+                <h3>{run.goal}</h3>
+                <span className={'run-status ' + run.status}>{run.archivedAt ? t('已归档', 'Archived') : publicationStages[run.status] ?? run.status}</span>
+              </div>
+              <div className="run-next-action" ref={setActionHost}>
+                {next && <button type="button" className="collab-primary" onClick={openNextAction}>{next.label}</button>}
+              </div>
             </div>
+            {run.blocker && <p className="publication-blocker" role="status">{publicationIssue(run.blocker)}</p>}
             <RunStartGate projectId={project.id} runId={run.id} tasks={project.tasks} gateId={run.startGateId}
               locked={!!run.confirmedAt || !!run.archivedAt} owner={!!flowOwner} busy={busy} commit={commit} />
             <IssueLinks key={run.id} projectId={project.id} runId={run.id} links={run.issueLinks} busy={busy}
               editable={!!flowOwner || viewerId === run.authorId} commit={commit} />
-            {run.blocker && <p className="publication-blocker" role="status">{publicationIssue(run.blocker)}</p>}
           </header>
           <nav className="run-view-tabs" aria-label={t('Run 详情', 'Run details')}>
             {([['canvas', t('画布', 'Canvas')], ['execution', t('执行', 'Execution')],
@@ -820,7 +883,7 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
             <div hidden={view !== 'canvas'}>
               <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles} divider={contextDivider}
                 attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
-                busy={busy} commit={commit} projectId={project.id} />
+                busy={busy} commit={commit} projectId={project.id} actionHost={actionHost} />
             </div>
             {view === 'execution' && <>
               <div className="run-content-split">
@@ -831,7 +894,7 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
                       <span className={'run-status ' + (needsReply(task) ? 'blocked' : task.status)}>{task.title}</span>
                     </button>)}
                   </nav>}
-                  {work ? <div className="run-pane-body">
+                  {work ? <div className="run-pane-body" ref={destinationPane} tabIndex={-1}>
                     <header className="run-section-heading"><h4>{work.title}</h4><span className={'run-status ' + (needsReply(work) ? 'blocked' : work.status)}>{taskState(work)}</span></header>
                     <p className="collab-meta">{(work.deviceId || work.targetDeviceId) && name(work.deviceId || work.targetDeviceId!)}</p>
                     <WorkerReports task={work} projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit}
@@ -845,7 +908,7 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
                 {contextDivider}<RunContext run={run} name={name} />
               </div>
             </>}
-            {view === 'review' && <div className="run-content-split run-review-split"><div className="run-review-pane">
+            {view === 'review' && <div className="run-content-split run-review-split"><div className="run-review-pane" ref={destinationPane} tabIndex={-1}>
               {run.mode === 'compare' && <CandidateComparison run={run} tasks={current} viewerId={viewerId} busy={busy} name={name}
                 commit={commit} loadPatch={loadPatch} projectId={project.id} />}
               {run.mode !== 'compare' && <PublicationCard {...receiptProps} publication={run} hidePlanActions />}
@@ -854,7 +917,7 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
               {reviewing ? <div className="run-pane-body"><PublicationCard {...receiptProps} publication={run} focusedTaskId={reviewing.id} />
               </div> : <p className="collab-meta run-pane-body">{t('选定候选后开始独立复查。', 'Independent review starts after you select a candidate.')}</p>}
             </aside> : <RunContext run={run} name={name} />}</div>}
-            {view === 'delivery' && <div className="run-content-split"><div className="run-pane-body">
+            {view === 'delivery' && <div className="run-content-split"><div className="run-pane-body" ref={destinationPane} tabIndex={-1}>
               {run.status === 'completed' ?
               <RunDelivery key={run.id} run={run} tasks={tasks} name={name}
                 projectId={project.id} author={viewerId === run.authorId} busy={busy} commit={commit} /> :

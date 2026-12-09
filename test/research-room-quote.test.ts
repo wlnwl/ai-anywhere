@@ -98,8 +98,10 @@ test('research and ordinary room menus copy discussion, append to the active dra
     tasks:[{ id:'answer', title:'Answer', instructions:'', result:answer, fileIds:[], status:'completed',
       roomMessageId:'question', roomAgentName:'Dot', targetDeviceId:'agent', deviceId:'agent', createdAt:2, updatedAt:3 }] };
   session.setItem(JSON.stringify(['aianywhere.room.draft','alice',project.id,'']), 'My unsent note');
+  const assigned: unknown[] = [];
   const render = async (data: CollabProject) => act(async () => root.render(createElement(CollaborationRoom, {
-    project:data, viewerId:'alice', agents:[], busy:false, async commit() { assert.fail('Menu actions must not submit a message'); }
+    project:data, viewerId:'alice', agents:[], busy:false, assign(text, device) { assigned.push([text, device]); },
+    async commit() { assert.fail('Menu actions must not submit a message'); }
   })));
   const rightClick = async (selector: string) => {
     const event = Object.assign(new window.Event('contextmenu', {bubbles:true,cancelable:true}),{button:2,clientX:50,clientY:60});
@@ -117,6 +119,13 @@ test('research and ordinary room menus copy discussion, append to the active dra
   };
   try {
     await render(discussion);
+    assert.equal(document.querySelectorAll('.room-assign').length, 1);
+    const more = document.querySelector<HTMLButtonElement>('.room-response .room-reply-more')!;
+    await act(async () => more.click());
+    assert.equal(more.getAttribute('aria-expanded'), 'true');
+    await choose('分配为任务');
+    assert.deepEqual(assigned, [[answer, 'agent']]);
+    assert.equal(more.getAttribute('aria-expanded'), 'false');
     const before = document.querySelector('[role="log"]')!.textContent;
     assert.equal(await rightClick('.room-post:not(.room-response) .progress-markdown'),true);
     await choose('复制消息');

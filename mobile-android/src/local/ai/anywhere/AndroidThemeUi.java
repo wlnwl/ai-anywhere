@@ -59,7 +59,7 @@ final class AndroidThemeUi {
         }));
         GithubThemes.Theme source = GithubThemes.find(activity, palette.preset);
         if (source != null && !source.source.isEmpty()) {
-            sheet.content.addView(ui.actionLink("在 GitHub 查看主题来源", null, () -> {
+            sheet.content.addView(ui.actionLink("查看主题来源", null, () -> {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(source.source));
                 if (intent.resolveActivity(activity.getPackageManager()) != null) activity.startActivity(intent);
             }));

@@ -37,6 +37,7 @@ test('the room combines typed and roster invitations, resolves ambiguous picks b
       async commit(action, payload) { assert.equal(action, 'collab.room.send'); writes.push(payload); return project; } })));
     assert.match(document.querySelector('.room-invitation')!.textContent!, /由 Dot 2 邀请.*Inspect the tests/);
     assert.match(document.querySelectorAll('.room-invitation')[1].textContent!, /Codex 回传给 Dot 2.*Please confirm receipt/);
+    assert.equal(document.querySelector('.room-thread-receipt'), null, 'agent handoffs are not user invitations');
     const input = document.querySelector('textarea')!;
     input.setSelectionRange = (start, end) => { input.selectionStart = start!; input.selectionEnd = end!; };
     const type = async (value: string) => {
@@ -74,6 +75,10 @@ test('the room combines typed and roster invitations, resolves ambiguous picks b
     await act(async () => { codex.click(); dot.click(); });
     assert.equal(search.hasAttribute('disabled'), true);
     assert.match(document.querySelector('.room-composer')!.textContent!, /模型 API/);
+    assert.match(document.querySelector('.room-composer-recipients')!.textContent!, /发给.*Codex.*Dot 1/);
+    assert.match(document.getElementById(search.getAttribute('aria-describedby')!)!.textContent!, /Dot 1 不支持联网/);
+    await act(async () => document.querySelector<HTMLButtonElement>('.room-search-hint button')!.click());
+    assert.ok(document.querySelector('.room-people.open button[data-search-agent]'));
     await act(async () => { document.querySelector('form')!.dispatchEvent(new window.Event('submit', {bubbles:true, cancelable:true})); });
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].targetDeviceIds, ['local', 'api:one']);
@@ -142,6 +147,7 @@ test('the room advertises direct replies for muse and dot without @ and submits 
     assert.match(auto.textContent!, /Dot · one · test-transit/);
     assert.match(auto.textContent!, /Dot · test-transit/);
     assert.doesNotMatch(auto.textContent!, /Cue · cue · test-transit/);
+    assert.equal(document.querySelector('.room-api-notice'), null, 'BotArk auto-responders should not be labelled as model APIs');
     const directCount = [...document.querySelectorAll('.room-roster button')].filter(btn => btn.textContent?.includes('无需 @')).length;
     assert.equal(directCount, 3);
     const input = document.querySelector('textarea')!;

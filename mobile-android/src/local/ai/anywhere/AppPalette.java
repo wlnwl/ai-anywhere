@@ -204,9 +204,10 @@ final class AppPalette {
     }
 
     private static AppPalette resolve(Context context, String id, boolean fallbackDay, boolean compact) {
+        if (id == null) id = fallbackDay ? "graphite-day" : "graphite-night";
         GithubThemes.Theme saved = PRESET_IMPORTED.equals(id) ? importedTheme(context) : GithubThemes.find(context, id);
         if (saved != null) return new AppPalette(saved, compact);
-        return (fallbackDay ? DAY : NIGHT).withDensity(compact).withPreset(id == null || PRESET_IMPORTED.equals(id)
+        return (fallbackDay ? DAY : NIGHT).withDensity(compact).withPreset(PRESET_IMPORTED.equals(id)
                 ? (fallbackDay ? PRESET_CRYSTAL : PRESET_OBSIDIAN) : id);
     }
 

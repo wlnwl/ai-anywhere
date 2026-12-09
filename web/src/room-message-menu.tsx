@@ -15,6 +15,10 @@ export function appendMessageQuote(draft: string, target: Pick<RoomMenuTarget, '
 }
 
 export function roomMenuTarget(event: MouseEvent<HTMLElement>, author: string, text: string, context: string, deviceId?: string, element = event.currentTarget): RoomMenuTarget | null {
+  if (event.type === 'click' && element.tagName === 'BUTTON' && text) {
+    const rect = element.getBoundingClientRect();
+    return { element, x: rect.left, y: rect.bottom, text, excerpt: text, author, context, deviceId };
+  }
   if (!text || event.shiftKey && event.button === 2 ||
       (event.target instanceof Element && event.target.closest('a, button, input, textarea, [contenteditable="true"]'))) return null;
   const selection = window.getSelection();

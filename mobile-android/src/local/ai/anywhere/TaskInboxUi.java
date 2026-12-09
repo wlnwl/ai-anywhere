@@ -9,16 +9,18 @@ import org.json.JSONObject;
 /** Foreground cross-conversation inbox for the currently connected computer. */
 final class TaskInboxUi {
     private final MainActivity app;
-    private final Button entry;
+    private final Button approvalEntry, runningEntry;
+    private String openState = "approval";
     private DialogUi.Sheet sheet;
     private TextView syncLabel;
     private JSONArray rows = new JSONArray();
     private String status = "offline", reason = "", account = "", snapshotDevice = "";
     private long checkedAt;
 
-    TaskInboxUi(MainActivity app, Button entry) {
+    TaskInboxUi(MainActivity app, Button approvalEntry, Button runningEntry) {
         this.app = app;
-        this.entry = entry;
+        this.approvalEntry = approvalEntry;
+        this.runningEntry = runningEntry;
         updateEntry();
     }
 
@@ -72,9 +74,10 @@ final class TaskInboxUi {
         if (sheet != null) sheet.dismiss();
     }
 
-    void open() {
+    void open(String state) {
         if (sheet != null) return;
-        sheet = app.popupUi.create(null, "任务", null);
+        openState = state;
+        sheet = app.popupUi.create(null, "approval".equals(state) ? "待审批任务" : "运行中的任务", null);
         sheet.dialog.setOnDismissListener(ignored -> { sheet = null; syncLabel = null; });
         sheet.setSecondary("切换电脑", () -> { close(); app.devices(); });
         sheet.setPrimary("刷新", this::refresh);
@@ -93,11 +96,19 @@ final class TaskInboxUi {
     }
 
     private void updateEntry() {
-        int approvals = count("approval"), running = count("running");
-        String title = approvals > 0 ? "任务 · 待审批 " + approvals
-                : running > 0 ? "任务 · 运行中 " + running : "任务";
-        if (!title.contentEquals(entry.getText())) entry.setText(title);
-        entry.setContentDescription(approvals + running == 0 ? "任务" : "任务，待审批 " + approvals + "，运行中 " + running);
+        updateCount(approvalEntry, "待审批", count("approval"));
+        updateCount(runningEntry, "运行中", count("running"));
+    }
+
+    private void updateCount(Button button, String label, int count) {
+        boolean exact = "synced".equals(status);
+        String number = exact ? String.valueOf(count) : count > 0 ? count + "+" : "—";
+        String title = label + " " + number;
+        if (!title.contentEquals(button.getText())) {
+            button.setText(title);
+            String detail = exact ? count + " 条" : count > 0 ? "至少 " + count + " 条" : "数量待确认";
+            button.setContentDescription("查看" + label + "任务，" + detail);
+        }
     }
 
     private String syncText() {
@@ -123,17 +134,13 @@ final class TaskInboxUi {
         syncLabel = app.popupUi.label(syncText());
         sheet.content.addView(syncLabel);
         sheet.setPrimaryEnabled(app.ready);
-        if ("synced".equals(status) && rows.length() == 0) {
-            sheet.content.addView(app.popupUi.label("暂无运行中或待审批的会话"));
+        if ("synced".equals(status) && count(openState) == 0) {
+            sheet.content.addView(app.popupUi.label("approval".equals(openState) ? "暂无待审批的会话" : "暂无运行中的会话"));
         }
-        addGroup("approval", "待审批");
-        addGroup("running", "运行中");
+        addGroup(openState);
     }
 
-    private void addGroup(String state, String label) {
-        int size = count(state);
-        if (size == 0) return;
-        sheet.content.addView(app.popupUi.label(label + " (" + size + ")"));
+    private void addGroup(String state) {
         final String device = snapshotDevice;
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
@@ -141,7 +148,7 @@ final class TaskInboxUi {
             String id = row.optString("threadId");
             String title = row.optString("title").trim();
             final String name = title.isEmpty() ? id : title;
-            View card = app.popupUi.actionLink(name, "", () -> {
+            View card = app.popupUi.actionLink(name, "approval".equals(state) ? "查看审批请求" : "查看会话进度", () -> {
                 if (!app.ready || !device.equals(app.selectedDeviceId)) { render(); return; }
                 close();
                 app.openTaskConversation(id, name);

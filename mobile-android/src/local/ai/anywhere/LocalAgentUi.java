@@ -65,7 +65,7 @@ final class LocalAgentUi {
     private LinearLayout rows;
     private ScrollView scroll;
     private EditText input;
-    private TextView status;
+    private TextView status, conversationHeading;
     private LinearLayout recoveryPanel;
     private TextView recoveryText;
     private Button continueTask, copyTask, abandonTask;
@@ -197,17 +197,24 @@ final class LocalAgentUi {
         LinearLayout panel = screen.root;
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.addView(ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.BACK, "关闭手机 Agent", false, this::close), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        TextView title = text("手机 Agent", 18, palette.text);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        header.addView(ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.BACK, "关闭手机 Agent", false, this::close), new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout identity = new LinearLayout(activity);
+        identity.setOrientation(LinearLayout.VERTICAL);
+        identity.setPaddingRelative(dp(8), 0, dp(4), 0);
+        conversationHeading = text(session.optString("title", "新对话"), 16, palette.text);
+        conversationHeading.setTypeface(Typeface.DEFAULT_BOLD);
+        conversationHeading.setSingleLine();
+        conversationHeading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        identity.addView(conversationHeading);
+        identity.addView(text("手机 Agent · 本机", 12, palette.muted));
+        header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1f));
         Button tasks = pill("任务", this::openTaskCenter); tasks.setContentDescription("打开手机任务中心"); header.addView(tasks);
         header.addView(pill("对话", this::openSessions));
-        header.addView(pill("新建", this::newChat));
         panel.addView(header);
 
         LinearLayout options = new LinearLayout(activity);
         options.setGravity(Gravity.CENTER_VERTICAL);
+        options.addView(pill("新建", this::newChat));
         modelButton = pill("模型设置", this::openModelSettings);
         modelButton.setSingleLine();
         modelButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -467,7 +474,10 @@ final class LocalAgentUi {
         String activeSession = sessionId;
         addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，图片不保存到聊天记录】"));
         if (readiness) put(transcript.optJSONObject(transcript.length() - 1), "agentReadiness", true);
-        if ("新对话".equals(session.optString("title"))) put(session, "title", text.substring(0, Math.min(32, text.length())));
+        if ("新对话".equals(session.optString("title"))) {
+            put(session, "title", text.substring(0, Math.min(32, text.length())));
+            conversationHeading.setText(session.optString("title"));
+        }
         if(claim==null){input.setText("");clearImage();}
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);

@@ -49,22 +49,22 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
   };
 }
 
-test('appearance defaults to Night Owl for direct chat and remembers explicit palettes', () => {
+test('appearance defaults to Graphite for direct chat and remembers explicit palettes', () => {
   const env = installDom();
   try {
-    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['night-owl', 'prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
+    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['graphite-night', 'graphite-day', 'night-owl', 'prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
     env.storage.setItem('codex-anywhere.appearance', 'night');
     initializeAppearance();
-    assert.equal(getPalette(), 'night-owl');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#011627');
+    assert.equal(getPalette(), 'graphite-night');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#141414');
     setAppearance('day');
-    assert.equal(getPalette(), 'crystal');
+    assert.equal(getPalette(), 'graphite-day');
     setAppearance('night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'graphite-night');
     assert.equal(env.storage.getItem('codex-anywhere.palette'), null);
 
     initializeAppearance(true);
-    assert.equal(getPalette(), 'obsidian');
+    assert.equal(getPalette(), 'graphite-night');
     setPalette('warm');
     initializeAppearance(true);
     assert.equal(getPalette(), 'warm');
@@ -117,13 +117,13 @@ test('direct chat migrates the legacy Prism default and retains a new explicit P
     for (const [key, value] of Object.entries(legacy)) env.storage.setItem(key, value);
 
     initializeAppearance();
-    assert.equal(getPalette(), 'night-owl');
-    assert.equal(env.document.documentElement.dataset.palette, 'night-owl');
+    assert.equal(getPalette(), 'graphite-night');
+    assert.equal(env.document.documentElement.dataset.palette, 'graphite-night');
     setAppearance('day');
     initializeAppearance();
     assert.equal(getPalette(), 'alabaster');
     setAppearance('night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'graphite-night');
 
     setPalette('prism');
     initializeAppearance();
@@ -157,7 +157,7 @@ test('direct chat keeps its appearance separate from the workspace defaults', ()
 
     initializeAppearance(true);
     assert.equal(getAppearance(), 'night');
-    assert.equal(getPalette(), 'obsidian');
+    assert.equal(getPalette(), 'graphite-night');
     assert.equal(env.storage.getItem('codex-anywhere.appearance'), null);
     assert.equal(env.storage.getItem('codex-anywhere.palette'), null);
     setPalette('warm');
@@ -181,7 +181,7 @@ test('workspace theme selections never leak into direct chat defaults or toggled
     setPalette('warm');
     initializeAppearance();
     assert.equal(getAppearance(), 'night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'graphite-night');
 
     // Toggling day/night in direct chat keeps direct chat isolated from later workspace edits.
     setAppearance('day');
@@ -190,7 +190,7 @@ test('workspace theme selections never leak into direct chat defaults or toggled
     setPalette('alabaster');
     initializeAppearance();
     assert.equal(getAppearance(), 'night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'graphite-night');
     initializeAppearance(true);
     assert.equal(getAppearance(), 'day');
     assert.equal(getPalette(), 'alabaster');

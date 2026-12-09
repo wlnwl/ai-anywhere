@@ -4407,6 +4407,186 @@ directional-keys`),
     }
   };
 
+  // src/shared/agent-mentions.ts
+  function isAutoRoomResponder(agent) {
+    return agent.runtime === "botark-muse" || agent.runtime === "botark-dot";
+  }
+  function defaultRoomResponders(agents, limit, roomResponderIds) {
+    if (!roomResponderIds) return agents.filter(isAutoRoomResponder).slice(0, limit);
+    return roomResponderIds.flatMap((id) => agents.find((agent) => agent.id === id) ?? []).slice(0, limit);
+  }
+  function normalizeLabel(value) {
+    return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+  function roomLines(text) {
+    const result = [];
+    let paragraph = [];
+    let fence = "";
+    let quotedParagraph = false;
+    function flush() {
+      if (!paragraph.length) return;
+      const source = paragraph.join("\n");
+      const ticks = [...source.matchAll(/`+/g)];
+      const nextLength = /* @__PURE__ */ new Map();
+      const closing = ticks.map(() => -1);
+      for (let i = ticks.length - 1; i >= 0; i--) {
+        closing[i] = nextLength.get(ticks[i][0].length) ?? -1;
+        nextLength.set(ticks[i][0].length, i);
+      }
+      const parts = [];
+      let start = 0;
+      for (let i = 0; i < ticks.length; i++) {
+        if (closing[i] < 0 || source[ticks[i].index - 1] === "\\") continue;
+        const open = ticks[i].index;
+        i = closing[i];
+        const end = ticks[i].index + ticks[i][0].length;
+        parts.push(source.slice(start, open), source.slice(open, end).replace(/[^\n]/g, "\0"));
+        start = end;
+      }
+      const visible = (parts.join("") + source.slice(start)).split("\n");
+      paragraph.forEach((line, i) => result.push({ source: line, visible: visible[i] }));
+      paragraph = [];
+    }
+    for (const line of text.split(/\r\n?|\n/)) {
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      const quote = /^ {0,3}>[ \t]?(.*)$/.exec(line);
+      const startsBlock = /^ {0,3}(?:#{1,6}(?:\s|$)|(?:[-+*]|1[.)])\s+|(?:[-*_][ \t]*){3,}$)/u;
+      if (fence) {
+        if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+      } else if (quote) {
+        flush();
+        quotedParagraph = !!quote[1].trim() && !startsBlock.test(quote[1]) && !/^\s*(?:`{3,}|~{3,})/u.test(quote[1]);
+      } else if (quotedParagraph && line.trim() && !marker && !startsBlock.test(line)) {
+      } else if (marker) {
+        flush();
+        quotedParagraph = false;
+        fence = marker[1];
+      } else if (!line.trim() || /^(?: {4}| {0,3}\t)/.test(line)) {
+        flush();
+        quotedParagraph = false;
+      } else {
+        quotedParagraph = false;
+        paragraph.push(line);
+        continue;
+      }
+      result.push({ source: line, visible: "" });
+    }
+    flush();
+    return result;
+  }
+  function startsRoomMention(text, at) {
+    if (!at) return true;
+    if (/[\w\p{Script=Latin}.+%/@\\-]/u.test(text[at - 1])) return false;
+    return !(/[\p{L}\p{N}!#$&'*=?^`{|}~]/u.test(text[at - 1]) && /^[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+/u.test(text.slice(at + 1)));
+  }
+  function roomSelector(agents) {
+    const labels = /* @__PURE__ */ new Map();
+    const numberedNames = /* @__PURE__ */ new Set();
+    let longest = 0;
+    for (const agent of agents) {
+      for (const value of [agent.name, agent.roomName ?? agent.name, ...agent.aliases]) {
+        const label = normalizeLabel(value);
+        if (!label) continue;
+        let ids = labels.get(label);
+        if (!ids) labels.set(label, ids = /* @__PURE__ */ new Set());
+        ids.add(agent.id);
+        longest = Math.max(longest, label.length);
+        const numbered = /^(.*?) \d+(?:\s|$)/u.exec(label);
+        if (numbered) numberedNames.add(numbered[1]);
+      }
+    }
+    return (selector) => {
+      let ids;
+      let length = 0;
+      if (selector.startsWith("[")) {
+        const end = selector.indexOf("]");
+        if (end < 0 || !selector.slice(1, end).trim() || selector.slice(0, end).includes("\0")) throw new Error("collab_mention_invalid");
+        const name = selector.slice(1, end).trim();
+        length = end + 1;
+        const exact = agents.find((agent) => agent.id === name);
+        if (exact) return { target: exact.id, length };
+        ids = labels.get(normalizeLabel(name));
+      } else {
+        for (const boundary of selector.matchAll(/(?=$|[^\p{L}\p{N}_.-]|\.(?![\p{L}\p{N}_-]))|(?<=[\p{Script=Latin}\d])(?=\p{Script=Han})/gu)) {
+          const end = boundary.index;
+          const label = normalizeLabel(selector.slice(0, end));
+          if (label.length > longest || selector[end] === "\0") break;
+          if (!end || /\s/.test(selector[end - 1])) continue;
+          const match = labels.get(label);
+          if (match) {
+            ids = match;
+            length = end;
+          }
+        }
+        if (/^\s+\d/u.test(selector.slice(length)) && numberedNames.has(normalizeLabel(selector.slice(0, length)))) {
+          throw new Error("collab_mention_unknown");
+        }
+      }
+      if (!ids) throw new Error("collab_mention_unknown");
+      if (ids.size !== 1) throw new Error("collab_mention_ambiguous");
+      return { target: [...ids][0], length };
+    };
+  }
+  function resolveRoomMentions(text, agents) {
+    const resolve = roomSelector(agents);
+    const targets = /* @__PURE__ */ new Set();
+    for (const { visible } of roomLines(text)) {
+      const mentions = /@(?=\[|[\p{L}\p{N}_])/gu;
+      for (let at = mentions.exec(visible); at; at = mentions.exec(visible)) {
+        if (!startsRoomMention(visible, at.index)) continue;
+        const { target, length } = resolve(visible.slice(mentions.lastIndex));
+        targets.add(target);
+        mentions.lastIndex += length;
+      }
+    }
+    return [...targets];
+  }
+
+  // src/shared/collaboration.ts
+  var COLLAB_ROOM_MAX_TARGETS = 4;
+  var COLLAB_PATCH_MAX_BYTES = 256 * 1024;
+  var COLLAB_FILE_MAX_BYTES = 32 * 1024;
+  var COLLAB_PROJECT_MAX_FILE_BYTES = 256 * 1024;
+  var COLLAB_TASK_MAX_FILE_BYTES = 64 * 1024;
+
+  // src/shared/project-bots.ts
+  function projectRoomBots(bots, routes) {
+    return (bots ?? []).flatMap((bot) => {
+      const route2 = routes.find((agent) => agent.id === bot.routeId);
+      return route2 ? [{
+        ...route2,
+        id: bot.id,
+        name: bot.name,
+        roomName: bot.name,
+        aliases: [],
+        bot,
+        runtime: "project-bot",
+        publicationRead: false,
+        publicationWrite: false,
+        publicationDelivery: false
+      }] : [];
+    });
+  }
+
+  // mobile-android/engine/research-recipients.ts
+  function researchRecipients(text, selected, routes, bots, defaults) {
+    const agents = [...routes, ...projectRoomBots(bots, routes)];
+    let ids;
+    try {
+      ids = [.../* @__PURE__ */ new Set([...selected, ...resolveRoomMentions(text, agents)])];
+    } catch {
+      return { error: "\u8BF7\u4ECE @ \u6E20\u9053\u9009\u62E9\u8981\u9080\u8BF7\u7684\u6210\u5458\uFF0C\u6216\u68C0\u67E5\u6B63\u6587\u4E2D\u7684\u63D0\u53CA\u3002" };
+    }
+    if (ids.length > COLLAB_ROOM_MAX_TARGETS) return { error: "\u4E00\u6B21\u6700\u591A\u9080\u8BF7 4 \u4F4D\u6210\u5458\u3002" };
+    const recipients = ids.length ? agents.filter((agent) => ids.includes(agent.id)) : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, defaults);
+    const searchable = ids.length > 0 && recipients.length === ids.length && recipients.every((agent) => agent.webSearch);
+    const api = recipients.some((agent) => {
+      const route2 = routes.find((item) => item.id === (bots.find((bot) => bot.id === agent.id)?.routeId ?? agent.id));
+      return route2?.id.startsWith("api:") && !route2.runtime?.startsWith("botark-");
+    });
+    return { names: recipients.map((agent) => agent.roomName || agent.name), searchable, api, explicit: ids.length > 0 };
+  }
+
   // web/src/websocket-send.ts
   var queuedBytes = /* @__PURE__ */ new WeakMap();
   function sendWebSocketFrame(socket2, frame, options) {
@@ -4889,6 +5069,7 @@ directional-keys`),
   };
   globalThis.directRequest = chatRequest.bind(null, "direct");
   globalThis.researchRequest = chatRequest.bind(null, "research");
+  globalThis.researchRecipients = researchRecipients;
   globalThis.setForeground = (active) => {
     const previous = watchIds();
     foreground = active === true;

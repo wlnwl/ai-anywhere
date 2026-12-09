@@ -6,10 +6,12 @@ import { assistantReplyColors, roomAssistantReplyColors } from '../web/src/reply
 import { parseThemeImport, themeContrast, themeLuminance } from '../web/src/theme-import.js';
 
 function assertReadable(colors: ReturnType<typeof assistantReplyColors>) {
-  for (const key of ['body', 'primary', 'secondary', 'code', 'ink'] as const) {
+  for (const key of ['body', 'primary', 'secondary', 'code', 'ink', 'identity', 'meta'] as const) {
+    const ink = colors[key];
+    if (!ink) continue;
     for (const bg of [colors.surface, colors.detail]) {
-      const ratio = themeContrast(themeLuminance(colors[key]), themeLuminance(bg));
-      assert.ok(ratio >= 4.5, `${key} ${colors[key]} against ${bg}: ${ratio}`);
+      const ratio = themeContrast(themeLuminance(ink), themeLuminance(bg));
+      assert.ok(ratio >= 4.5, `${key} ${ink} against ${bg}: ${ratio}`);
     }
   }
 }

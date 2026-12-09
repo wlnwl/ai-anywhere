@@ -1,0 +1,34 @@
+[
+  {
+    "id": "graphite-night",
+    "appearance": "night",
+    "name": "石墨 · 深色",
+    "source": "https://stringers.io/styles/cards/graphite-query.md",
+    "colors": {
+      "background": "#141414",
+      "sidebar": "#191919",
+      "panel": "#1F1F1F",
+      "border": "#4A4A4A",
+      "text": "#D9D9D6",
+      "muted": "#AAAAA7",
+      "accent": "#22B8CF",
+      "secondaryAccent": "#A0D3D9"
+    }
+  },
+  {
+    "id": "graphite-day",
+    "appearance": "day",
+    "name": "石墨 · 浅色",
+    "source": "https://stringers.io/styles/cards/graphite-query.md",
+    "colors": {
+      "background": "#F2F2F0",
+      "sidebar": "#ECECEA",
+      "panel": "#FFFFFF",
+      "border": "#B9B9B6",
+      "text": "#2B2B2B",
+      "muted": "#646461",
+      "accent": "#006C7C",
+      "secondaryAccent": "#375F67"
+    }
+  }
+]

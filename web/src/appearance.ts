@@ -1,14 +1,16 @@
 import { assistantReplyColors } from './reply-colors';
+import { GRAPHITE_PALETTES } from './graphite-palettes';
 import { GITHUB_THEME_PALETTES, type GitHubPaletteId } from './github-theme-palettes';
 import { parseThemeImport, themeLuminance, type ImportedTheme, type ThemeColors } from './theme-import';
 
 export { GITHUB_THEME_PALETTES };
 
 export type Appearance = 'day' | 'night';
-export type ThemePalette = 'night-owl' | 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster' | GitHubPaletteId | 'imported';
+export type ThemePalette = (typeof GRAPHITE_PALETTES)[number]['id'] | 'night-owl' | 'prism' | 'obsidian' | 'warm' | 'crystal' | 'alabaster' | GitHubPaletteId | 'imported';
 export type LayoutDensity = 'comfortable' | 'compact';
 
-export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance; swatch: string; color: string; labelZh: string; labelEn: string }[] = [
+export const THEME_PALETTES: readonly { id: ThemePalette; appearance: Appearance; swatch: string; color: string; labelZh: string; labelEn: string; colors?: ThemeColors }[] = [
+  ...GRAPHITE_PALETTES,
   { id: 'night-owl', appearance: 'night', swatch: 'linear-gradient(140deg, #011627 30%, #669df6)', color: '#011627', labelZh: '夜枭蓝', labelEn: 'Night Owl' },
   { id: 'prism', appearance: 'night', swatch: 'linear-gradient(140deg, #17133a 30%, #669df6)', color: '#0d0b1e', labelZh: '霓虹棱镜', labelEn: 'Neon Prism' },
   { id: 'obsidian', appearance: 'night', swatch: '#0b0b0d', color: '#0b0b0d', labelZh: '黑曜深邃', labelEn: 'Obsidian' },
@@ -33,7 +35,7 @@ let preferredPalettes: Partial<Record<Appearance, ThemePalette>> = {};
 let workspaceSurface = false;
 let importedTheme: ImportedTheme | null = null;
 let current: Appearance = 'night';
-let currentPalette: ThemePalette = 'night-owl';
+let currentPalette: ThemePalette = 'graphite-night';
 let currentDensity: LayoutDensity = 'comfortable';
 
 function paletteMeta(id: string | null): { id: ThemePalette; appearance: Appearance; color: string; colors?: ThemeColors } | undefined {
@@ -50,8 +52,7 @@ function importedThemeKey() {
 function paletteFor(appearance: Appearance): ThemePalette {
   const preferred = preferredPalettes[appearance];
   if (preferred) return preferred;
-  if (appearance === 'day') return 'crystal';
-  return workspaceSurface ? 'obsidian' : 'night-owl';
+  return appearance === 'day' ? 'graphite-day' : 'graphite-night';
 }
 
 function applyAppearance(appearance: Appearance, palette = currentPalette, density = currentDensity) {

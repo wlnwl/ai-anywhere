@@ -38,7 +38,8 @@ test('room threads keep each worker’s evidence and reply background on the ori
   const first = 'api:dot:d', second = 'api:dot:h';
   const project: CollabProject = { id: 'room', name: 'Room', context: '', createdAt: sent,
     members: [first, second].map(deviceId => ({ deviceId, workspace: '', enabled: true })),
-    roomMessages: [message('one', sent), message('two', sent + 1000)], tasks: [codex, reviewer, old, queued] };
+    roomMessages: [{ ...message('one', sent), targetDeviceIds: ['Codex', 'AGY', 'Missing'] }, message('two', sent + 1000)],
+    tasks: [codex, reviewer, old, queued] };
   const decisions: unknown[] = [];
   const render = (tasks: CollabTask[]) => act(async () => {
     root.render(createElement(CollaborationRoom, { project: { ...project, tasks }, busy: false, agents: [],
@@ -51,6 +52,7 @@ test('room threads keep each worker’s evidence and reply background on the ori
     return row;
   }
   const heading = (row: HTMLElement) => row.querySelector('summary')!.textContent;
+  const receipt = (thread: string) => document.querySelector(`article[id$="-message-${thread}"] .room-thread-receipt`)?.textContent;
   const steps = (row: HTMLElement) => [...row.querySelectorAll('li')].map(li => li.querySelector('span')!.textContent);
   async function expand(row: HTMLElement) {
     // Linkedom supplies no default action for <summary>. Dispatch the native state after a click.
@@ -66,6 +68,8 @@ test('room threads keep each worker’s evidence and reply background on the ori
     const running = worker('one', 'Codex'), approval = worker('one', 'AGY');
     const legacy = worker('two', 'Dot'), waiting = worker('two', 'Cue');
     assert.equal(document.querySelectorAll('.room-response').length, 4);
+    assert.match(receipt('one')!, /已回复 0\/3.*Codex 回复中.*AGY 待审批/);
+    assert.match(receipt('two')!, /已回复 1\/2.*Cue 排队中/);
     assert.equal(heading(running), '已启动测试或检查');
     assert.equal(heading(approval), '等待你批准');
     assert.equal(heading(waiting), '等待节点领取');
@@ -88,6 +92,8 @@ test('room threads keep each worker’s evidence and reply background on the ori
     const completed = { ...codex, status: 'completed' as const, result: 'Tests passed', updatedAt: sent + 12000 };
     const failed = { ...reviewer, status: 'failed' as const, result: 'worker_disconnected' };
     await render([completed, failed, old, { ...queued, status: 'cancelled' }]);
+    assert.match(receipt('one')!, /已回复 1\/3.*AGY 回复失败/);
+    assert.match(receipt('two')!, /已回复 1\/2.*Cue 已取消/);
     assert.match(worker('one', 'Codex').textContent!, /Tests passed/);
     assert.equal(worker('one', 'Codex').querySelector('details p'), null);
     assert.match(worker('one', 'AGY').querySelector('.collab-error')!.textContent!, /worker_disconnected/);
@@ -104,6 +110,7 @@ test('room threads keep each worker’s evidence and reply background on the ori
     const surfaces = () => bubbles().map(bubble => bubble.style.getPropertyValue('--reply-surface'));
     const night = surfaces();
     assert.equal(night.length, 3);
+    assert.ok(bubbles().every(row => row.matches('.room-response') && row.style.getPropertyValue('--reply-identity')));
     assert.ok(night.every(surface => /^#[0-9A-F]{6}$/i.test(surface)));
     assert.notEqual(night[0], night[1]);
     assert.equal(night[0], night[2]);

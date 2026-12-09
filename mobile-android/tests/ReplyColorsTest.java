@@ -28,8 +28,12 @@ public final class ReplyColorsTest {
         for (int[] theme : themeRoles) {
             checkRoles(theme[0], theme);
             for (int slot = 0; slot < MANY_AGENTS; slot++) {
-                checkRoles(RoomReplySurfaces.surface(slot, true), theme);
-                checkRoles(RoomReplySurfaces.surface(slot, false), theme);
+                for (boolean light : Arrays.asList(true, false)) {
+                    int panel = RoomReplySurfaces.panel(slot, light, theme[0]);
+                    checkRoles(panel, theme);
+                    readable(RoomReplySurfaces.identity(slot, light, panel), panel);
+                    readable(ReplyColors.readable(theme[1], panel), panel);
+                }
             }
         }
 

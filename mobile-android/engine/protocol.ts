@@ -6,6 +6,7 @@ import {
 } from '../../src/shared/pairing-auth';
 import { BrowserSecureChannel } from '../../web/src/secure-channel-client';
 import { TaskInbox } from './task-inbox';
+import { researchRecipients } from './research-recipients';
 
 import { sendWebSocketFrame, type FrameSendOptions } from '../../web/src/websocket-send';
 
@@ -464,6 +465,7 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
 
 (globalThis as any).directRequest = chatRequest.bind(null, 'direct');
 (globalThis as any).researchRequest = chatRequest.bind(null, 'research');
+(globalThis as any).researchRecipients = researchRecipients;
 
 (globalThis as any).setForeground = (active: boolean) => {
   const previous = watchIds();

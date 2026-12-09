@@ -3,8 +3,8 @@
   "short_name": "AI Anywhere",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0b0b0d",
-  "theme_color": "#0b0b0d",
+  "background_color": "#141414",
+  "theme_color": "#141414",
   "icons": [
     {
       "src": "/icons/ai-anywhere-192.png",

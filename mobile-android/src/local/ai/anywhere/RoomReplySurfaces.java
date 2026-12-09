@@ -43,4 +43,13 @@ final class RoomReplySurfaces {
         double fade = .55 * tier / (tier + 4);
         return ReplyColors.mix(base, day ? 0xffffffff : 0xff000000, fade);
     }
+
+    static int panel(int slot, boolean day, int background) {
+        return ReplyColors.mix(surface(slot, day), background, .55);
+    }
+
+    static int identity(int slot, boolean day, int panel) {
+        int[] pair = SURFACES[slot % SURFACES.length];
+        return ReplyColors.readable(ReplyColors.mix(pair[0], pair[1], day ? .85 : .15), panel);
+    }
 }

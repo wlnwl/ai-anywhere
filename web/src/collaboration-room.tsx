@@ -6,7 +6,7 @@ import { roomReplyAuthorId, roomReplySlots } from '../../src/shared/room-reply-p
 import { getAppearance, getAppearanceColors, getPalette, subscribeAppearance } from './appearance';
 import { roomAssistantReplyColors } from './reply-colors';
 import { MessageMarkdown } from './message-markdown';
-import { RoomReplyProgress } from './room-reply-progress';
+import { RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
@@ -95,6 +95,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const [webSearch, setWebSearch] = useState(false);
   const [showPeople, setShowPeople] = useState(false);
   const peopleId = useId();
+  const peoplePanel = useRef<HTMLElement>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const shortcutButton = useRef<HTMLButtonElement>(null);
   const shortcutsId = useId();
@@ -190,8 +191,9 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const filesOnly = attachments.length > 0 && !text.trim();
   const defaults = space?.agentId ? agents.filter(agent => agent.id === space.agentId) : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
   const autoTargets = invited.length || filesOnly || problem ? [] : defaults;
+  const recipients = invited.length ? targets : autoTargets;
   const autoNames = autoTargets.map(agent => agent.name).join(t('、', ', '));
-  const usesApi = (invited.length ? targets : autoTargets).some(agent => (agent.bot?.routeId ?? agent.id).startsWith('api:'));
+  const usesApi = recipients.some(agent => (agent.bot?.routeId ?? agent.id).startsWith('api:') && !agent.runtime.startsWith('botark-'));
   const devices = agents.filter(agent => !agent.bot && !agent.id.startsWith('api:'));
   const channels = agents.filter(agent => agent.id.startsWith('api:'));
   const rosterGroups = [
@@ -209,7 +211,29 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     prompt: `@[${shortcutWorker.id}] ` + t('请检查仓库实现并验证：', 'Please inspect the codebase and verify: '),
   });
   if (invited.length > COLLAB_ROOM_MAX_TARGETS) problem = t(`一条消息最多邀请 ${COLLAB_ROOM_MAX_TARGETS} 个成员。`, `Invite up to ${COLLAB_ROOM_MAX_TARGETS} members per message.`);
-  const searchAvailable = !problem && targets.length === invited.length && targets.length > 0 && targets.every(agent => agent.webSearch);
+  // The relay requires an explicit search recipient; workspace-bound agents also qualify.
+  const searchRecipients = invited.length ? targets : space?.agentId && text.trim() ? autoTargets : [];
+  const searchAvailable = !problem && targets.length === invited.length && searchRecipients.length > 0 && searchRecipients.every(agent => agent.webSearch);
+  const hasSearchAgent = agents.some(agent => agent.webSearch);
+  const searchHintId = useId();
+  const unsupported = recipients.filter(agent => !agent.webSearch);
+  const searchHint = !hasSearchAgent ? t('当前项目没有可联网的 Agent', 'No search-capable agent in this project')
+    : problem || targets.length !== invited.length ? t('请先检查提及的成员', 'Check the mentioned agents first')
+    : unsupported.length === 1 ? t(`${unsupported[0].name} 不支持联网`, `${unsupported[0].name} cannot search the web`)
+    : unsupported.length ? t(`${unsupported.length} 位接收者不支持联网`, `${unsupported.length} recipients cannot search the web`)
+    : t('请指定支持联网的 Agent', 'Choose a search-capable agent');
+  function openSearchRoster() {
+    setShowPeople(true);
+    requestAnimationFrame(() => {
+      const panel = peoplePanel.current;
+      const choice = panel?.querySelector<HTMLButtonElement>('[data-search-agent]:not(:disabled)');
+      if (choice) {
+        const group = choice.closest('details');
+        if (group) group.open = true;
+      }
+      (choice ?? panel?.querySelector('h3'))?.focus();
+    });
+  }
   const canSend = !busy && !sending && !uploading && (!!text.trim() || filesOnly) && !problem && targets.length === invited.length;
   useLayoutEffect(() => {
     const pane = timeline.current;
@@ -423,23 +447,25 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
               {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}
             </div>
           </div>
+          <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={replies.get(message.id) ?? []} />
           {replies.get(message.id)?.map(reply => {
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
-            return <div key={reply.id} className="room-post room-response" tabIndex={reply.result ? 0 : undefined}
+            return <div key={reply.id} className="room-post room-response" data-assistant-reply="" style={replyStyles.get(roomReplyAuthorId(reply))}
+              tabIndex={reply.result ? 0 : undefined}
               onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
-                <span className="room-role">Agent</span>
                 <time dateTime={new Date(reply.updatedAt).toISOString()}>{timeFormat.format(reply.updatedAt)}</time>
-                {assign && reply.status === 'completed' && reply.result && <button type="button" className="room-assign" onClick={() => assign(reply.result, reply.targetDeviceId ?? undefined)}>{t('分配为任务', 'Create task')}</button>}</div>
+                {reply.result && <button type="button" className="room-reply-more" aria-label={t(`${name} 的消息操作`, `Actions for ${name}'s reply`)}
+                  aria-haspopup="menu" aria-expanded={messageMenu?.element.dataset.replyMenu === reply.id}
+                  data-reply-menu={reply.id} onClick={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>⋯</button>}</div>
                 {reply.roomParentTaskId && <div className="room-invitation"><strong>{reply.roomReturnForTaskId
                   ? t(`${reply.roomCallerName || 'Agent'} 回传给 ${name}`, `${reply.roomCallerName || 'Agent'} returned this to ${name}`)
                   : t(`由 ${reply.roomCallerName || 'Agent'} 邀请`, `Invited by ${reply.roomCallerName || 'Agent'}`)}</strong>
                   <span>{reply.instructions}</span></div>}
-                {reply.status === 'completed' ? <div className="progress-markdown" data-assistant-reply=""
-                  style={replyStyles.get(roomReplyAuthorId(reply))}><MessageMarkdown text={reply.result} highlightCode /></div>
+                {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
                   : null}
                 <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />
@@ -528,33 +554,41 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
               <button type="button" disabled={sending} onClick={insertDiagram} title={t('插入可编辑的 Mermaid 流程图', 'Insert an editable Mermaid diagram')}>{t('插入图表', 'Insert diagram')}</button>
             </div>}
           </div>
-          <label className="room-search" title={!searchAvailable ? t('选择支持联网搜索的 Agent 后可启用', 'Select search-capable agents to enable') : undefined}>
-            <input type="checkbox" checked={searchAvailable && webSearch} disabled={!searchAvailable || sending} onChange={e => setWebSearch(e.target.checked)} />{t('联网搜索', 'Web search')}</label>
+          <label className="room-search">
+            <input type="checkbox" checked={searchAvailable && webSearch} disabled={!searchAvailable || sending}
+              aria-describedby={searchAvailable ? undefined : searchHintId} onChange={e => setWebSearch(e.target.checked)} />{t('联网搜索', 'Web search')}</label>
           </div>
-        {!!(invited.length || autoTargets.length) && <div className="room-composer-recipients">
-          {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>{invited.map(id => {
+        <div className="room-composer-recipients">
+          {invited.length ? <div className="room-targets" aria-label={t('本条消息邀请的成员', 'Members invited to this message')}>
+            <span className="room-targets-label">{t('发给', 'To')}</span>{invited.map(id => {
             const name = agents.find(agent => agent.id === id)?.name || id;
             return selected.includes(id) ? <button type="button" key={id} disabled={sending} onClick={() => toggleAgent(id)}
               aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name} title={name}>@{name} ×</button>
               : <span key={id} title={name}>@{name}</span>;
           })}</div> : <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
-            <span className="room-targets-label">{t('无需 @', 'Auto-reply')}</span>
-            <span className="room-auto-names" title={autoNames}>{autoNames}</span>
+            <span className="room-targets-label">{autoNames ? t('发给', 'To') : t('发到', 'To')}</span>
+            <span className="room-auto-names" title={autoNames || undefined}>{autoNames || space?.name || project.name}</span>
           </div>}
           {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>
             {t('附带近期讨论发送到模型 API', 'Send recent discussion to model API')}
           </span>}
-        </div>}
+        </div>
           <button className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} <span aria-hidden="true">↑</span></button>
         </div>
+        {!searchAvailable && <div className="room-search-hint" id={searchHintId}>
+          <span>{searchHint}</span>
+          {hasSearchAgent && <button type="button" disabled={sending} aria-controls={peopleId} onClick={openSearchRoster}>{t('选择联网 Agent', 'Choose search agent')}</button>}
+          {!hasSearchAgent && configure && <button type="button" disabled={sending} onClick={configure}>{t('配置 Agent', 'Configure agents')}</button>}
+        </div>}
       </form>}
     </div>
-    <aside id={peopleId} className={'room-people' + (showPeople ? ' open' : '')} aria-label={t('参与 Agent', 'Room agents')}>
-      <div className="room-people-title"><h3>{t('邀请 Agent', 'Invite agents')}</h3><span>{agents.length}</span></div>
+    <aside ref={peoplePanel} id={peopleId} className={'room-people' + (showPeople ? ' open' : '')} aria-label={t('参与 Agent', 'Room agents')}>
+      <div className="room-people-title"><h3 tabIndex={-1}>{t('邀请 Agent', 'Invite agents')}</h3><span>{agents.length}</span></div>
       <p>{defaults.length ? t('标记「无需 @」的成员会自动回复。在此点选或输入 @ 可单独邀请成员。', 'Members marked “Direct” reply automatically. Select or @ a member to invite them instead.') : t('选中的 Agent 会收到近期讨论，并在这里回复。', 'Selected agents receive the recent discussion and reply here.')}</p>
       <div className="room-roster">{rosterGroups.filter(group => group.agents.length).map(group => <details key={group.id} open className="room-roster-group">
         <summary>{group.label}<span className="room-roster-count">{group.agents.length}</span></summary>
         {group.agents.map(agent => <button type="button" key={agent.id} aria-pressed={selected.includes(agent.id)} title={agent.name}
+          data-search-agent={agent.webSearch || undefined} style={replyStyles.get(agent.id)}
           disabled={sending || (!invited.includes(agent.id) && invited.length >= COLLAB_ROOM_MAX_TARGETS)} onClick={() => toggleAgent(agent.id)}>
           <span className="room-avatar agent" aria-hidden="true">{[...agent.name][0]}</span>
           <span className="room-person"><strong>{agent.name}</strong><small><i className={agent.online ? 'online' : ''} aria-hidden="true" />

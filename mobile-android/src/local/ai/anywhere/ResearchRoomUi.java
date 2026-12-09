@@ -47,6 +47,8 @@ final class ResearchRoomUi {
     private int nextBinding, visibleCount;
     private final List<String> bindingErrors = new ArrayList<>();
     private JSONObject directory, project, outbox;
+    private String recipientCatalog = "", previewRequest = "";
+    private JSONObject preview;
     private Dialog dialog;
     private DialogUi.Sheet pickerSheet;
     private AppPalette colors;
@@ -260,8 +262,6 @@ final class ResearchRoomUi {
 
         targetSummary = new TextView(activity);
         targetSummary.setTextSize(12);
-        targetSummary.setSingleLine();
-        targetSummary.setEllipsize(TextUtils.TruncateAt.END);
         targetSummary.setPadding(dp(4), dp(2), dp(4), dp(4));
         targetSummary.setOnClickListener(ignored -> { if (recipients != null && recipients.isEnabled()) pickTargets(); });
         composer.addView(targetSummary, new LinearLayout.LayoutParams(-1, -2));
@@ -298,15 +298,16 @@ final class ResearchRoomUi {
         actions.setPadding(0, dp(4), 0, 0);
 
         recipients = ChatSurfaceUi.pillButton(activity, colors, "@ 渠道 ▾", false, false, this::pickTargets);
-        actions.addView(recipients, new LinearLayout.LayoutParams(-2, dp(38)));
+        actions.addView(recipients, new LinearLayout.LayoutParams(-2, dp(48)));
 
         webSearchBtn = ChatSurfaceUi.pillButton(activity, colors, "联网搜索", false, false, () -> {
+            if (preview == null || !preview.optBoolean("searchable")) { pickTargets(); return; }
             searchOn = !searchOn;
             prefs.edit().putBoolean(key + "search", searchOn).apply();
             updateControls();
         });
         webSearchBtn.setCompoundDrawablePadding(dp(5));
-        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(-2, dp(38));
+        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(-2, dp(48));
         webLp.setMarginStart(dp(6));
         actions.addView(webSearchBtn, webLp);
 
@@ -344,6 +345,8 @@ final class ResearchRoomUi {
             activity.syncHandler.removeCallbacks(reload);
             requestId = action = "";
             directory = project = null;
+            preview = null;
+            recipientCatalog = previewRequest = "";
             dirty = settingUp = false;
             catalog.clear();
             bindingErrors.clear();
@@ -498,6 +501,14 @@ final class ResearchRoomUi {
         if (dialog == null || directory == null) return;
         List<String> ids = members();
         targets.retainAll(ids);
+        JSONArray routes = new JSONArray();
+        try {
+            for (String id : ids) routes.put(new JSONObject(catalog.get(id),
+                    new String[]{"id", "name", "roomName", "aliases", "runtime", "webSearch"}));
+        } catch (JSONException error) { throw new IllegalStateException(error); }
+        JSONArray bots = project == null ? null : project.optJSONArray("bots");
+        JSONArray defaults = project == null ? null : project.optJSONArray("roomResponderIds");
+        recipientCatalog = routes + "," + (bots == null ? "[]" : bots) + "," + (defaults == null ? "undefined" : defaults);
         boolean owner = directory.optBoolean("canManageChannels");
         int missingCount = project == null ? 0 : ResearchProjectProvisioner.missingMembers(directory, project).length();
         boolean missing = project == null || missingCount > 0;
@@ -525,7 +536,7 @@ final class ResearchRoomUi {
         }
 
         String projectName = project.optString("name", "资料聊天室").trim();
-        headerSubtitle.setText(projectName + " · " + ids.size() + " / " + catalog.size() + " 渠道");
+        headerSubtitle.setText(("资料聊天室".equals(projectName) ? "" : projectName + " · ") + ids.size() + " / " + catalog.size() + " 渠道");
 
         List<String> notices = new ArrayList<>();
         List<String> blocked = new ArrayList<>();
@@ -712,11 +723,30 @@ final class ResearchRoomUi {
             card.addView(chip, fLp);
         }
 
-        // Nested AI replies with semantic status badges
+        Set<String> invited = new HashSet<>();
+        JSONArray ids = message.optJSONArray("targetDeviceIds");
+        if (ids != null) for (int i = 0; i < ids.length(); i++) invited.add(ids.optString(i));
+        Map<String, Boolean> answers = new HashMap<>();
+        if (thread != null) for (JSONObject task : thread) {
+            if (!task.optString("roomParentTaskId", "").isEmpty() || !task.optString("roomReturnForTaskId", "").isEmpty()) continue;
+            String agent = replyAgentId(task);
+            invited.add(agent);
+            answers.put(agent, "completed".equals(task.optString("status")));
+        }
+        invited.remove("");
+        answers.remove("");
+        if (!invited.isEmpty()) {
+            TextView receipt = new TextView(activity);
+            receipt.setText("已回复 " + Collections.frequency(answers.values(), true) + "/" + invited.size());
+            receipt.setTextColor(colors.muted);
+            receipt.setTextSize(12);
+            receipt.setPadding(0, dp(8), 0, 0);
+            card.addView(receipt);
+        }
         if (thread != null && !thread.isEmpty()) {
             for (JSONObject task : thread) {
                 int slot = replySlots.getOrDefault(replyAgentId(task), 0);
-                card.addView(buildReplyBlock(task, RoomReplySurfaces.surface(slot, colors.day)));
+                card.addView(buildReplyBlock(task, slot));
             }
         }
 
@@ -725,7 +755,9 @@ final class ResearchRoomUi {
         transcript.addView(card, lp);
     }
 
-    private View buildReplyBlock(JSONObject task, int fill) {
+    private View buildReplyBlock(JSONObject task, int slot) {
+        int fill = RoomReplySurfaces.panel(slot, colors.day, colors.cardSurface);
+        int identity = RoomReplySurfaces.identity(slot, colors.day, fill);
         String who = task.optString("roomAgentName", channelName(task.optString("targetDeviceId")));
         String taskStatusCode = task.optString("status");
         boolean failed = "failed".equals(taskStatusCode);
@@ -746,9 +778,8 @@ final class ResearchRoomUi {
         outerLp.topMargin = dp(10);
         outer.setLayoutParams(outerLp);
 
-        // Left semantic accent indicator bar
         View accentBar = new View(activity);
-        accentBar.setBackground(ChatSurfaceUi.rounded(activity, toneColor, Color.TRANSPARENT, 3));
+        accentBar.setBackground(ChatSurfaceUi.rounded(activity, identity, Color.TRANSPARENT, 3));
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(3), -1);
         barLp.setMarginEnd(dp(10));
         outer.addView(accentBar, barLp);
@@ -757,14 +788,14 @@ final class ResearchRoomUi {
         LinearLayout head = row();
 
         TextView agentBadge = ChatSurfaceUi.avatarBadge(activity, who,
-                replyColors.detail, ReplyColors.readable(colors.accent, replyColors.detail), 20);
+                replyColors.detail, ReplyColors.readable(identity, replyColors.detail), 20);
         head.addView(agentBadge, new LinearLayout.LayoutParams(dp(20), dp(20)));
 
         TextView nameView = new TextView(activity);
         nameView.setText(who);
         nameView.setTextSize(13.5f);
         nameView.setTypeface(Typeface.DEFAULT_BOLD);
-        nameView.setTextColor(replyColors.primary);
+        nameView.setTextColor(identity);
         nameView.setSingleLine();
         nameView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -772,7 +803,7 @@ final class ResearchRoomUi {
         nLp.setMarginEnd(dp(6));
         head.addView(nameView, nLp);
 
-        head.addView(ChatSurfaceUi.statusPill(activity, taskStatus(taskStatusCode),
+        if (!done) head.addView(ChatSurfaceUi.statusPill(activity, taskStatus(taskStatusCode),
                 statusFill, statusInk, Color.TRANSPARENT));
         content.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
@@ -781,6 +812,7 @@ final class ResearchRoomUi {
             TextView replyBody = bodyText();
             replyBody.setTextSize(15);
             new ReplyText(result).apply(activity, replyBody, replyColors);
+            replyBody.setTextColor(ReplyColors.readable(colors.text, fill));
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
             rLp.topMargin = dp(6);
             content.addView(replyBody, rLp);
@@ -869,6 +901,26 @@ final class ResearchRoomUi {
         catch (android.content.ActivityNotFoundException e) { showBanner("请安装浏览器以打开项目附件。", true); }
     }
 
+    private void refreshRecipientPreview() {
+        if (activity.engine == null || recipientCatalog.isEmpty()) return;
+        String text = draft.getText().toString();
+        // Only messages containing a possible mention need parsing as the user types.
+        String args = JSONObject.quote(text.indexOf('@') < 0 ? "" : text) + "," + new JSONArray(targets) + "," + recipientCatalog;
+        if (args.equals(previewRequest)) return;
+        previewRequest = args;
+        preview = null;
+        Dialog room = dialog;
+        activity.engine.evaluateJavascript("researchRecipients(" + args + ")", value -> {
+            if (dialog != room || !args.equals(previewRequest)) return;
+            try { preview = new JSONObject(value == null ? "" : value); }
+            catch (JSONException ignored) {
+                // The relay still resolves mentions on send when a WebView cannot preview them.
+                preview = new JSONObject(Collections.singletonMap("unavailable", true));
+            }
+            updateControls();
+        });
+    }
+
     private void updateControls() {
         if (dialog == null || send == null) return;
         boolean locked = outbox != null, writing = requestId.length() > 0 && !action.equals("collab.list");
@@ -877,33 +929,35 @@ final class ResearchRoomUi {
         boolean canPick = !locked && !writing && !members().isEmpty();
         recipients.setEnabled(canPick);
         boolean hasTargets = !targets.isEmpty();
-        if (!hasTargets) {
-            recipients.setText("@ 渠道 ▾");
-            targetSummary.setText("默认由直答助手回复 · 点下方 @ 渠道指定成员");
-            targetSummary.setTextColor(colors.muted);
-        } else {
-            List<String> names = new ArrayList<>();
-            for (String id : targets) names.add(channelName(id));
-            recipients.setText(targets.size() == 1 ? "@ " + names.get(0) + " ▾" : "@ " + targets.size() + " 个渠道 ▾");
-            targetSummary.setText("已选回复渠道：" + TextUtils.join("、", names));
-            targetSummary.setTextColor(colors.accent);
-        }
+        recipients.setText(hasTargets ? "@ 渠道 (" + targets.size() + ") ▾" : "@ 渠道 ▾");
         ChatSurfaceUi.stylePillButton(activity, recipients, colors, false, hasTargets, canPick);
 
-        boolean capable = !targets.isEmpty();
-        for (String id : targets) {
-            if (!catalog.containsKey(id) || !catalog.get(id).optBoolean("webSearch")) capable = false;
-        }
+        refreshRecipientPreview();
+        boolean capable = preview != null && preview.optBoolean("searchable");
+        String problem = preview == null ? "" : preview.optString("error");
+        List<String> names = new ArrayList<>();
+        JSONArray recipientsList = preview == null ? null : preview.optJSONArray("names");
+        if (recipientsList != null) for (int i = 0; i < recipientsList.length(); i++) names.add(recipientsList.optString(i));
+        String searchHint = capable ? "" : preview != null && preview.optBoolean("explicit")
+                ? "部分成员不支持联网，可更换渠道" : "联网需指定支持搜索的成员";
+        String summary = preview == null ? "读取接收者中…" : preview.optBoolean("unavailable") ? "接收者以中继解析为准"
+                : names.isEmpty() ? "仅发布到聊天室" : (preview.optBoolean("explicit") ? "发给 " : "默认发给 ") + TextUtils.join("、", names);
+        if (preview != null && preview.optBoolean("api")) summary += "\n本条消息和近期讨论将发给所选模型 API。";
+        if (!searchHint.isEmpty() && preview != null) summary += "\n" + searchHint;
+        targetSummary.setText(problem.isEmpty() ? summary : problem);
+        targetSummary.setTextColor(problem.isEmpty() ? colors.muted : colors.error);
         boolean activeSearch = capable && searchOn;
-        boolean searchEnabled = capable && !writing && !locked;
+        boolean searchEnabled = canPick;
         webSearchBtn.setEnabled(searchEnabled);
+        webSearchBtn.setText(activeSearch ? "联网已开" : "联网搜索");
+        webSearchBtn.setContentDescription(capable ? webSearchBtn.getText() : searchHint + "，选择渠道");
         ChatSurfaceUi.stylePillButton(activity, webSearchBtn, colors, false, activeSearch, searchEnabled);
         webSearchBtn.setCompoundDrawablesRelative(
                 ChatSurfaceUi.icon(activity, UiIcon.Shape.GLOBE,
                         !searchEnabled ? colors.hint : activeSearch ? colors.accent : colors.muted, 15),
                 null, null, null);
 
-        boolean canSend = project != null && ready && requestId.isEmpty()
+        boolean canSend = project != null && ready && requestId.isEmpty() && (locked || preview != null && problem.isEmpty())
                 && !draft.getText().toString().trim().isEmpty();
         send.setEnabled(canSend);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) send.getLayoutParams();
@@ -923,7 +977,7 @@ final class ResearchRoomUi {
             try {
                 outbox = new JSONObject().put("projectId", project.getString("id")).put("messageId", UUID.randomUUID().toString())
                         .put("text", text).put("targetDeviceIds", new JSONArray(targets));
-                if (webSearchBtn.isEnabled() && searchOn) outbox.put("webSearch", true);
+                if (preview != null && preview.optBoolean("searchable") && searchOn) outbox.put("webSearch", true);
             } catch (JSONException e) { throw new IllegalStateException(e); }
             prefs.edit().putString(key + "outbox", outbox.toString()).apply();
         }

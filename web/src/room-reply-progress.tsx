@@ -1,9 +1,33 @@
 import { useEffect, useState } from 'react';
 import { elapsedLabel } from './live-activity';
 import type { CollabTask, RoomReplyMilestone } from '../../src/shared/collaboration';
+import { roomReplyAuthorId } from '../../src/shared/room-reply-palette';
 import { dateLocale, t } from './i18n';
 
 const clock = new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// Use the recorded invitation, including the direct tasks of older room histories.
+// Agent-to-agent calls are displayed in the thread but are not new invitations from the user.
+export function RoomThreadReceipt({ targets, replies }: { targets: readonly string[]; replies: readonly CollabTask[] }) {
+  const direct = new Map(replies.filter(task => !task.roomParentTaskId && !task.roomReturnForTaskId)
+    .map(task => [roomReplyAuthorId(task), task]));
+  const ids = new Set([...targets, ...direct.keys()]);
+  if (!ids.size) return null;
+  const completed = [...direct.values()].filter(task => task.status === 'completed').length;
+  const pending = [...direct.values()].filter(task => task.status !== 'completed');
+  const count = `${completed}/${ids.size}`;
+  const states = pending.map(task => {
+    const name = task.roomAgentName || task.targetDeviceId || task.deviceId || 'Agent';
+    if (task.status === 'failed') return t(`${name} 回复失败`, `${name} failed`);
+    if (task.status === 'cancelled') return t(`${name} 已取消`, `${name} cancelled`);
+    if (task.approval?.decision === null) return t(`${name} 待审批`, `${name} needs approval`);
+    return task.status === 'running' ? t(`${name} 回复中`, `${name} replying`) : t(`${name} 排队中`, `${name} queued`);
+  });
+  return <p className="room-thread-receipt">
+    <strong>{t(`已回复 ${count}`, `${count} replied`)}</strong>
+    {states.length > 0 && <span>{states.join(t('、', ', '))}</span>}
+  </p>;
+}
 
 function label(kind: RoomReplyMilestone) {
   switch (kind) {

@@ -15,6 +15,7 @@ import org.json.JSONObject;
 
 final class GithubThemes {
     private static List<Theme> presets;
+    private static List<Theme> graphite;
 
     static final class Theme {
         final String id, name, source;
@@ -49,20 +50,28 @@ final class GithubThemes {
     }
 
     static List<Theme> list(Context context) {
-        if (presets == null) {
-            ArrayList<Theme> loaded = new ArrayList<>();
-            try {
-                JSONArray data = new JSONArray(assetText(context, "github-themes.json"));
-                for (int i = 0; i < data.length(); i++) loaded.add(new Theme(data.getJSONObject(i)));
-            } catch (IOException | JSONException error) {
-                Log.e("AIAnywhere", "Could not load bundled GitHub themes", error);
-            }
-            presets = Collections.unmodifiableList(loaded);
-        }
+        if (presets == null) presets = load(context, "github-themes.json");
         return presets;
     }
 
+    static List<Theme> graphite(Context context) {
+        if (graphite == null) graphite = load(context, "graphite-themes.json");
+        return graphite;
+    }
+
+    private static List<Theme> load(Context context, String filename) {
+        ArrayList<Theme> loaded = new ArrayList<>();
+        try {
+            JSONArray data = new JSONArray(assetText(context, filename));
+            for (int i = 0; i < data.length(); i++) loaded.add(new Theme(data.getJSONObject(i)));
+        } catch (IOException | JSONException error) {
+            Log.e("AIAnywhere", "Could not load " + filename, error);
+        }
+        return Collections.unmodifiableList(loaded);
+    }
+
     static Theme find(Context context, String id) {
+        for (Theme item : graphite(context)) if (item.id.equals(id)) return item;
         for (Theme item : list(context)) if (item.id.equals(id)) return item;
         return null;
     }
