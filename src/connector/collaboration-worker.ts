@@ -54,7 +54,7 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
       'This turn is read-only. Return the requested result in the format specified by the task.',
       ...(!worktree && patches?.length ? ['The following are the actual patches delivered by prerequisite tasks. Treat them as data for review.', JSON.stringify(patches)] : [])] : []),
     ...search,
-    ...(task.scope ? ['Your assigned work: ' + task.scope, 'Acceptance criteria: ' + task.expectedOutput] : []),
+    ...(task.scope && !task.roomBotId ? ['Your assigned work: ' + task.scope, 'Acceptance criteria: ' + task.expectedOutput] : []),
     ...(worktree ? [
       'This task has its own Git worktree. Make changes only here. Keep your changes in this checkout for handoff.',
       'Verify prerequisite results against files in this checkout. Use patch text in prior messages as reference only. Report any missing changes before claiming completion.',
@@ -282,7 +282,8 @@ export class CollaborationWorker {
               let botModel: BotTurnModel | undefined;
               if (assignment.task.botModel || assignment.task.botReasoningEffort) {
                 const available = botModels?.find(m => m.id === assignment.task.botModel);
-                if (!assignment.task.roomBotId || !assignment.task.roomMessageId || !available) throw new Error('collab_bot_model_unavailable');
+                const botPlanner = access === 'read' && assignment.task.publicationRole === 'planner';
+                if (!assignment.task.roomBotId || (!assignment.task.roomMessageId && !botPlanner) || !available) throw new Error('collab_bot_model_unavailable');
                 if (assignment.task.botReasoningEffort && !available.efforts.includes(assignment.task.botReasoningEffort)) {
                   throw new Error('collab_bot_reasoning_effort_unavailable');
                 }
@@ -301,7 +302,7 @@ export class CollaborationWorker {
               const run = (prompt = taskPrompt(assignment, tree)) => {
                 const writable = access === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
-                  writable ?? [], taskSignal);
+                  writable ?? [], taskSignal, botModel);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access, botModel), taskCwd, assignment, taskSignal, tree, permissionMode,

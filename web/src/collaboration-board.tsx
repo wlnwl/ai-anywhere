@@ -27,6 +27,7 @@ import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
 import { CreateProjectForm } from './create-project-form';
+import { CoordinatorOptions } from './coordinator-options';
 
 const CreateWorkspaceDialog = lazy(() => import('./create-workspace-dialog').then(m => ({ default: m.CreateWorkspaceDialog })));
 const ProjectBotDialog = lazy(() => import('./project-bot-dialog').then(m => ({ default: m.ProjectBotDialog })));
@@ -431,7 +432,6 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     railAgents.push({ id: bot.id, name: bot.name, online: !!route?.online, group: 'bot',
       availability: route ? route.name + ' · ' + route.availability : t('节点未启用', 'Runtime disabled'), disabled: !route });
   }
-  const coordinators = projectAgents.filter(agent => agent.online && agent.publicationRead);
   const tasks = project.tasks.filter(task => !task.roomMessageId && !task.publicationId).sort((a, b) => b.createdAt - a.createdAt);
   const loadPatch = async (taskId: string) => (await request<{content: string}>('collab.taskPatch', { projectId: project.id, taskId })).content;
 
@@ -683,21 +683,28 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     </section>
     </section>
     <section className="workspace-form-pane" hidden={tab !== 'settings'} aria-label={t('项目设置', 'Project settings')}>
+    <section className="collab-section collab-fields">
+      <h3><label htmlFor="project-coordinator">{t('项目总指挥', 'Project coordinator')}</label></h3>
+      <select id="project-coordinator" name="projectCoordinatorId" value={project.coordinatorId ?? ''} disabled={busy || !canManageChannels}
+        aria-describedby="project-coordinator-help"
+        onChange={event => void commit('collab.configureCoordinator', { projectId: project.id, coordinatorId: event.target.value || null })}>
+        <option value="">{t('由工作台自动选择', 'Select automatically')}</option>
+        {project.coordinatorId && !roomAgents.some(agent => agent.id === project.coordinatorId) && !project.bots?.some(bot => bot.id === project.coordinatorId) &&
+          <option value={project.coordinatorId} disabled>{name(project.coordinatorId)} · {t('不可用', 'Unavailable')}</option>}
+        <CoordinatorOptions bots={project.bots} routes={projectAgents} />
+      </select>
+      <p id="project-coordinator-help" className="collab-help">{project.coordinatorRoom
+        ? t('负责新任务的规划，也接收总指挥聊天室里接下来的任务。', 'Plans new runs and leads new tasks in the coordinator room.')
+        : t('负责规划新发布的任务。普通群聊仍由下方的默认回复者回复。', 'Plans newly published tasks. The default responders below handle regular chat.')}</p>
+      {!projectAgents.length && <p className="collab-help">{t('先在本项目中启用一个 Agent，即可选择它或绑定到它的 Bot。', 'Enable an agent in this project to select it or one of its bots.')}</p>}
+      {!canManageChannels && <p className="collab-help">{t('仅团队管理员可更改总指挥。', 'Only the team owner can change the coordinator.')}</p>}
+    </section>
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
     <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={roomAgents}
       busy={busy} canManage={canManageChannels} commit={commit} />
     <section className="collab-section">
       <h3>{t('执行设备', 'Workers')}</h3>
       <button type="button" className="collab-add-agent" onClick={connectAgent}>{t('连接其他 Agent', 'Connect another agent')}</button>
-      <label>{t('项目总指挥', 'Project coordinator')}
-        <select value={project.coordinatorId ?? ''} disabled={busy || !canManageChannels}
-          onChange={event => void commit('collab.configureCoordinator', { projectId: project.id, coordinatorId: event.target.value || null })}>
-          <option value="">{t('由工作台自动选择', 'Select automatically')}</option>
-          {project.coordinatorId && !coordinators.some(agent => agent.id === project.coordinatorId) &&
-            <option value={project.coordinatorId}>{name(project.coordinatorId)} · {availability(project.coordinatorId)}</option>}
-          {coordinators.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-        </select>
-      </label>
       <label>{t('失败任务复查节点', 'Reviewer for failed tasks')}
         <select value={project.reviewDeviceId || ''} disabled={busy || (!reviewers.length && !project.reviewDeviceId) ||
           tasks.some(task => task.reviewOfTaskId && task.status === 'running')}

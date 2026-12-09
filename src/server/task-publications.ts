@@ -3,6 +3,7 @@ import type { AgentMentionTarget } from '../shared/agent-mentions.js';
 import type { CollabProject, CollabPublication, CollabTask, PublicationAgent } from '../shared/collaboration.js';
 import type { PublicationGitHubTarget } from '../shared/publication-delivery.js';
 import { parsePublicationPlan, publicationMemberIssue, publicationPlannerBlocker } from '../shared/publication-plan.js';
+import { projectBotTaskFields } from '../shared/project-bots.js';
 
 export type PubMember = AgentMentionTarget & PublicationAgent;
 export type PublicationSources = Record<string, { identity: string; workspace: string; name?: string }>;
@@ -35,12 +36,18 @@ function taskFor(
   };
 }
 
-export function planPublication(project: CollabProject, pub: CollabPublication, members: PubMember[]) {
+export function publicationPlanner(project: CollabProject, members: PubMember[], coordinatorId?: string) {
+  const bot = project.bots?.find(candidate => candidate.id === coordinatorId);
   const ready = members.filter((m) => !publicationMemberIssue(m, false));
-  const planner = pub.coordinatorId ? ready.find(member => member.id === pub.coordinatorId) :
+  const route = coordinatorId ? ready.find(member => member.id === (bot?.routeId ?? coordinatorId)) :
     ready.find((m) => !m.id.startsWith('api:') && m.runtime === 'codex') ??
     ready.find((m) => !m.id.startsWith('api:')) ??
     ready[0];
+  return route && { route, bot };
+}
+
+export function planPublication(project: CollabProject, pub: CollabPublication, members: PubMember[]) {
+  const planner = publicationPlanner(project, members, pub.coordinatorId);
   if (!planner) {
     pub.status = 'blocked';
     pub.blocker = 'collab_publication_no_planner';
@@ -66,7 +73,8 @@ export function planPublication(project: CollabProject, pub: CollabPublication, 
     'Select the minimum necessary permissions. Assign one independent reviewer outside all work steps, preferring eligible AGY. Write steps require actual matching Git baselines. Do not invent members or paths.',
     JSON.stringify({ goal: pub.goal, constraints: pub.constraints, acceptance: pub.acceptance, members: roster })
   ].join('\n');
-  const task = taskFor(pub, 'planner', planner.id, prompt);
+  const task = taskFor(pub, 'planner', planner.route.id, prompt);
+  if (planner.bot) Object.assign(task, projectBotTaskFields(planner.bot));
   project.tasks.push(task);
   pub.plannerTaskId = task.id;
   pub.status = 'planning';

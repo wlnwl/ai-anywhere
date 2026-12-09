@@ -80,13 +80,18 @@ test('the worker advertises its actual models on first claim, applies bot select
     if (effort) Object.assign(job.task, { roomBotId: 'bot', roomMessageId: 'msg', botModel: 'fixture', botReasoningEffort: effort });
     return job;
   });
+  const planner = assignment('bot-planner', process.cwd());
+  Object.assign(planner.task, { roomBotId: 'bot', publicationId: 'run', publicationRole: 'planner',
+    workspaceEdits: false, worktreeMode: 'off', botModel: 'fixture', botReasoningEffort: 'low' });
+  jobs.push(planner);
   const choices: unknown[] = [];
   const receipts: BridgeFrame[] = [];
   let discoveries = 0;
   const worker: CollaborationWorker = new CollaborationWorker({
     allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], isBusy: () => false,
     async listBotModels() { discoveries++; return catalog; },
-    createRuntime(_cwd, _permission, _web, _readOnly, _publication, model) {
+    createRuntime(_cwd, _permission, _web, readOnly, publication, model) {
+      if (model?.reasoningEffort === 'low') assert.ok(publication && readOnly);
       choices.push(model);
       return new Runtime(emit => emit('turn.ended', { reason: 'completed' }));
     },
@@ -100,15 +105,15 @@ test('the worker advertises its actual models on first claim, applies bot select
       if (frame.action === 'collab.finish') receipts.push(frame.payload);
       queueMicrotask(() => {
         worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true, data });
-        if (receipts.length === 3) worker.close();
+        if (receipts.length === 4) worker.close();
       });
       return true;
     },
   });
   await worker.run();
   assert.equal(discoveries, 1);
-  assert.deepEqual(choices, [{ model: 'fixture', reasoningEffort: 'high' }, undefined]);
-  assert.deepEqual(receipts.map(row => row.status), ['completed', 'failed', 'completed']);
+  assert.deepEqual(choices, [{ model: 'fixture', reasoningEffort: 'high' }, undefined, { model: 'fixture', reasoningEffort: 'low' }]);
+  assert.deepEqual(receipts.map(row => row.status), ['completed', 'failed', 'completed', 'completed']);
   assert.equal(receipts[1].result, 'collab_bot_reasoning_effort_unavailable');
 });
 
@@ -225,7 +230,9 @@ test('execution receipts require an actual test command and numeric exit status,
 
 test('AGY publication permissions deny shell, MCP and unscoped reads of external workspaces, including nodes ordinarily configured for turbo', () => {
   for (const paths of [[], ['src/demo.ts']]) {
-    const args = publicationAgyArgs(process.cwd(), paths);
+    const args = publicationAgyArgs(process.cwd(), paths, { model: 'fixture', reasoningEffort: 'high' });
+    assert.equal(args[args.indexOf('--model') + 1], 'fixture');
+    assert.equal(args[args.indexOf('--effort') + 1], 'high');
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
     assert.ok(args.includes('--sandbox')); assert.ok(args.includes('--disable-slash-commands'));
     assert.ok(!args.includes('--dangerously-skip-permissions'));

@@ -8,12 +8,13 @@ import { CollaborationBoard } from '../src/server/collaboration-board.js';
 
 function room(workers: string[], path: string | null = null) {
   const lead = 'api:lead';
-  const agents = [...new Set([lead, ...workers])].map(id => ({ id, name: id.slice(4), aliases: [] }));
+  const agents = [...new Set([lead, ...workers])].map(id => ({ id, name: id.replace(/^api:/, ''), aliases: [], publicationRead: true }));
   const identity = (id: string) => 'key:' + id;
   const directory = { agents: () => agents, identityForRoute: identity };
   const board = new CollaborationBoard(path, () => [], directory);
   const project = board.edit('collab.createProject', { name: 'Demo', roomTemplate: 'coordinator',
-    coordinatorRouteId: lead, workerRouteIds: workers }, identity, agents).project;
+    coordinatorRouteId: lead, workerRouteIds: workers,
+    workspacesByRoute: Object.fromEntries(workers.filter(id => !id.startsWith('api:')).map(id => [id, '/repo'])) }, identity, agents).project;
   const projectId = project.id;
   const send = (text: string, targets: string[] = []) => board.sendRoomMessage({ projectId, text, messageId: randomUUID(),
     targetDeviceIds: targets }, { id: 'publisher', name: 'Pat' }, agents, identity).project;
@@ -94,6 +95,62 @@ test('explicitly addressing the lead keeps ordinary room routing and does not st
   finish('api:worker', claim('api:worker'), 'One standalone reply');
   assert.equal(board.list().projects[0].tasks.length, 2);
   assert.equal(board.claim('api:lead', identity('api:lead')).assignment, null);
+});
+
+test('a promoted bot and a raw agent coordinate independently across setting changes and reset to the template lead', () => {
+  const raw = 'local-codex', api = 'api:lead';
+  const { board, project, projectId, send, claim, finish, identity, directory } = room([raw]);
+  const [original, promoted] = project.bots!;
+  const select = (coordinatorId: string | null) => board.edit('collab.configureCoordinator',
+    { projectId, coordinatorId }, identity, directory.agents()).project;
+  assert.deepEqual(select(promoted.id).roomResponderIds, [promoted.id]);
+  const oldMessage = send('Compare the drafts').roomMessages!.at(-1)!;
+  const firstLead = claim(raw);
+  assert.equal(firstLead.task.roomBotId, promoted.id);
+  assert.deepEqual(firstLead.task.roomWorkerBotIds, [original.id]);
+  assert.match(firstLead.task.instructions, /项目聊天室的总指挥/);
+
+  assert.deepEqual(select(raw).roomResponderIds, [raw]);
+  const newMessage = send('Check the final draft').roomMessages!.at(-1)!;
+  assert.deepEqual(newMessage.targetDeviceIds, [raw]);
+  finish(raw, firstLead, `@[${original.id}] Compare the two drafts`);
+  const firstWork = claim(api);
+  assert.equal(firstWork.task.roomBotId, original.id);
+  assert.doesNotMatch(firstWork.task.instructions, /你是项目聊天室的总指挥/);
+  finish(api, firstWork, 'The second draft has one extra item.');
+
+  const secondLead = claim(raw);
+  assert.equal(secondLead.task.roomBotId, undefined);
+  assert.deepEqual(secondLead.task.roomWorkerBotIds, [promoted.id]);
+  assert.ok(secondLead.previousResults.some(line => line.includes('你是项目聊天室的总指挥')));
+  finish(raw, secondLead, `@[${promoted.id}] Find any remaining errors`);
+  assert.deepEqual(select(null).roomResponderIds, [original.id]);
+  const firstSummary = claim(raw);
+  assert.equal(firstSummary.task.roomMessageId, oldMessage.id);
+  assert.equal(firstSummary.task.roomBotId, promoted.id);
+  finish(raw, firstSummary, 'The drafts differ by one item.');
+  const secondWork = claim(raw);
+  assert.equal(secondWork.task.roomBotId, promoted.id);
+  finish(raw, secondWork, 'Found one error.');
+  const secondSummary = claim(raw);
+  assert.equal(secondSummary.task.roomMessageId, newMessage.id);
+  assert.equal(secondSummary.task.roomBotId, undefined);
+  assert.equal(secondSummary.task.targetDeviceId, raw);
+  assert.match(secondSummary.previousResults[0], /Found one error/);
+  finish(raw, secondSummary, 'Please fix the final draft.');
+  assert.deepEqual(send('Next task').roomMessages!.at(-1)!.targetDeviceIds, [original.id]);
+});
+
+test('independently configured room responders stay independent of the project planner', () => {
+  const { board, project, projectId, identity, directory } = room(['api:worker']);
+  const [original, worker] = project.bots!;
+  const edit = (action: string, change: Record<string, unknown>) =>
+    board.edit(action, { projectId, ...change }, identity, directory.agents()).project;
+  edit('collab.configureCoordinator', { coordinatorId: worker.id });
+  const detached = edit('collab.configureRoomResponders', { roomResponderIds: [original.id] });
+  assert.equal(detached.coordinatorRoom, undefined);
+  assert.deepEqual(edit('collab.configureCoordinator', { coordinatorId: 'api:worker' }).roomResponderIds, [original.id]);
+  assert.deepEqual(edit('collab.configureCoordinator', { coordinatorId: null }).roomResponderIds, [original.id]);
 });
 
 test('a full room preserves the coordinator answer and reports a batch that could not be dispatched', () => {

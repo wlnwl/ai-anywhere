@@ -11,6 +11,7 @@ import { PublicationCard, PublicationForm, publicationIssue, publicationStages }
 import { PublicationCandidateReview } from './publication-candidate-review';
 import { RoomAttachmentList, useRoomAttachmentAccess, type AttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { PaneDivider, RunSidebar, needsReply } from './run-navigation';
+import { CoordinatorOptions } from './coordinator-options';
 
 type Position = { x: number; y: number };
 type PlanLink = { source: string; target: string };
@@ -349,7 +350,8 @@ function StepInspector({ plan, step, agents, attachments, sharedFiles, editable,
   </fieldset>;
 }
 
-function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId, divider, actionHost }: {
+function RunPlan({ run, tasks, agents, bots, attachments, sharedFiles, attachmentForRun, clearAttachment, viewerId, name, busy, commit, projectId, divider, actionHost }: {
+  bots: CollabProject['bots'];
   actionHost: HTMLDivElement | null;
   divider: ReactNode;
   run: Run; tasks: CollabTask[]; agents: RunAgent[]; viewerId?: string; name(id: string): string;
@@ -492,7 +494,7 @@ function RunPlan({ run, tasks, agents, attachments, sharedFiles, attachmentForRu
     <label>{t('换总指挥', 'Change coordinator')}<select value={replanCoordinator} disabled={busy || dirty}
       onChange={event => setReplanCoordinator(event.target.value)}>
       <option value="">{t('沿用本次总指挥', 'Keep this run’s coordinator')}</option>
-      {eligible.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+      <CoordinatorOptions routes={agents} bots={bots} />
     </select></label>
     <button type="button" disabled={busy || dirty} onClick={() => void commit('collab.replanPublication',
       { ...address, ...(replanCoordinator && { coordinatorId: replanCoordinator }) })}>{t('重新规划', 'Replan')}</button>
@@ -761,7 +763,7 @@ function RunDelivery({ run, tasks, projectId, author, busy, name, commit }: {
 
 export function PublicationWorkbench({ project, agents, viewerId, flowOwner, selectedId, busy, initialExecution, request, attachmentForRun, clearAttachment,
   select, name, commit, loadPatch, openSection, navWidth = 232, resizeNav, externalNavigation }: RunProps) {
-  const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents };
+  const runOptions = { coordinatorId: project.coordinatorId, coordinatorName: project.coordinatorId ? name(project.coordinatorId) : undefined, agents, bots: project.bots };
   const [localCreating, setLocalCreating] = useState(false);
   const creating = externalNavigation?.creating ?? localCreating;
   const setCreating = externalNavigation?.onCreatingChange ?? setLocalCreating;
@@ -881,7 +883,7 @@ export function PublicationWorkbench({ project, agents, viewerId, flowOwner, sel
           </nav>
           <div className="run-view-body">
             <div hidden={view !== 'canvas'}>
-              <RunPlan key={run.id} run={run} tasks={current} agents={agents} attachments={attachments} sharedFiles={sharedFiles} divider={contextDivider}
+              <RunPlan key={run.id} run={run} tasks={current} agents={agents} bots={project.bots} attachments={attachments} sharedFiles={sharedFiles} divider={contextDivider}
                 attachmentForRun={attachmentForRun} clearAttachment={clearAttachment} viewerId={viewerId} name={name}
                 busy={busy} commit={commit} projectId={project.id} actionHost={actionHost} />
             </div>

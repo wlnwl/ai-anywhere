@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import type { CollabProject, CollabPublication, CollabTask } from '../../src/shared/collaboration';
+import type { CollabProject, CollabPublication, CollabTask, ProjectBot } from '../../src/shared/collaboration';
+import { CoordinatorOptions, type CoordinatorRoute } from './coordinator-options';
 import { parsePublicationReview, publicationPlannerBlocker } from '../../src/shared/publication-plan';
 import { PublishedPatch, statusLabels, TaskApproval } from './collaboration-tasks';
 import { MessageMarkdown } from './message-markdown';
@@ -7,11 +8,10 @@ import { RoomAttachmentList, type AttachmentAccess } from './room-attachments';
 import { dateLocale, t } from './i18n';
 
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
-type CoordinatorOption = { id: string; name: string; online?: boolean; publicationRead?: boolean; runtime?: string };
 
 export function PublicationForm({ projectId, busy, commit, close, runOptions }: {
   projectId: string; busy: boolean; commit: Commit; close(published: boolean, id?: string): void;
-  runOptions?: { coordinatorId?: string; coordinatorName?: string; agents?: CoordinatorOption[] };
+  runOptions?: { coordinatorId?: string; coordinatorName?: string; agents?: CoordinatorRoute[]; bots?: ProjectBot[] };
 }) {
   const [goal, setGoal] = useState('');
   const [constraints, setConstraints] = useState('');
@@ -43,10 +43,7 @@ export function PublicationForm({ projectId, busy, commit, close, runOptions }: 
     {runOptions && !manual && <label>{t('本次总指挥', 'Coordinator for this run')}
       <select name="coordinatorId" value={coordinatorId} disabled={busy || sending} onChange={event => setCoordinatorId(event.target.value)}>
         <option value="">{runOptions.coordinatorName ? `${t('项目默认', 'Project default')} · ${runOptions.coordinatorName}` : t('由工作台自动选择', 'Select automatically')}</option>
-        {runOptions.agents?.filter(agent => agent.publicationRead || agent.id === coordinatorId).map(agent =>
-          <option key={agent.id} value={agent.id} disabled={agent.online === false || !agent.publicationRead}>
-            {agent.name}{agent.runtime && ` · ${agent.runtime}`}{agent.online === false && t(' · 离线', ' · Offline')}
-          </option>)}
+        <CoordinatorOptions routes={runOptions.agents ?? []} bots={runOptions.bots} />
       </select>
     </label>}
     <label>{t('目标', 'Goal')}<textarea name="goal" autoFocus required maxLength={4000} rows={2} value={goal}

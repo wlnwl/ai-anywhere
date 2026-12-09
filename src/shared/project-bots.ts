@@ -10,6 +10,11 @@ export function projectRoomBots<T extends AgentMentionTarget>(bots: readonly Pro
   });
 }
 
+export function projectBotTaskFields(bot: ProjectBot) {
+  return { roomBotId: bot.id, roomAgentName: bot.name, scope: bot.instructions,
+    ...(bot.model && { botModel: bot.model }), ...(bot.reasoningEffort && { botReasoningEffort: bot.reasoningEffort }) };
+}
+
 export function botSelectionIssue(models: readonly BotModelOption[] | undefined, model: string | undefined, effort: string | undefined) {
   const option = models?.find(item => item.id === model);
   if (model && !option) return 'collab_bot_model_unavailable';

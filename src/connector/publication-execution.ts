@@ -9,6 +9,7 @@ import { registeredGitBase } from './git-worktree.js';
 import { ROOM_ATTACHMENT_MAX_WORKER_FILES } from '../shared/room-attachments.js';
 import { boundedUtf8 } from './turn-diffs.js';
 import { resolveAllowedWorkspace } from './workspace-policy.js';
+import type { BotTurnModel } from './session-model-settings.js';
 
 export type PublicationWorkspace = { projectId: string; workspace: string };
 type Baseline = { head: string } | { blocker: 'workspace_unavailable' | 'git_baseline_missing' };
@@ -95,7 +96,7 @@ export function workerReport(result: string): { event: 'ask' | 'escalation' | 'w
   } catch { return undefined; }
 }
 
-export function publicationAgyArgs(cwd: string, paths: string[]) {
+export function publicationAgyArgs(cwd: string, paths: string[], model?: BotTurnModel) {
   const settings = { toolPermission: 'request-review', allowNonWorkspaceAccess: false, permissions: {
     allow: paths.map(path => 'write_file(' + resolve(cwd, path) + ')'),
     ask: [], deny: ['command(*)', 'unsandboxed(*)', 'read_url(*)', 'download_url(*)', 'execute_url(*)', 'mcp(*)',
@@ -103,6 +104,7 @@ export function publicationAgyArgs(cwd: string, paths: string[]) {
   } };
   const schema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false };
   return ['--sandbox', '--disable-slash-commands', ...(paths.length ? ['--mode', 'accept-edits'] : []),
+    ...(model ? ['--model', model.model] : []), ...(model?.reasoningEffort ? ['--effort', model.reasoningEffort] : []),
     '--settings', JSON.stringify(settings), '--input-format', 'stream-json', '--output-format', 'stream-json', '--json-schema', JSON.stringify(schema)];
 }
 
@@ -120,8 +122,8 @@ export function agyPublicationFailure(detail: unknown) {
   return 'collab_agy_publication_process_failed';
 }
 
-export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal) {
-  const command = run(await resolveAntigravityExecutable(bin), publicationAgyArgs(cwd, paths),
+export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal, model?: BotTurnModel) {
+  const command = run(await resolveAntigravityExecutable(bin), publicationAgyArgs(cwd, paths, model),
     { cwd, signal, env: publicationEnvironment(), encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
   command.child.stdin?.on('error', () => {});
   command.child.stdin?.end(JSON.stringify({ event: 'user', message: { content: prompt +

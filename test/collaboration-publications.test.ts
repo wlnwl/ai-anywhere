@@ -76,6 +76,63 @@ function setup(path: string | null = null) {
   return { board, projectId, members, directory, view, publish, claim, finish, propose, confirm };
 }
 
+test('a saved Bot coordinator sends a read-only planner with its persona and model to its authorized route', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-planner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, 'board.json');
+  const { board, projectId, members, directory } = setup(db);
+  const models = [{ id: 'planner-model', efforts: ['high'] }];
+  members[1].botModels = models;
+  const bot = board.edit('collab.saveBot', { projectId, name: 'Sprint lead', instructions: 'Prioritize release blockers.',
+    routeId: 'agy', model: 'planner-model', reasoningEffort: 'high' }, key, members).project.bots![0];
+  board.edit('collab.configureCoordinator', { projectId, coordinatorId: bot.id }, key);
+  const restored = new CollaborationBoard(db, () => [], directory);
+  assert.equal(restored.list().projects[0].coordinatorId, bot.id);
+  members[1].online = false;
+  const messageId = randomUUID();
+  const request = { projectId, messageId, goal: 'Plan the release' };
+  assert.equal(restored.publication('collab.publishTask', request, owner).project.publications![0].status, 'blocked');
+  assert.equal(restored.claim('cx', key('cx'), true, caps).assignment, null);
+  members[1].online = true;
+  assert.equal(restored.claim('agy', 'different-identity', true, caps).assignment, null);
+  const assigned = restored.claim('agy', key('agy'), true, { ...caps, botModels: models }).assignment!;
+  assert.equal(assigned.task.publicationRole, 'planner');
+  assert.equal(assigned.task.roomMessageId, undefined);
+  assert.equal(assigned.task.targetDeviceId, 'agy');
+  assert.equal(assigned.task.workspaceEdits, false);
+  assert.equal(assigned.task.roomBotId, bot.id);
+  assert.equal(assigned.task.botModel, 'planner-model');
+  assert.equal(assigned.task.botReasoningEffort, 'high');
+  assert.match(assigned.task.instructions, /Sprint lead/);
+  assert.match(assigned.task.instructions, /Prioritize release blockers/);
+  restored.finish('agy', key('agy'), { projectId, taskId: assigned.task.id, claimId: assigned.claimId,
+    status: 'completed', result: JSON.stringify({ steps: [step('edit', bot.id)], reviewerId: 'cx' }) });
+  assert.equal(restored.list().projects[0].publications![0].status, 'blocked');
+  assert.equal(restored.list().projects[0].tasks.length, 1);
+  restored.edit('collab.removeBot', { projectId, id: bot.id }, key);
+  assert.equal(restored.list().projects[0].coordinatorId, undefined);
+});
+
+test('selecting a Bot for one run preserves the project default and clearing its route releases the default', () => {
+  const { board, projectId, members, publish, view } = setup();
+  const id = board.edit('collab.saveBot', { projectId, name: 'API lead', routeId: 'api:reader' }, key, members).project.bots![0].id;
+  board.edit('collab.configureCoordinator', { projectId, coordinatorId: 'cx' }, key);
+  members[0].online = false;
+  const publicationId = publish();
+  const request = { projectId, publicationId, revision: 1 };
+  members[3].publicationRead = false;
+  assert.throws(() => board.edit('collab.configureCoordinator', { projectId, coordinatorId: id }, key), /coordinator_unavailable/);
+  assert.throws(() => board.publication('collab.replanPublication', { ...request, coordinatorId: id }, owner), /coordinator_unavailable/);
+  members[3].publicationRead = true;
+  board.publication('collab.replanPublication', { ...request, coordinatorId: id }, owner);
+  assert.equal(view().coordinatorId, 'cx');
+  assert.equal(view().publications![0].coordinatorId, id);
+  assert.equal(view().tasks[0].targetDeviceId, 'api:reader');
+  board.edit('collab.configureCoordinator', { projectId, coordinatorId: id }, key);
+  board.edit('collab.configureMember', { projectId, deviceId: 'api:reader', enabled: false }, key);
+  assert.equal(view().coordinatorId, undefined);
+});
+
 test('an offline default coordinator can be replaced for this run and the publisher can restore a prior validated draft', () => {
   const { board, projectId, members, view, finish, confirm } = setup();
   board.edit('collab.configureCoordinator', { projectId, coordinatorId: 'cx' }, key);

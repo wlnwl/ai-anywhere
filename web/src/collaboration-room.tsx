@@ -13,6 +13,7 @@ import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
+import { effectiveCoordinatorRoom } from '../../src/shared/coordinator-room-template';
 import { RESEARCH_ACK, RESEARCH_ERROR, RESEARCH_QUOTE, RESEARCH_READY, parseResearchQuote } from '../../src/shared/research-quote';
 import { appendResearchQuote, isResearchProject, readResearchDraft, researchDraftChanged, writeResearchDraft, type ResearchPanel } from './research-room-draft';
 
@@ -174,8 +175,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     return [id, style as CSSProperties];
   })), [paletteSlots, appearance, palette, theme]);
   const coordinatorId = project.coordinatorId;
-  const coordinatorRoom = !space && !researchPanel && project.roomResponderIds?.length === 1 &&
-    project.roomResponderIds[0] === project.coordinatorRoom?.leadBotId && project.coordinatorRoom;
+  const coordinatorRoom = !space && !researchPanel && effectiveCoordinatorRoom(project);
   let mentions: string[] = [];
   let problem = '';
   try {
@@ -496,7 +496,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
         })}
       </div>
       {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
-        runOptions={coordinatorId || agents.some(agent => agent.publicationRead) ? { coordinatorId, agents,
+        runOptions={coordinatorId || agents.some(agent => agent.publicationRead) ? { coordinatorId, agents: agents.filter(agent => !agent.bot), bots: project.bots,
           ...(coordinatorId && { coordinatorName: memberName?.(coordinatorId) || agents.find(agent => agent.id === coordinatorId)?.name || coordinatorId }) } : undefined}
         close={(published, id) => {
         setPublishing(false);

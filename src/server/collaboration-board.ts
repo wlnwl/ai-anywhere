@@ -4,18 +4,18 @@ import { dirname, join, posix, win32 } from 'node:path';
 import { ROOM_REPLY_MILESTONES, COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
-import { parsePublicationReview, publicationMemberIssue, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
+import { parsePublicationReview, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
 import { parsePublicationPatch } from '../shared/publication-review.js';
 import { issueReference } from '../shared/issue-reference.js';
-import { executePublication, frozenSources, planPublication, proposePublication, publicationRouteIssue, queuePublicationDelivery, queuePublicationReview, type PubMember, type PublicationSources } from './task-publications.js';
+import { executePublication, frozenSources, planPublication, proposePublication, publicationPlanner, publicationRouteIssue, queuePublicationDelivery, queuePublicationReview, type PubMember, type PublicationSources } from './task-publications.js';
 import { publicationGitHubTarget, type PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attachments.js';
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
-import { getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
+import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
-import { botSelectionIssue, projectRoomBots } from '../shared/project-bots.js';
+import { botSelectionIssue, projectBotTaskFields, projectRoomBots } from '../shared/project-bots.js';
 import type { BotModelOption, ProjectBot, ProjectWorkspace } from '../shared/collaboration.js';
 
 const RESULT_BYTES = 32 * 1024;
@@ -26,6 +26,7 @@ const RELAY_RESTARTED = 'Relay restarted before receiving a result. Check the lo
 
 const planIntegration = 'Integrate the completed steps using their handoffs and patches, verify the acceptance criteria and report remaining conflicts.';
 const workflowIntegration = 'Integrate all contributor changes in this workspace. Use the handoffs and patches, resolve overlaps, run the acceptance checks and report outstanding conflicts.';
+const templateRoles = getCoordinatorRoomRoles(1);
 
 type Claim = { claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
 type BoardState = {
@@ -58,8 +59,7 @@ function roomTask(messageId: string, callerName: string, agent: AgentMentionTarg
   const now = Date.now();
   return { id: randomUUID(), roomMessageId: messageId, roomAgentName: agent.roomName ?? agent.name, ...(webSearch && { webSearch }),
     title: 'Group chat · ' + callerName, instructions, targetDeviceId: agent.bot?.routeId ?? agent.id, worktreeMode: 'off',
-    ...(agent.bot && { roomBotId: agent.bot.id, scope: agent.bot.instructions,
-      ...(agent.bot.model && { botModel: agent.bot.model }), ...(agent.bot.reasoningEffort && { botReasoningEffort: agent.bot.reasoningEffort }) }),
+    ...(agent.bot && projectBotTaskFields(agent.bot)),
     workspaceEdits: false, status: 'queued', deviceId: null, fileIds: [], result: '', createdAt: now, updatedAt: now };
 }
 
@@ -170,13 +170,16 @@ function createCoordinatorRoom(project: CollabProject, state: BoardState, setup:
   project.roomResponderIds = [lead.id];
 }
 
+function syncCoordinatorRoomLead(project: CollabProject) {
+  if (project.coordinatorRoom) project.roomResponderIds = [project.coordinatorId ?? project.coordinatorRoom.leadBotId];
+}
+
 function reconcileCoordinatorRoom(project: CollabProject) {
   const room = project.coordinatorRoom;
   if (!room) return;
   const botIds = new Set(project.bots?.map(bot => bot.id));
   room.workerBotIds = room.workerBotIds.filter(id => botIds.has(id));
-  if (!botIds.has(room.leadBotId) || !room.workerBotIds.length ||
-      project.roomResponderIds?.length !== 1 || project.roomResponderIds[0] !== room.leadBotId) delete project.coordinatorRoom;
+  if (!botIds.has(room.leadBotId) || !room.workerBotIds.length || !effectiveCoordinatorRoom(project)) delete project.coordinatorRoom;
 }
 
 function projectWorkspace(project: CollabProject, workspaceId: unknown) {
@@ -477,7 +480,7 @@ export class CollaborationBoard {
       if (!waiting?.length) continue;
       const members = this.publicationMembers(project);
       for (const item of waiting) {
-        if (!members.some(m => (!item.coordinatorId || m.id === item.coordinatorId) && !publicationMemberIssue(m, false))) continue;
+        if (!publicationPlanner(project, members, item.coordinatorId)) continue;
         state ??= structuredClone(this.state);
         const updated = getProject(state, project.id);
         const pub = updated.publications!.find((p) => p.id === item.id)!;
@@ -621,7 +624,7 @@ export class CollaborationBoard {
       }
       const messages = (project.roomMessages ??= []);
       if (messages.some((m) => m.id === id)) throw new Error('collab_room_message_conflict');
-      if (explicitCoordinator && !members.some(m => m.id === explicitCoordinator && !publicationMemberIssue(m, false))) {
+      if (explicitCoordinator && !publicationPlanner(project, members, explicitCoordinator)) {
         throw new Error('collab_publication_coordinator_unavailable');
       }
       const coordinatorId = explicitCoordinator ?? project.coordinatorId;
@@ -831,7 +834,7 @@ export class CollaborationBoard {
       if (payload.manual !== undefined && payload.manual !== true) throw new Error('collab_publication_invalid_plan');
       if (payload.coordinatorId !== undefined) {
         const coordinatorId = textField(payload.coordinatorId, 128);
-        if (!members.some(member => member.id === coordinatorId && !publicationMemberIssue(member, false))) {
+        if (!publicationPlanner(project, members, coordinatorId)) {
           throw new Error('collab_publication_coordinator_unavailable');
         }
         pub.coordinatorId = coordinatorId;
@@ -941,9 +944,7 @@ export class CollaborationBoard {
     const invited = explicit.length || webSearch || !text.trim() ? explicit : defaultRoomResponders(members, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
     if (text.trim() && project.coordinatorRoom && !invited.length) throw new Error('collab_bot_route_unavailable');
     const ids = invited.map(agent => agent.id);
-    const team = !explicit.length && !workspace && text.trim() && project.coordinatorRoom &&
-      project.roomResponderIds?.length === 1 && project.roomResponderIds[0] === project.coordinatorRoom.leadBotId
-      ? project.coordinatorRoom : undefined;
+    const team = !explicit.length && !workspace && text.trim() ? effectiveCoordinatorRoom(project) : undefined;
     const createdAt = Date.now();
     const clientSentAt = payload.clientSentAt;
     messages.push({ id, authorId: author.id, authorName: author.name, text, createdAt, targetDeviceIds: ids,
@@ -953,7 +954,10 @@ export class CollaborationBoard {
       explicitTargetDeviceIds: targets, ...(attachments.length && { attachments }), ...(webSearch && { webSearch }) });
     for (const agent of invited) {
       const task = roomTask(id, author.name, agent, text, webSearch);
-      if (team && ids.length === 1 && agent.id === team.leadBotId) task.roomWorkerBotIds = [...team.workerBotIds];
+      if (team && agent.id === team.leadId) {
+        task.roomWorkerBotIds = team.workerBotIds;
+        if (task.scope === templateRoles.workers[0].instructions) task.scope = templateRoles.lead.instructions;
+      }
       project.tasks.push(task);
     }
 
@@ -1148,6 +1152,10 @@ export class CollaborationBoard {
       if (!bot) throw new Error('collab_bot_not_found');
       if (project.tasks.some(task => task.roomBotId === bot.id && (task.status === 'queued' || task.status === 'running'))) throw new Error('collab_bot_busy');
       project.bots = project.bots!.filter(item => item.id !== bot.id);
+      if (project.coordinatorId === bot.id) {
+        delete project.coordinatorId;
+        syncCoordinatorRoomLead(project);
+      }
       if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => id !== bot.id);
       reconcileCoordinatorRoom(project);
       for (const workspace of project.workspaces ?? []) {
@@ -1159,13 +1167,15 @@ export class CollaborationBoard {
       if (payload.coordinatorId === null) delete project.coordinatorId;
       else {
         const id = textField(payload.coordinatorId, 128);
-        if (!this.publicationMembers(project).some(m => m.id === id && !publicationMemberIssue(m, false))) {
+        if (!publicationPlanner(project, this.publicationMembers(project), id)) {
           throw new Error('collab_publication_coordinator_unavailable');
         }
         project.coordinatorId = id;
       }
+      syncCoordinatorRoomLead(project);
     } else if (action === 'collab.configureRoomResponders') {
       const ids = payload.roomResponderIds;
+      const leadId = effectiveCoordinatorRoom(project)?.leadId;
       if (ids === null) delete project.roomResponderIds;
       else {
         if (!Array.isArray(ids) || ids.length > COLLAB_ROOM_MAX_TARGETS || new Set(ids).size !== ids.length) {
@@ -1175,7 +1185,7 @@ export class CollaborationBoard {
         if (ids.some(id => !members.some(member => member.id === id))) throw new Error('collab_unknown_target');
         project.roomResponderIds = [...ids];
       }
-      reconcileCoordinatorRoom(project);
+      if (leadId && (project.roomResponderIds?.length !== 1 || project.roomResponderIds[0] !== leadId)) delete project.coordinatorRoom;
     } else if (action === 'collab.configureReview') {
       const id = payload.reviewDeviceId === null ? undefined : textField(payload.reviewDeviceId, 128);
       if (id && (id.startsWith('api:') || !project.members.some(member => member.deviceId === id && member.enabled) ||
@@ -1201,6 +1211,11 @@ export class CollaborationBoard {
         }
       }
       let removedBots: Set<string> | undefined;
+      const coordinatorRoute = project.bots?.find(bot => bot.id === project.coordinatorId)?.routeId ?? project.coordinatorId;
+      if (deviceId === coordinatorRoute && (!payload.enabled || state.bindings[project.id]['route:' + deviceId] !== identity)) {
+        delete project.coordinatorId;
+        syncCoordinatorRoomLead(project);
+      }
       if (project.bots?.some(bot => bot.routeId === deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
         removedBots = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));
         project.bots = project.bots.filter(bot => !removedBots!.has(bot.id));
@@ -1220,9 +1235,6 @@ export class CollaborationBoard {
       }
       if (project.roomResponderIds?.includes(deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
         project.roomResponderIds = project.roomResponderIds.filter(id => id !== deviceId);
-      }
-      if (deviceId === project.coordinatorId && (!payload.enabled || state.bindings[project.id]['route:' + deviceId] !== identity)) {
-        delete project.coordinatorId;
       }
       if (deviceId === project.reviewDeviceId && (!payload.enabled || state.bindings[project.id]['route:' + deviceId] !== identity)) setReviewer(project);
       if (remove) {
@@ -1546,6 +1558,7 @@ export class CollaborationBoard {
     }
 
     if (task.roomMessageId) {
+      if (task.roomWorkerBotIds && task.scope !== templateRoles.lead.instructions) previous.push(templateRoles.lead.instructions);
       if (task.roomSummaryTaskIds) {
         for (const id of task.roomSummaryTaskIds) {
           const worker = getTask(project, id);
@@ -1896,6 +1909,7 @@ export class CollaborationBoard {
           const peer = targets.get(target);
           if (!peer || request.length > COLLAB_ROOM_MAX_TEXT) continue;
           const child = roomTask(task.roomMessageId, task.roomAgentName!, peer, request, !!task.webSearch);
+          if (task.roomWorkerBotIds && child.scope === templateRoles.lead.instructions) child.scope = templateRoles.workers[0].instructions;
           child.roomParentTaskId = task.id;
           child.roomCallerName = task.roomAgentName;
           if (target === peers.callerId) {
@@ -1914,9 +1928,14 @@ export class CollaborationBoard {
           if (--remaining === 0) break;
         }
         if (task.roomWorkerBotIds && children.length && !task.roomDispatchIssue) {
-          const lead = peers.members.find(agent => agent.id === task.roomBotId)!;
+          const lead = peers.members.find(agent => agent.id === (task.roomBotId ?? task.targetDeviceId))!;
           const summary = roomTask(task.roomMessageId, task.roomAgentName!, lead,
             '所有已派分工均有回执。请根据每位执行者的状态和结果，按用户的语言汇总原任务的交付、失败和待办。本回合是最终回复。\n\n' + task.instructions, false);
+          // Keep the named bot and its original role/model if the project default or bot was edited mid-turn.
+          summary.roomAgentName = task.roomAgentName;
+          summary.scope = task.scope;
+          summary.botModel = task.botModel;
+          summary.botReasoningEffort = task.botReasoningEffort;
           summary.roomSummaryTaskIds = children.map(child => child.id);
           summary.roomReturnForTaskId = task.id;
           // Reserve this seat atomically with all assignments; the claim waits for every receipt.
