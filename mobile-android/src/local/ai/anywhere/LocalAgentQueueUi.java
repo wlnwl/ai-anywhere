@@ -40,7 +40,8 @@ final class LocalAgentQueueUi {
     LocalAgentQueueUi(MainActivity activity, LocalAgentQueue queue, Host host) { this.activity=activity; this.queue=queue; this.host=host; }
     boolean armed() { return permit!=null && queue.isArmed(permit) && permit.sessionId.equals(host.sessionId()); }
     boolean queueing() { return host.running() || armed() || (active!=null && active.item.sessionId.equals(host.sessionId())); }
-    String label() { return cachedSession.equals(host.sessionId()) && !items.isEmpty() ? "队列 · "+items.size() : "队列"; }
+    boolean hasItems() { return cachedSession.equals(host.sessionId()) && !items.isEmpty(); }
+    String label() { return hasItems() ? "队列 · "+items.size() : "队列"; }
     void pause() { generation++; if(permit!=null)queue.pause(permit); permit=null; host.changed(); }
     void close() { pause(); for(DialogUi.Sheet sheet:new ArrayList<>(sheets))sheet.dismiss(); sheets.clear(); }
     void refresh() {

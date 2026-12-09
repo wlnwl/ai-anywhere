@@ -67,13 +67,38 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             });
             Object chat = local;
             require(((Dialog) field(chat, "dialog")).isShowing(), "local chat opened");
+            stage = "chat_actions_menu";
+            Dialog actions = ui(() -> {
+                View screen = ((Dialog) field(chat, "dialog")).getWindow().getDecorView();
+                View tools = find(screen, "设备工具");
+                require(tools != null && tools.isClickable() && tools.isShown(), "device tools accessible from the chat");
+                Dialog menu = openChatActions(chat);
+                View items = menu.getWindow().getDecorView();
+                for (String label : new String[]{"新建", "对话", "打开手机任务中心", "打开本机消息队列", "技能与知识", "记忆与资料"})
+                    require(findPrefix(items, label) != null, "named chat action available: " + label);
+                return menu;
+            });
+            String initialId = (String) field(chat, "sessionId");
+            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            waitForIdleSync();
+            require(!actions.isShowing() && ((Dialog) field(chat, "dialog")).isShowing()
+                    && initialId.equals(field(chat, "sessionId")), "back dismisses only the menu and keeps the conversation");
             ui(() -> {
-                View newChat = find(((Dialog) field(chat, "dialog")).getWindow().getDecorView(), "新建");
-                require(newChat != null, "new local chat control present"); newChat.performClick(); return null;
+                Dialog menu = openChatActions(chat);
+                View newChat = find(menu.getWindow().getDecorView(), "新建");
+                require(newChat != null && newChat.performClick(), "new local chat control works");
+                require(!menu.isShowing() && !initialId.equals(field(chat, "sessionId")), "choosing new chat closes the menu and switches sessions");
+                return null;
             });
             stage = "real_local_memory_without_model";
             ui(() -> {
-                ((EditText) field(chat, "input")).setText("这台手机还剩多少内存");
+                View screen = ((Dialog) field(chat, "dialog")).getWindow().getDecorView();
+                View memoryPrompt = find(screen, "填入问题：可用内存");
+                require(memoryPrompt != null && memoryPrompt.isShown() && memoryPrompt.performClick(), "empty chat offers a memory prompt");
+                require("这台手机还剩多少内存".contentEquals(((EditText) field(chat, "input")).getText()),
+                        "choosing a prompt creates an editable draft");
+                require(!memoryPrompt.isShown() && !(Boolean) field(chat, "running") && ((JSONArray) field(chat, "transcript")).length() == 0,
+                        "suggestions hide for an existing draft and wait for an explicit send");
                 ((View) field(chat, "send")).performClick(); return null;
             });
             long deadline = SystemClock.uptimeMillis() + 10000;
@@ -116,7 +141,9 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             for (int i = 0; i < labels.length; i++) {
                 final int choice = i;
                 ui(() -> {
-                    method(reopened, "openModelSettings").invoke(reopened);
+                    View header = ((Dialog) field(reopened, "dialog")).getWindow().getDecorView();
+                    View model = findPrefix(header, choice == 0 ? "配置模型" : "模型设置，");
+                    require(model != null && model.isShown() && model.performClick(), "model settings open directly from the chat header");
                     java.util.List<?> sheets = (java.util.List<?>) field(reopened, "sheets");
                     Object sheet = sheets.get(sheets.size() - 1);
                     Dialog settings = (Dialog) field(sheet, "dialog");
@@ -302,7 +329,11 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 }
                 ui(() -> {
                     find(activity.getWindow().getDecorView(), "打开手机 Agent，无需连接电脑").performClick();
-                    if ("seed".equals(recoveryMode)) find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "新建").performClick(); return null;
+                    if ("seed".equals(recoveryMode)) {
+                        View newChat = find(openChatActions(local).getWindow().getDecorView(), "新建");
+                        require(newChat != null && newChat.performClick(), "seed session created through the chat menu");
+                    }
+                    return null;
                 });
                 session = (String) field(local, "sessionId");
                 if (!"seed".equals(recoveryMode)) {
@@ -451,7 +482,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         String title = "UI QA 记忆 " + SystemClock.uptimeMillis();
         String body = "QA_ONLY_PRIVATE_MEMORY_CONTENT";
         ui(() -> {
-            View entry = find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "记忆与资料");
+            View entry = findPrefix(openChatActions(local).getWindow().getDecorView(), "记忆与资料");
             require(entry != null, "native personal memory entry visible"); entry.performClick();
             View manager = findPrefix(latest(memoryUi).getWindow().getDecorView(), "管理记忆与资料");
             require(manager != null, "memory manager reachable from current chat"); manager.performClick();
@@ -685,6 +716,14 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         long deadline = SystemClock.uptimeMillis() + 10000;
         while (ui(() -> field(pdf, "task")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
         waitForIdleSync(); require(field(pdf, "task") == null && field(pdf, "rendered") != null, "PDF render completed successfully");
+    }
+    static Dialog openChatActions(Object chat) throws Exception {
+        View screen = ((Dialog) field(chat, "dialog")).getWindow().getDecorView();
+        View more = find(screen, "更多操作");
+        if (more == null || !more.isShown() || !more.performClick()) throw new CheckFailed("chat menu button unavailable");
+        Dialog menu = latest(chat);
+        if (!menu.isShowing()) throw new CheckFailed("chat menu did not open");
+        return menu;
     }
     private static Dialog latest(Object owner) throws Exception {
         java.util.List<?> sheets = (java.util.List<?>) field(owner, "sheets");

@@ -92,8 +92,8 @@ public final class LocalAgentDeviceSmoke extends Instrumentation {
                 ui(() -> {
                     View entry = find(activity.getWindow().getDecorView(),"打开手机 Agent，无需连接电脑");
                     check(entry != null && entry.performClick());
-                    View panel = ((Dialog)field(chat,"dialog")).getWindow().getDecorView();
-                    check(find(panel,"新建").performClick());
+                    Dialog actions = LocalAgentUiSmoke.openChatActions(chat);
+                    check(find(actions.getWindow().getDecorView(),"新建").performClick());
                     ((EditText)field(chat,"input")).setText("/排查 手机卡顿的原因");
                     check(((View)field(chat,"send")).performClick());
                 });

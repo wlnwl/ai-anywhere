@@ -80,7 +80,8 @@ public final class LocalAgentContextSmoke extends Instrumentation {
                 Class<?> type=app.getClassLoader().loadClass("local.ai.anywhere.LocalAgentRunner$Config");
                 Constructor<?> ctor=type.getDeclaredConstructor(String.class,String.class,String.class);ctor.setAccessible(true);
                 Object config=ctor.newInstance("https://127.0.0.1:"+server.getLocalPort(),fixtureModel,KEY);method(credentials,"save",type).invoke(credentials,config);
-                ui(()->{method(local,"open").invoke(local);return null;});click("新建");session=(String)field(chat,"sessionId");
+                ui(()->{method(local,"open").invoke(local);return null;});
+                clickDescription("更多操作",false);clickDescription("新建",false);session=(String)field(chat,"sessionId");
                 if(!"history".equals(mode))verifyMemory(app,chat,memoryUi,library,server,report);
                 final boolean compact=!"memory".equals(mode);
                 JSONArray original=compact?historyFixture():new JSONArray();JSONArray log=transcript(original);
@@ -151,7 +152,8 @@ public final class LocalAgentContextSmoke extends Instrumentation {
         report.putString("context",mode);report.putInt("https_requests",requests.get());report.putInt("assertions",assertions.get());finish(report.getBoolean("ok")?Activity.RESULT_OK:Activity.RESULT_CANCELED,report);
     }
     private void verifyMemory(Activity app,Object chat,Object memoryUi,Object library,ServerSocket server,Bundle report)throws Exception{
-        stage="native_memory_search_selection";click("记忆与资料");click("管理记忆与资料");
+        stage="native_memory_search_selection";
+        clickDescription("更多操作",false);clickDescription("记忆与资料",true);click("管理记忆与资料");
         for(int i=0;i<TITLES.length;i++){
             click("添加记忆或资料");if(i==1)click("个人资料");final int index=i;
             ui(()->{Dialog editor=latest(memoryUi);editHint(editor,"标题").setText(TITLES[index]);editHint(editor,"只填写你愿意保存的内容").setText(BODIES[index]);editHint(editor,"检索标签（可选，空格或逗号分隔）").setText(TAGS[index]);return null;});
@@ -169,7 +171,8 @@ public final class LocalAgentContextSmoke extends Instrumentation {
         require(option(TITLES[0])!=null&&option(TITLES[1])!=null&&option(TITLES[2])==null,"selection persists across search and type changes");
         click("只看已选");require(option(TITLES[2])!=null,"unselected item returns when selected-only filter is off");click("用于当前对话");
         Set<?> selected=(Set<?>)field(chat,"selectedMemory");require(selected.size()==2,"only two explicitly chosen records attached to chat");Set<?> before=new HashSet<>(selected);
-        clickPrefix("记忆与资料");search("qa_tag_hill");require(option(TITLES[2])!=null&&option(TITLES[0])==null,"local keyword tags searchable without matching body");clickDescription("选用记忆："+TITLES[2],false);click("取消");
+        clickDescription("更多操作",false);clickDescription("记忆与资料",true);
+        search("qa_tag_hill");require(option(TITLES[2])!=null&&option(TITLES[0])==null,"local keyword tags searchable without matching body");clickDescription("选用记忆："+TITLES[2],false);click("取消");
         require(before.equals(field(chat,"selectedMemory")),"canceling changed search selection leaves chat selection unchanged");
         byte[] encrypted=Files.readAllBytes(new File(app.getFilesDir(),"local-agent-memory/memory.bin").toPath());String raw=new String(encrypted,StandardCharsets.UTF_8);
         for(String body:BODIES)require(!raw.contains(body),"searchable memory remains ciphertext on disk");for(String tag:TAGS)require(!raw.contains(tag),"search keyword tags remain ciphertext on disk");
@@ -243,7 +246,6 @@ public final class LocalAgentContextSmoke extends Instrumentation {
     private static String line(InputStream input)throws Exception{ByteArrayOutputStream out=new ByteArrayOutputStream();for(;;){int c=input.read();if(c<0)throw new EOFException();if(c==10)break;if(c!=13)out.write(c);if(out.size()>8192)throw new IllegalStateException("oversized header");}return out.toString("US-ASCII");}
     private void quiet(ServerSocket server,String why)throws Exception{try(Socket unexpected=server.accept()){throw new IllegalStateException("unexpected network during "+why);}catch(SocketTimeoutException expected){require(true,"zero network during "+why);}}
     private void click(String label)throws Exception{clickNode(awaitNode(label,false,false),label);}
-    private void clickPrefix(String label)throws Exception{clickNode(awaitNode(label,false,true),label);}
     private void clickDescription(String label,boolean prefix)throws Exception{clickNode(awaitNode(label,true,prefix),label);}
     private void clickNode(AccessibilityNodeInfo node,String label)throws Exception{while(node!=null&&!node.isClickable())node=node.getParent();if(node!=null)node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());require(node!=null&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK),"native click "+label);waitForIdleSync();SystemClock.sleep(100);}
     private AccessibilityNodeInfo awaitNode(String label,boolean description,boolean prefix)throws Exception{long end=SystemClock.elapsedRealtime()+8000;do{AccessibilityNodeInfo found=find(getUiAutomation().getRootInActiveWindow(),label,description,prefix);if(found!=null)return found;SystemClock.sleep(70);}while(SystemClock.elapsedRealtime()<end);throw new IllegalStateException("UI control not found: "+label);}

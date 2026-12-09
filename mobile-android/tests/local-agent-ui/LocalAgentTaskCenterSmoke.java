@@ -156,7 +156,7 @@ public final class LocalAgentTaskCenterSmoke extends Instrumentation {
     }
     private String createChat(Object chat,String question)throws Exception{
         Set<String> previous=chatIds((SharedPreferences)field(chat,"store"));
-        click("新建");String id=(String)field(chat,"sessionId");
+        clickDescription("更多操作",false);clickDescription("新建",false);String id=(String)field(chat,"sessionId");
         require(!previous.contains(id),"new chat ID did not replace an existing local conversation");ownedChats.add(id);
         ui(()->{((EditText)field(chat,"input")).setText(question);((View)field(chat,"send")).performClick();return null;});
         long end=SystemClock.elapsedRealtime()+10000;
@@ -191,7 +191,7 @@ public final class LocalAgentTaskCenterSmoke extends Instrumentation {
     private static String draft(Object chat)throws Exception{return((EditText)field(chat,"input")).getText().toString();}
     private static String savedDraft(SharedPreferences chats,String id)throws Exception{return new JSONObject(chats.getString("chat:"+id,"{}")).optString("draft");}
     private static Set<String> chatIds(SharedPreferences chats)throws Exception{Set<String> ids=new LinkedHashSet<>();JSONArray index=new JSONArray(chats.getString("index","[]"));for(int i=0;i<index.length();i++)ids.add(index.optString(i));return ids;}
-    private void openCenter()throws Exception{clickDescription("打开手机任务中心",false);awaitNode("手机任务中心",false,false);awaitNode("刷新",false,false);}
+    private void openCenter()throws Exception{clickDescription("更多操作",false);clickDescription("打开手机任务中心",false);awaitNode("手机任务中心",false,false);awaitNode("刷新",false,false);}
     private void closeCenterIfShowing()throws Exception{if(find(getUiAutomation().getRootInActiveWindow(),"手机任务中心",false,false)!=null)click("关闭");}
     private void quiet(ServerSocket watcher,String phase)throws Exception{
         try(Socket unexpected=watcher.accept()){throw new IllegalStateException("unexpected model connection during "+phase);}

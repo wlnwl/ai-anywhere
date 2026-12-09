@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable;
 
 /** Native line icons drawn at the same optical size across the chat controls. */
 final class UiIcon extends Drawable {
-    enum Shape { SESSIONS, MORE, TERMINAL, SEND, DOT, CHEVRON_DOWN, BACK, SEARCH, REFRESH, GLOBE, PAPERCLIP }
+    enum Shape { SESSIONS, MORE, TERMINAL, SEND, DOT, CHEVRON_DOWN, BACK, SEARCH, REFRESH, GLOBE, PAPERCLIP, MIC }
 
     private final Shape shape;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -55,6 +55,14 @@ final class UiIcon extends Drawable {
         } else if (shape == Shape.GLOBE) {
             path.moveTo(4.5f, 12f);
             path.lineTo(19.5f, 12f);
+        } else if (shape == Shape.MIC) {
+            path.addRoundRect(9f, 3f, 15f, 14f, 3f, 3f, Path.Direction.CW);
+            path.moveTo(5.5f, 10.5f);
+            path.cubicTo(5.5f, 19.5f, 18.5f, 19.5f, 18.5f, 10.5f);
+            path.moveTo(12f, 17.25f);
+            path.lineTo(12f, 21f);
+            path.moveTo(9f, 21f);
+            path.lineTo(15f, 21f);
         } else if (shape == Shape.PAPERCLIP) {
             path.moveTo(16.5f, 8.5f);
             path.lineTo(9.8f, 15.2f);
