@@ -232,8 +232,11 @@ final class ModelUi {
         Runnable showSelection = () -> {
             String label = effort.isEmpty() ? "默认" : effortName(effort);
             SpannableString heading = new SpannableString(label + "\n" + title + "  ▾");
-            int accent = ReasoningSeekBar.isPeak(effort) ? (palette.day ? 0xff753caa : 0xffc792ea)
-                    : (palette.day ? 0xff2458a5 : 0xff82aaff);
+            int accent = palette.isObsidianMist
+                    ? (ReasoningSeekBar.isPeak(effort) ? palette.glow : palette.text)
+                    : ReasoningSeekBar.isPeak(effort)
+                            ? (palette.day ? 0xff753caa : 0xffc792ea)
+                            : (palette.day ? 0xff2458a5 : 0xff82aaff);
             heading.setSpan(new ForegroundColorSpan(accent), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             heading.setSpan(new StyleSpan(Typeface.BOLD), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             picker.setText(heading);

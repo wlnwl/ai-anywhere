@@ -14,12 +14,13 @@ import {
 import { SessionStatusOverlay, type SessionStatusSnapshot } from '../../src/shared/session-status';
 import {
   attachLatestAssistantFileChanges,
-  appendStreamedMessageText,
+  StreamedMessageText,
   appendUniqueTimelineError,
   attachmentRegistryKey,
   parseAssistantMessage,
   historyFingerprint,
   historyItems,
+  visibleReplyItems,
   isDuplicateFinalProgress,
   latestTurnProgressItemId,
   loadKnownAttachments,
@@ -32,6 +33,7 @@ import {
   type KnownAttachment,
   type TimelineItem,
   type TimelineKind,
+  type CodexItemsView,
 } from './history-utils';
 import {
   buildImageMessage,
@@ -87,7 +89,7 @@ import {
 import { ConversationTimeline, preloadMessageBubble } from './conversation-timeline';
 import { useConversationScroll } from './use-conversation-scroll';
 import { useTimelineImages } from './timeline-images';
-import { loadHistoryPage } from './history-page-loader';
+import { loadHistoryPage, mergeReplyViewPage } from './history-page-loader';
 import { useConversationExecution } from './conversation-execution';
 import { SessionSidebar } from './session-sidebar';
 import { AndroidDownloadLink } from './android-download-link';
@@ -192,6 +194,7 @@ const CLIENT_STALE_AFTER_MS = 55_000;
 const SESSION_STATUS_REFRESH_MS = 6_000;
 const INITIAL_BOOTSTRAP_TIMEOUT_MS = 10_000;
 const SESSION_ATTENTION_KEY = 'bridge.sessionAttention.v1';
+const CODEX_REPLY_VIEW_KEY = 'bridge.codex.replyView';
 const NEW_SESSION_CWD_KEY = 'bridge.newSessionCwd';
 const NEW_TURN_KEY = '__new_turn__';
 const PairingDialog = lazy(() => import('./pairing-dialog').then((module) => ({
@@ -268,6 +271,11 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const [sessionSearch, setSessionSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [codexItemsView, setCodexItemsView] = useState<CodexItemsView>(() => {
+    try { return localStorage.getItem(CODEX_REPLY_VIEW_KEY) === 'summary' ? 'summary' : 'full'; }
+    catch { return 'full'; }
+  });
+  const historyViewVersion = useRef(0);
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === threadId) || null,
     [sessions, threadId],
@@ -336,7 +344,6 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     resetExecutionPresentation,
     updateExecution,
     setState: setExecutionState,
-    setPurpose: setToolPurpose,
     setDetail: setActivityDetail,
     setActivity: setLiveActivity,
     setProgress: setTurnProgress,
@@ -413,7 +420,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const selectedRequestRef = useRef(0);
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const messageContentRef = useRef<HTMLDivElement | null>(null);
-  const streamItemRef = useRef<{ id: string; kind: TimelineKind; sourceItemId: string } | null>(null);
+  const streamItemRef = useRef<{ id: string; kind: TimelineKind; parts: StreamedMessageText } | null>(null);
   const activeTurnIdRef = useRef('');
   const executionVersionRef = useRef(0);
   const turnProgressRef = useRef<TurnProgress>({});
@@ -588,27 +595,17 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     });
   }, []);
 
-  const appendStream = useCallback((kind: TimelineKind, text: string, sourceItemId = '') => {
+  const appendStream = useCallback((kind: TimelineKind, text: string, sourceItemId: string, snapshot: boolean) => {
     if (!text) return;
     if (viewport.following) viewport.forceBottom = true;
     const current = streamItemRef.current;
-    if (current?.kind === kind) {
-      const normalizedSourceItemId = sourceItemId.trim();
-      const newProgressItem = kind === 'progress'
-        && Boolean(normalizedSourceItemId && current.sourceItemId
-          && normalizedSourceItemId !== current.sourceItemId);
-      if (normalizedSourceItemId) current.sourceItemId = normalizedSourceItemId;
-      setTimeline((items) => items.map((item) => item.id === current.id
-        ? { ...item, text: appendStreamedMessageText(item.text, text, newProgressItem) }
-        : item));
-      return;
-    }
-    const id = makeId();
-    streamItemRef.current = { id, kind, sourceItemId: sourceItemId.trim() };
-    setTimeline((items) => [...items, {
-      id, kind, text, transient: true,
-      ...(activeTurnIdRef.current ? { historyTurnId: activeTurnIdRef.current } : {}),
-    }]);
+    const stream = current?.kind === kind ? current : { id: makeId(), kind, parts: new StreamedMessageText() };
+    streamItemRef.current = stream;
+    const value = stream.parts.update(sourceItemId, text, snapshot);
+    const historyTurnId = activeTurnIdRef.current || undefined;
+    setTimeline((items) => items.some(item => item.id === stream.id)
+      ? items.map(item => item.id === stream.id ? { ...item, text: value } : item)
+      : [...items, { id: stream.id, kind, text: value, transient: true, historyTurnId }]);
   }, []);
 
   const finishAssistant = useCallback((text: string, fileChanges?: TurnFileProgress) => {
@@ -695,6 +692,10 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   } = useSessionConfiguration({ environmentId, online, threadId, request, desktopState,
     recoveryKey: `${connectionEpoch}:${resumeEpoch}:${isManagedSession ? 'appServer' : ''}` });
   const agentLabel = connectorStatus?.agentLabel || (connectorStatus?.agent === 'antigravity' ? 'Antigravity' : 'Codex');
+  const isCodex = connectorStatus?.agent !== 'antigravity';
+  const itemsView = isCodex ? codexItemsView : undefined;
+  const itemsViewRef = useRef(itemsView);
+  itemsViewRef.current = itemsView;
   const preferenceKey = permissionPreferenceKey(connectorStatus?.capabilities);
   const savedNewSessionMode = newSessionDialogOpen && connectorStatus ? loadEnvironmentValue(preferenceKey, environmentId) : null;
   const newSessionPermissionMode = resolveNewSessionPermission(newSessionPermissionOverride ?? savedNewSessionMode, connectorStatus?.capabilities);
@@ -1009,12 +1010,13 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       appendStream(
         payload.phase === 'final_answer' ? 'assistant' : 'progress',
         String(payload.delta || ''),
-        String(payload.itemId || ''),
+        payload.itemId ? 'message:' + payload.itemId : '', payload.snapshot === true,
       );
     } else if (message.event === 'turn.reasoning') {
       setLiveActivity('planning');
-      const purpose = normalizeToolPurpose(payload.text);
-      if (purpose) setToolPurpose(purpose);
+      if (payload.publicSummary === true && typeof payload.text === 'string') {
+        appendStream('progress', payload.text, 'summary:' + JSON.stringify([payload.itemId, payload.summaryIndex]), payload.snapshot === true);
+      }
     } else if (message.event === 'turn.progress') {
       const progress = normalizeTurnProgress(payload);
       turnProgressRef.current = { ...turnProgressRef.current, ...progress };
@@ -1484,7 +1486,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     };
   }, [authenticated, online, refreshSessions]);
 
-  const loadHistory = useCallback(async (targetThreadId: string, cursor: string | null, requestVersion: number) => {
+  const loadHistory = useCallback(async (targetThreadId: string, cursor: string | null, requestVersion: number, changedView?: CodexItemsView) => {
+    const viewVersion = historyViewVersion.current;
     const requestChannel = secureChannelRef.current;
     const requestEnvironment = environmentIdRef.current;
     const read = cursor ? null : { pendingLive: true, receivedActivity: false };
@@ -1492,14 +1495,14 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     const executionAtRead = executionVersionRef.current;
     const current = () => selectedRequestRef.current === requestVersion && threadIdRef.current === targetThreadId
       && secureChannelRef.current === requestChannel && environmentIdRef.current === requestEnvironment
-      && (!read || initialHistoryReadRef.current === read);
+      && historyViewVersion.current === viewVersion && (!read || initialHistoryReadRef.current === read);
     const activityCurrent = () => current() && !read?.receivedActivity
       && executionVersionRef.current === executionAtRead && !runningRef.current;
     if (!cursor) initialHistoryAttemptRef.current = `${requestVersion}:${connectionEpoch}:${resumeEpoch}`;
     setHistoryLoading(true);
     if (cursor) setOlderHistoryError(false);
     try {
-      const { page, items, hydrateLive } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE);
+      const { page, items, hydrateLive } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE, itemsViewRef.current);
       if (!current()) {
         if (read) read.pendingLive = false;
         return;
@@ -1509,9 +1512,12 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         setTimeline((current) => prependHistoryPage(items, current));
       }
       else if (read) {
-        viewport.following = true;
-        viewport.forceBottom = true;
+        if (!changedView) {
+          viewport.following = true;
+          viewport.forceBottom = true;
+        }
         const applyActivity = (state: HistoryPage) => {
+          if (changedView) return;
           setContextUsage(normalizeContextUsage(state.contextUsage) || normalizeContextUsage(page.contextUsage) || null);
           followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
           latestActivityIdRef.current = state.activityId || '';
@@ -1529,7 +1535,10 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             progress: active ? normalizeTurnProgress(state.turnProgress) : {},
           });
         };
-        if (activityCurrent()) {
+        if (changedView) {
+          const streamId = streamItemRef.current?.id;
+          setTimeline(existing => mergeReplyViewPage(existing, items, streamId));
+        } else if (activityCurrent()) {
           applyActivity(page);
           setTimeline(startTimelineCompaction(items, page.activityId || '', epochMillis(page.compactionStartedAt)));
         } else {
@@ -1541,7 +1550,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
           liveHistoryHydratedThreadRef.current = targetThreadId;
           rememberQuestionReplies(state.questionReplies);
           if (viewport.following) viewport.forceBottom = true;
-          setTimeline(existing => syncTimelineCompaction(merge(existing), state.activityId || '', epochMillis(state.compactionStartedAt)));
+          setTimeline(existing => changedView ? merge(existing)
+            : syncTimelineCompaction(merge(existing), state.activityId || '', epochMillis(state.compactionStartedAt)));
         }).finally(() => { read.pendingLive = false; });
       }
       rememberQuestionReplies(page.questionReplies);
@@ -1565,9 +1575,25 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         }
       }
     } finally {
-      if (selectedRequestRef.current === requestVersion && (!read || initialHistoryReadRef.current === read)) setHistoryLoading(false);
+      if (historyViewVersion.current === viewVersion && selectedRequestRef.current === requestVersion
+        && (!read || initialHistoryReadRef.current === read)) setHistoryLoading(false);
     }
   }, [connectionEpoch, resumeEpoch, finishInitialBootstrap, rememberQuestionReplies, reportTimelineError, request, updateExecution]);
+
+  const changeCodexItemsView = (next: CodexItemsView) => {
+    if (next === itemsView) return;
+    historyViewVersion.current++;
+    itemsViewRef.current = next;
+    setCodexItemsView(next);
+    try { localStorage.setItem(CODEX_REPLY_VIEW_KEY, next); } catch { /* usable until this tab closes */ }
+    followFingerprintRef.current = '';
+    if (threadIdRef.current && online) void loadHistory(threadIdRef.current, null, selectedRequestRef.current, next);
+    else if (threadIdRef.current) {
+      initialHistoryAttemptRef.current = '';
+      setHistoryLoading(false);
+      setInitialHistoryLoaded(false);
+    }
+  };
 
   useEffect(() => {
     // An initial read can time out while mobile timers are suspended. Re-enter
@@ -1606,13 +1632,15 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       }
       try {
         const requestChannel = secureChannelRef.current;
+        const viewVersion = historyViewVersion.current;
         const page = await request<HistoryPage>('session.turns.list', {
           threadId,
           limit: 2,
           mode: 'live',
+          ...(itemsView && { itemsView }),
           questionIds: visibleQuestionIdsRef.current,
         }, { signal: controller.signal });
-        if (disposed || threadIdRef.current !== threadId || secureChannelRef.current !== requestChannel) return;
+        if (disposed || historyViewVersion.current !== viewVersion || threadIdRef.current !== threadId || secureChannelRef.current !== requestChannel) return;
         if (read !== initialHistoryReadRef.current) { schedule(800); return; }
         rememberQuestionReplies(page.questionReplies);
         const nextContextUsage = normalizeContextUsage(page.contextUsage);
@@ -1695,7 +1723,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [connectionEpoch, resumeEpoch, initialHistoryLoaded, online, rememberQuestionReplies, request, running, threadId, updateExecution]);
+  }, [connectionEpoch, resumeEpoch, initialHistoryLoaded, itemsView, online, rememberQuestionReplies, request, running, threadId, updateExecution]);
 
   useEffect(() => {
     if (authenticated && online) preloadMessageBubble();
@@ -2025,7 +2053,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     [outgoing, environmentId, outboxAccount]);
   const visibleOutgoing = useMemo(() => scopedOutgoing.filter(row => (row.shownThreadId ?? row.threadId) === threadId),
     [scopedOutgoing, threadId]);
-  const displayTimeline = useMemo(() => withOutgoingRows(timeline, visibleOutgoing), [timeline, visibleOutgoing]);
+  const displayTimeline = useMemo(() => withOutgoingRows(visibleReplyItems(timeline, itemsView), visibleOutgoing), [timeline, itemsView, visibleOutgoing]);
   const receiptNotes = useMemo(() => visibleOutgoing.filter(row => !activeSubmissions.current.has(row.id)
     || displayTimeline.some(item => item.pendingSubmissionId === row.id)), [visibleOutgoing, displayTimeline]);
   useEffect(() => {
@@ -2725,7 +2753,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   return withPageMenu(
     <main className="app-shell codex-chat-shell" data-sidebar-collapsed={sidebarCollapsed}>
       {drawerOpen && <button className="drawer-backdrop" aria-label={t('关闭会话列表', 'Close session list')} onClick={closeDrawer} />}
-      <SessionSidebar historyRequest={online ? request : undefined}
+      <SessionSidebar historyRequest={online ? request : undefined} itemsView={itemsView}
         open={drawerOpen}
         environmentId={environmentId}
         environmentIds={environmentIds}
@@ -2989,6 +3017,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               modelLabel={modelConfig?.model}
               effortLabel={modelConfig?.reasoningEffort}
               permissionLabel={permissionConfig?.mode}
+              codexReplies={isCodex ? { view: codexItemsView, change: changeCodexItemsView } : undefined}
               canLoadQuota={accountControlAvailable}
               loadQuota={signal => request<RateLimits>('account.rateLimits.read', {}, { signal, timeoutMs: 15_000 })}
               onOpenWorkspace={supportsCollaboration ? () => window.open('/workspace', '_blank', 'noopener') : undefined}

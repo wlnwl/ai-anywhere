@@ -283,12 +283,12 @@ final class AssistantChats {
         });
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // Elevated composer card matching MainActivity
+        // Frosted composer card matching MainActivity
         composerCard = new LinearLayout(activity);
         composerCard.setOrientation(LinearLayout.HORIZONTAL);
         composerCard.setGravity(Gravity.BOTTOM);
         composerCard.setPadding(dp(14), dp(6), dp(6), dp(6));
-        composerCard.setElevation(dp(1));
+        composerCard.setElevation(0f);
         ChatSurfaceUi.styleComposerCard(activity, composerCard, palette, false);
 
         input = new EditText(activity);
@@ -653,10 +653,9 @@ final class AssistantChats {
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(dp(20), dp(24), dp(20), dp(20));
-        box.setBackground(ChatSurfaceUi.rounded(activity, palette.cardSurface, palette.softBorder, 20));
+        box.setPadding(dp(20), dp(28), dp(20), dp(20));
 
-        TextView bigAvatar = ChatSurfaceUi.avatarBadge(activity, name, palette.selectedSurface, palette.accent, 52);
+        TextView bigAvatar = ChatSurfaceUi.avatarBadge(activity, name, palette.panelStrongSurface, palette.text, 52);
         box.addView(bigAvatar, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
         TextView title = new TextView(activity);
@@ -677,11 +676,11 @@ final class AssistantChats {
         hint.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
         hintLp.topMargin = dp(6);
-        hintLp.bottomMargin = dp(16);
+        hintLp.bottomMargin = dp(18);
         box.addView(hint, hintLp);
 
         for (String prompt : STARTER_PROMPTS) {
-            Button chip = ChatSurfaceUi.pillButton(activity, palette, "✦ " + prompt, false, false, () -> {
+            Button chip = ChatSurfaceUi.pillButton(activity, palette, prompt, false, false, () -> {
                 if (input == null || !input.isEnabled()) return;
                 input.setText(prompt);
                 input.setSelection(prompt.length());
@@ -694,7 +693,7 @@ final class AssistantChats {
         }
 
         LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(-1, -2);
-        boxLp.topMargin = dp(20);
+        boxLp.topMargin = dp(16);
         messages.addView(box, boxLp);
     }
 
@@ -707,11 +706,11 @@ final class AssistantChats {
 
         TextView body = new TextView(activity);
         body.setTextSize(15.5f);
-        body.setTextColor(palette.onAccent);
+        body.setTextColor(palette.userText);
         body.setLineSpacing(dp(3), 1.05f);
         body.setTextIsSelectable(true);
         body.setHighlightColor(palette.highlight);
-        ReplyText.applyLinks(activity, body, text, palette.onAccent);
+        ReplyText.applyLinks(activity, body, text, palette.isObsidianMist ? palette.glow : palette.userText);
         card.addView(body, new LinearLayout.LayoutParams(-2, -2));
 
         String stamp = ChatSurfaceUi.formatTime(createdAt);
@@ -719,7 +718,7 @@ final class AssistantChats {
             TextView meta = new TextView(activity);
             meta.setText(stamp);
             meta.setTextSize(10.5f);
-            meta.setTextColor(ChatSurfaceUi.withAlpha(palette.onAccent, 185));
+            meta.setTextColor(palette.userMeta);
             meta.setGravity(Gravity.END);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
             metaLp.topMargin = dp(4);

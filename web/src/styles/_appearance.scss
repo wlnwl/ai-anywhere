@@ -281,31 +281,33 @@ $day-colors: ();
   }
 
   :root[data-palette='obsidian'] .workspace-page.collab-board {
-    --appearance-text: #ebebea;
-    --appearance-muted: #aaa9a6;
-    --appearance-accent: #9ec8e9;
-    --appearance-positive: #7bbf98;
-    --appearance-card: #171717;
-    --appearance-control: #30302f;
-    --appearance-control-hover: #383837;
-    --appearance-field: #202020;
-    --workspace-border: #393938;
-    --workspace-surface: #151515;
-    --workspace-chrome: #282827;
-    --workspace-rail: #292928;
-    --workspace-tabstrip: #101010;
-    --workspace-menu: #262625;
-    --workspace-pane: #171717;
+    --appearance-text: #f4f7fa;
+    --appearance-muted: #a9b4be;
+    --appearance-accent: #9dc5e3;
+    --appearance-positive: #8fd3a6;
+    --appearance-error: #e8948a;
+    --appearance-warning: #f0a93b;
+    --appearance-card: rgba(255, 255, 255, .06);
+    --appearance-control: rgba(255, 255, 255, .1);
+    --appearance-control-hover: rgba(255, 255, 255, .14);
+    --appearance-field: rgba(255, 255, 255, .08);
+    --workspace-border: rgba(255, 255, 255, .12);
+    --workspace-surface: #0b0c0e;
+    --workspace-chrome: rgba(255, 255, 255, .06);
+    --workspace-rail: rgba(255, 255, 255, .06);
+    --workspace-tabstrip: rgba(255, 255, 255, .06);
+    --workspace-menu: rgba(18, 22, 27, .88);
+    --workspace-pane: transparent;
     background: var(--workspace-surface);
 
     .room-send:not(:disabled), .collab-primary:not(:disabled) {
-      background: #e3e3e0;
+      background: #f4f7fa;
       border-color: transparent;
-      color: #171717;
+      color: #0b0c0e;
     }
     @media (prefers-contrast: more) {
-      --appearance-muted: #d2d2cf;
-      --workspace-border: #70706e;
+      --appearance-muted: #d4dde6;
+      --workspace-border: rgba(244, 247, 250, .34);
     }
   }
 
@@ -331,20 +333,24 @@ $day-colors: ();
   }
 
   :root[data-palette='crystal'] {
-    --appearance-text: #16202c;
-    --appearance-muted: #5d6b7d;
-    --appearance-border: rgba(22, 42, 74, .12);
-    --appearance-surface: #e8eef6;
-    --appearance-card: #ffffff;
-    --appearance-field: #f7faff;
-    --appearance-card-shadow: 0 10px 28px rgba(24, 52, 92, .08);
-    --appearance-control: #dde6f2;
-    --appearance-control-hover: #d1ddec;
-    --appearance-accent: #007aff;
-    --muted: #5d6b7d;
-    .sidebar { background: #e8eef6; }
-    .conversation, .app-shell, .login-shell, .startup-shell { background: #f4f7fb; }
-    .workspace-page.collab-board { background: #f4f7fb; }
+    --appearance-text: #101214;
+    --appearance-muted: #4a5560;
+    --appearance-border: rgba(16, 18, 20, .12);
+    --appearance-surface: #dce9f2;
+    --appearance-card: rgba(255, 255, 255, .7);
+    --appearance-field: rgba(255, 255, 255, .85);
+    --appearance-card-shadow: none;
+    --appearance-control: rgba(255, 255, 255, .85);
+    --appearance-control-hover: rgba(16, 18, 20, .08);
+    --appearance-accent: #4f86b0;
+    --appearance-positive: #2f8a55;
+    --appearance-positive-surface: rgba(47, 138, 85, .12);
+    --appearance-error: #c2493e;
+    --appearance-warning: #c98418;
+    --muted: #4a5560;
+    .sidebar { background: #dce9f2; }
+    .conversation, .app-shell, .login-shell, .startup-shell { background: #dce9f2; }
+    .workspace-page.collab-board { background: #dce9f2; }
   }
 
   :root[data-palette='alabaster'] {

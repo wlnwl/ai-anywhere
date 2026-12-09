@@ -31,10 +31,10 @@ import { parseInjectedUserMessage } from '../shared/message-content.js';
 import { asyncQuestionsFromItem } from '../shared/async-questions.js';
 import {
   extractText,
-  isReasoningMethod,
   mapTurns,
   summarizeItem,
 } from './app-server-history.js';
+import { publicMessagePhase, publicReasoningSummaryParts } from './public-codex-output.js';
 import {
   approvalDecisionSummary,
   approvalKind,
@@ -113,7 +113,24 @@ type TurnContext = {
   state: string;
   cancelRequested?: boolean;
   startMessages?: JsonObject[];
+  agentPhases?: Map<string, string | null>;
+  visibleText?: Map<string, string>;
 };
+
+// Some App Server versions stream deltas, others only send the completed item.
+// Reconcile the authoritative text without appending a streamed prefix twice.
+function visibleItemUpdate(turn: TurnContext, key: string, text: string, completed = false) {
+  if (!text) return;
+  const items = turn.visibleText ??= new Map();
+  const previous = items.get(key) ?? '';
+  if (!completed) {
+    items.set(key, previous + text);
+    return { text };
+  }
+  if (text === previous) return;
+  items.set(key, text);
+  return text.startsWith(previous) ? { text: text.slice(previous.length) } : { text, snapshot: true };
+}
 type StartTurnOptions = {
   imagePath?: string;
   text?: unknown;
@@ -338,7 +355,7 @@ export class CodexAppServer extends EventEmitter {
     throw new Error('message_edit_unavailable');
   }
 
-  async readSession(threadId: string) {
+  async readSession(threadId: string, options: { itemsView?: 'summary' | 'full' } = {}) {
     await this.ensureStarted();
     const result = await this.rpcRaw('thread/read', { threadId, includeTurns: false });
     const recordedCwd = result?.thread?.cwd || this.sessionMetadata.get(threadId)?.cwd;
@@ -349,7 +366,7 @@ export class CodexAppServer extends EventEmitter {
       path: result?.thread?.path || this.sessionMetadata.get(threadId)?.path || '',
       canAcceptDirectInput: result?.thread?.canAcceptDirectInput !== false,
     });
-    const history = await this.listSessionTurns(threadId);
+    const history = await this.listSessionTurns(threadId, options);
     return {
       id: result?.thread?.id || threadId,
       title: result?.thread?.name || result?.thread?.title || result?.thread?.preview || threadId,
@@ -409,9 +426,19 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async listSessionTurns(threadId: unknown, options: {
-    mode?: string; limit?: unknown; cursor?: unknown; questionIds?: unknown;
+    mode?: string; limit?: unknown; cursor?: unknown; questionIds?: unknown; itemsView?: 'summary' | 'full';
   } = {}) {
+    if (options.itemsView !== undefined && options.itemsView !== 'summary' && options.itemsView !== 'full') {
+      throw new Error('invalid_session_items_view');
+    }
     const page = await this.readSessionTurns(threadId, options);
+    // Rollout snapshots are shared between callers. Project a fresh page for this client.
+    const turns = options.itemsView === 'summary' ? page.turns.map(turn => ({
+      ...turn,
+      items: turn.items.filter((item: JsonObject) => !(item.type === 'agentMessage' &&
+        (item.phase === 'commentary' || item.phase === 'partial_answer') &&
+        !item.attachment && !item.questions && !item.questionReplies)),
+    })) : page.turns;
     const ids = new Set<string>(page.turns.flatMap((turn) => turn.items.flatMap((item: JsonObject) => (
       item.questions?.map((question: { id: string }) => question.id) || []
     ))));
@@ -422,7 +449,7 @@ export class CodexAppServer extends EventEmitter {
     const questionReplies = ids.size && path && !path.endsWith('.zst')
       ? await readRolloutQuestionReplies(path, ids).catch(() => [])
       : [];
-    return { ...page, questionReplies };
+    return { ...page, ...(options.itemsView === 'summary' && 'toolPurpose' in page && { toolPurpose: '' }), turns, questionReplies };
   }
 
   private async locateHistory(threadId: string) {
@@ -437,7 +464,7 @@ export class CodexAppServer extends EventEmitter {
     return metadata;
   }
 
-  async readSessionTurns(threadId: unknown, options: { mode?: string; limit?: unknown; cursor?: unknown } = {}) {
+  async readSessionTurns(threadId: unknown, options: { mode?: string; limit?: unknown; cursor?: unknown; itemsView?: 'summary' | 'full' } = {}) {
     await this.ensureStarted();
     const resolvedThreadId = String(threadId || '').trim();
     if (!resolvedThreadId) throw new Error('thread_id_required');
@@ -476,7 +503,8 @@ export class CodexAppServer extends EventEmitter {
         threadId: resolvedThreadId,
         limit,
         sortDirection: 'desc',
-        itemsView: mode === 'live' ? 'full' : 'summary',
+        // Codex's summary view omits commentary and reasoning summaries even for completed turns.
+        itemsView: options.itemsView ?? 'full',
         ...(cursor ? { cursor } : {}),
       });
       const contextUsage = !cursor && metadata?.path && !metadata.path.endsWith('.zst')
@@ -1450,26 +1478,45 @@ export class CodexAppServer extends EventEmitter {
       }
       return;
     }
-    if (isReasoningMethod(method)) {
-      const text = extractText(params);
-      if (text) emit('turn.reasoning', { text });
+    const item = params.item || {};
+    const itemId = String(params.itemId || params.item_id || item.id || '');
+    const previousPhase = active.agentPhases?.get(itemId);
+    const phase = previousPhase === null ? null : publicMessagePhase(
+      params.phase || item.phase || previousPhase, params.channel || item.channel, params.recipient || item.recipient,
+    );
+    if (method === 'item/reasoning/summaryTextDelta') {
+      const { summaryIndex, delta } = params;
+      if (phase !== null && itemId && Number.isSafeInteger(summaryIndex) && summaryIndex >= 0 && typeof delta === 'string') {
+        const update = visibleItemUpdate(active, 'summary:' + summaryIndex + ':' + itemId, delta);
+        if (update) emit('turn.reasoning', { ...update, publicSummary: true, itemId, summaryIndex });
+      }
+      return;
+    }
+    if (method === 'item/completed' && item.type === 'reasoning') {
+      if (phase !== null && itemId) publicReasoningSummaryParts(item).forEach((part, summaryIndex) => {
+        const update = visibleItemUpdate(active, 'summary:' + summaryIndex + ':' + itemId, part, true);
+        if (update) emit('turn.reasoning', { ...update, publicSummary: true, itemId, summaryIndex });
+      });
       return;
     }
     const itemType = String(params.item?.type || params.type || '');
     if (
       method === 'item/agentMessage/delta'
       || method === 'item/agent_message/delta'
-      || (method.endsWith('/delta') && /agent.?message/i.test(itemType))
+      || (method.endsWith('/delta') && /^(agentMessage|agent_message)$/i.test(itemType))
     ) {
-      const delta = String(params.delta || '');
-      const itemId = String(params.itemId || params.item_id || params.item?.id || '');
+      if (phase === null) return;
+      const delta = typeof params.delta === 'string' ? params.delta : '';
+      if (itemId && phase !== 'final_answer') visibleItemUpdate(active, 'message:' + itemId, delta);
       if (delta) emit('turn.delta', {
-        delta, phase: params.phase || params.item?.phase || '', ...(itemId ? { itemId } : {}),
+        delta, phase, ...(itemId ? { itemId } : {}),
       });
       return;
     }
     if (method === 'item/started') {
-      const item = params.item || {};
+      if (['agentMessage', 'agent_message', 'reasoning'].includes(item.type) && itemId && phase !== '') {
+        (active.agentPhases ??= new Map()).set(itemId, phase);
+      }
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const check = item.type === 'commandExecution' && observedCheckCommand(item.command);
         emit('tool.started', { ...summarizeItem(item), ...(check && { runningCheck: true }) });
@@ -1477,13 +1524,13 @@ export class CodexAppServer extends EventEmitter {
       return;
     }
     if (method === 'item/completed') {
-      const item = params.item || {};
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const testEvidence = this.publication && item.type === 'commandExecution' && ['completed', 'failed'].includes(item.status)
           ? observedPublicationTest(item.command, item.exitCode) : undefined;
         emit('tool.completed', { ...summarizeItem(item), ...(testEvidence && { testEvidence }) });
         return;
       }
+      if (phase === null) return;
       const questions = asyncQuestionsFromItem(item);
       if (questions) {
         if (params.threadId === active?.threadId && params.turnId === active?.turnId) {
@@ -1491,8 +1538,15 @@ export class CodexAppServer extends EventEmitter {
         }
         return;
       }
-      const text = extractText(item);
-      if (text && item.phase === 'final_answer') emit('turn.final', { text });
+      if (item.type === 'agentMessage' || item.type === 'agent_message') {
+        const text = typeof item.text === 'string' ? item.text : '';
+        if (text && phase === 'final_answer') {
+          if (!itemId || visibleItemUpdate(active, 'final:' + itemId, text, true)) emit('turn.final', { text });
+        } else if (text && phase === 'commentary' && itemId) {
+          const update = visibleItemUpdate(active, 'message:' + itemId, text, true);
+          if (update) emit('turn.delta', { delta: update.text, phase, itemId, ...(update.snapshot && { snapshot: true }) });
+        }
+      }
       return;
     }
     if (method === 'turn/completed' || method === 'turn.completed') {

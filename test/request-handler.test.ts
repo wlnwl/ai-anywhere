@@ -68,6 +68,22 @@ function request(action, payload = {}) {
   return { action, payload, requestId: 'request-1', clientId: 'client-1' };
 }
 
+test('Codex direct chat forwards the client view for the current session and its history pages', async () => {
+  const reads: unknown[] = [];
+  const handle = createRequestHandler(createDependencies({ mode: 'headless', codex: {
+    readSession: async (id, options) => { reads.push([id, options.itemsView]); return { turns: [] }; },
+    listSessionTurns: async (id, options) => { reads.push([id, options.itemsView, options.cursor]); return { turns: [] }; },
+  } }));
+  for (const itemsView of ['summary', 'full']) {
+    const payload = { threadId: 'direct', itemsView };
+    assert.ok((await handle(request('session.read', payload))).ok);
+    assert.ok((await handle(request('session.turns.list', { ...payload, cursor: 'older' }))).ok);
+  }
+  assert.deepEqual(reads, [
+    ['direct', 'summary'], ['direct', 'summary', 'older'], ['direct', 'full'], ['direct', 'full', 'older'],
+  ]);
+});
+
 test('desktop projects use the paired channel, configured roots and a real server-chosen caller', async () => {
   const identity = { clientDeviceId: 'android', clientChannelId: 'channel' };
   const dirs = [{ name: 'No conversation yet', path: process.cwd() }];

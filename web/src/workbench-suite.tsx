@@ -18,6 +18,7 @@ import {
   type ThemePalette,
 } from './appearance';
 import type { ExecutionState } from './app-types';
+import type { CodexItemsView } from './history-utils';
 import { t } from './i18n';
 import { contextRingTone, contextUsagePresentation } from './presence-indicator';
 import { MAX_THEME_IMPORT_LENGTH, parseThemeImport } from './theme-import';
@@ -173,6 +174,7 @@ type TelemetryControlProps = {
   modelLabel?: string;
   effortLabel?: string;
   permissionLabel?: string;
+  codexReplies?: { view: CodexItemsView; change: (view: CodexItemsView) => void };
   canLoadQuota?: boolean;
   loadQuota?: (signal: AbortSignal) => Promise<RateLimits>;
   onOpenWorkspace?: () => void;
@@ -187,6 +189,7 @@ export function ContextTelemetryControl({
   modelLabel,
   effortLabel,
   permissionLabel,
+  codexReplies,
   canLoadQuota,
   loadQuota,
   onOpenWorkspace,
@@ -311,6 +314,20 @@ export function ContextTelemetryControl({
             </div>
           )}
 
+          {codexReplies && (
+            <div className="suite-section-head">
+              <strong>{t('Codex 回复显示', 'Codex reply display')}</strong>
+              <div className="suite-inline-actions" role="group" aria-label={t('Codex 回复显示', 'Codex reply display')}>
+                {(['summary', 'full'] as const).map(view => (
+                  <button key={view} type="button" className="suite-mini-btn"
+                    title={view === 'summary' ? t('仅显示最终回复', 'Show final replies') : t('显示进度、公开摘要和最终回复', 'Show progress updates, public summaries and final replies')}
+                    aria-pressed={codexReplies.view === view} onClick={() => codexReplies.change(view)}>
+                    {view === 'summary' ? t('简洁 · Summary', 'Summary') : t('完整 · Full', 'Full')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <ThemePaletteControls />
 
           {onOpenWorkspace && (

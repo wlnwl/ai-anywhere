@@ -6,9 +6,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Reads the connector's session snapshot; does not render arbitrary JSON fields. */
 final class ConversationHistory {
@@ -83,6 +86,51 @@ final class ConversationHistory {
         return rows;
     }
 
+    /** Follow earlier pages on demand when the summary's newest page contains only progress. */
+    static final class EarlierSummary {
+        private final Set<String> visited = new HashSet<>();
+        final List<Message> rows = new ArrayList<>();
+        String cursor = "", requestId = "";
+        private boolean active;
+
+        void clear() {
+            active = false;
+            cursor = requestId = "";
+            rows.clear();
+            visited.clear();
+        }
+
+        boolean updateHead(JSONObject page, List<Message> latest) {
+            String next = string(page, "nextCursor");
+            boolean needed = !next.isEmpty();
+            for (Message row : latest) if (!"progress".equals(row.kind)) needed = false;
+            if (active == needed) return false;
+            clear();
+            active = needed;
+            if (needed) cursor = next;
+            return true;
+        }
+
+        boolean begin(String id) {
+            if (cursor.isEmpty() || !requestId.isEmpty()) return false;
+            requestId = id;
+            return true;
+        }
+
+        boolean finish(String id, JSONObject page) {
+            if (requestId.isEmpty() || !requestId.equals(id)) return false;
+            requestId = "";
+            if (page == null || page.optJSONArray("turns") == null) return true; // Allow a manual retry.
+            visited.add(cursor);
+            List<Message> older = parse(page);
+            older.removeIf(row -> "progress".equals(row.kind));
+            rows.addAll(0, older);
+            String next = string(page, "nextCursor");
+            cursor = visited.contains(next) ? "" : next;
+            return true;
+        }
+    }
+
     /** Only the reply to the most recent user message may continue a diagnostic. */
     static Message diagnosticReply(List<Message> rows, String sentText) {
         if (sentText.isEmpty()) return null;
@@ -101,12 +149,102 @@ final class ConversationHistory {
         return null;
     }
 
+    /** Live paragraphs for the selected turn, rendered together with polled history. */
+    static final class Stream {
+        private final Map<String, String> paragraphs = new LinkedHashMap<>();
+        private String turn = "";
+        boolean running;
+
+        void clear() {
+            paragraphs.clear();
+            turn = "";
+            running = false;
+        }
+
+        boolean update(String event, JSONObject payload, boolean codex) {
+            if (payload == null) return false;
+            String id = string(payload, "turnId");
+            if (event.equals("turn.started") && !turn.equals(id)) {
+                boolean changed = !paragraphs.isEmpty();
+                clear();
+                turn = id;
+                return changed;
+            }
+            if (event.equals("turn.ended") || event.equals("turn.error")) {
+                if (!id.equals(turn) || !running) return false;
+                running = false;
+                return true;
+            }
+            boolean summary = event.equals("turn.reasoning") && Boolean.TRUE.equals(payload.opt("publicSummary"));
+            boolean delta = event.equals("turn.delta");
+            boolean done = event.equals("turn.final");
+            if (!summary && !delta && !done) return false;
+            Object value = payload.opt(delta ? "delta" : "text");
+            if (!(value instanceof String) || ((String) value).isEmpty()) return false;
+            if (!turn.equals(id)) clear();
+            turn = id;
+            running = !done;
+            String phase = string(payload, "phase");
+            String key = "answer";
+            if (summary) key = "summary:" + payload.optInt("summaryIndex", 0) + ":" + string(payload, "itemId");
+            else if (delta && codex && phase.isEmpty()) key = "unphased:" + string(payload, "itemId");
+            else if (delta && !phase.isEmpty() && !phase.equals("final_answer")) key = "commentary:" + string(payload, "itemId");
+            if (done) paragraphs.entrySet().removeIf(part -> part.getKey().startsWith("unphased:")
+                    && ((String) value).startsWith(part.getValue()));
+            String previous = paragraphs.get(key);
+            paragraphs.put(key, done || Boolean.TRUE.equals(payload.opt("snapshot")) || previous == null
+                    ? (String) value : previous + value);
+            return true;
+        }
+
+        List<Message> merge(List<Message> history, boolean full) {
+            if (paragraphs.isEmpty() && full) return history;
+            List<Message> rows = new ArrayList<>(history);
+            if (!full) rows.removeIf(row -> "progress".equals(row.kind));
+            int lastUser = -1;
+            for (int i = rows.size() - 1; i >= 0; i--) {
+                if ("user".equals(rows.get(i).kind)) { lastUser = i; break; }
+            }
+            for (Map.Entry<String, String> entry : paragraphs.entrySet()) {
+                boolean answer = entry.getKey().equals("answer");
+                if (!full && !answer) continue;
+                String kind = answer || (entry.getKey().startsWith("unphased:") && !paragraphs.containsKey("answer")) ? "assistant" : "progress";
+                String text = entry.getValue();
+                Message live = new Message("live:" + entry.getKey(), kind, text, "", "", turn, false);
+                int insertion = rows.size();
+                boolean matched = false;
+                for (int i = 0; i < rows.size(); i++) {
+                    Message saved = rows.get(i);
+                    if (!(saved.turnId.isEmpty() ? i > lastUser : saved.turnId.equals(turn))) continue;
+                    if (!answer && "assistant".equals(saved.kind)) insertion = Math.min(insertion, i);
+                    if (!kind.equals(saved.kind) || saved.id.startsWith("live:")) continue;
+                    // History joins public summary paragraphs with blank lines.
+                    if (saved.text.equals(text) || saved.text.startsWith(text) || saved.text.contains("\n\n" + text)) {
+                        matched = true;
+                        break;
+                    }
+                    if (text.startsWith(saved.text)) {
+                        rows.set(i, live);
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) rows.add(insertion, live);
+            }
+            return rows;
+        }
+    }
+
     private static String messageKind(JSONObject item) {
         String type = string(item, "type").toLowerCase(Locale.ROOT);
         String role = string(item, "role").toLowerCase(Locale.ROOT);
+        if (type.contains("reasoning")) return null; // Public summaries arrive as normalized commentary.
         if (type.contains("user") || role.equals("user")) return "user";
-        if (type.contains("agentmessage") || type.contains("assistant") || role.equals("assistant")) return "assistant";
-        if (type.equals("reasoning") || type.equals("progress")) return "progress";
+        if (type.contains("agentmessage") || type.contains("assistant") || role.equals("assistant")) {
+            String phase = string(item, "phase");
+            return phase.isEmpty() || phase.equals("final_answer") ? "assistant" : "progress";
+        }
+        if (type.equals("progress")) return "progress";
         if (type.equals("systemmessage") || type.equals("system") || role.equals("system")) return "system";
         return null;
     }

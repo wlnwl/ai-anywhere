@@ -85,6 +85,13 @@ export type TimelineItem = {
 };
 export type KnownAttachment = ImageAttachment & { savedAt: number };
 
+export type CodexItemsView = 'summary' | 'full';
+
+export function visibleReplyItems(items: TimelineItem[], view?: CodexItemsView) {
+  if (view !== 'summary') return items;
+  return items.filter(item => item.kind !== 'progress' || item.attachment || item.visualization || item.questions || item.questionReplies);
+}
+
 export function acknowledgeOptimisticUser(items: TimelineItem[], id: string, sentAt: number) {
   // History may arrive before the send response and adopt the optimistic ID.
   // Never replace its persisted timestamp with the later receipt time.
@@ -108,6 +115,19 @@ export function appendStreamedMessageText(current: string, delta: string, newIte
   const trailingNewlines = current.match(/\n*$/)?.[0].length || 0;
   const leadingNewlines = delta.match(/^\n*/)?.[0].length || 0;
   return `${current}${'\n'.repeat(Math.max(0, 2 - trailingNewlines - leadingNewlines))}${delta}`;
+}
+
+/** Summaries may send an authoritative correction for an earlier paragraph. */
+export class StreamedMessageText {
+  private parts = new Map<string, string>();
+  private lastSource = '';
+
+  update(source: string, text: string, snapshot: boolean) {
+    const key = source || this.lastSource;
+    this.parts.set(key, snapshot ? text : (this.parts.get(key) ?? '') + text);
+    this.lastSource = key;
+    return [...this.parts.values()].reduce((combined, part) => appendStreamedMessageText(combined, part, true), '');
+  }
 }
 
 export function latestTurnProgressItemId(items: TimelineItem[]) {
@@ -311,7 +331,7 @@ function messageTime(item: TurnItem, turn: Turn, kind: TimelineKind) {
 
 export function mergeHistorySnapshot(
   current: TimelineItem[], latest: TimelineItem[], latestTurnIds: Set<string>,
-  options: { partial?: boolean } = {},
+  options: { partial?: boolean; preserveLiveReplies?: boolean } = {},
 ) {
   const compactions = matchCompactionSnapshots(current, latest);
   latest = compactions.latest;
@@ -467,7 +487,7 @@ export function mergeHistorySnapshot(
     && !coveredTransientProgressIds.has(item.id)
     && !(persistedSnapshotIdentity(item) && persistedSnapshotItems.has(persistedSnapshotIdentity(item)))
     && !(item.historyTurnId && latestTurnIds.has(item.historyTurnId) && !item.transient)
-    && !(introducesNewTurn && item.transient && item.kind === 'assistant')
+    && !(introducesNewTurn && !options.preserveLiveReplies && item.transient && item.kind === 'assistant')
     && !(item.transient && (item.kind === 'user'
       ? matchedOptimisticUserIds.has(item.id) : persistedItems.has(messageIdentity(item))))
   );

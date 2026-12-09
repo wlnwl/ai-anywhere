@@ -26,6 +26,7 @@ import { t } from './i18n';
 import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
+import { CreateProjectForm } from './create-project-form';
 
 const CreateWorkspaceDialog = lazy(() => import('./create-workspace-dialog').then(m => ({ default: m.CreateWorkspaceDialog })));
 const ProjectBotDialog = lazy(() => import('./project-bot-dialog').then(m => ({ default: m.ProjectBotDialog })));
@@ -62,6 +63,8 @@ function errorLabel(err: unknown) {
   if (code === 'collab_workspace_create_conflict') return t('工作区已存在，请从侧栏打开。', 'This workspace already exists. Open it from the sidebar.');
   if (code === 'collab_room_message_conflict') return t('消息标识已被使用，请刷新后重试。', 'This message ID is already in use. Refresh and try again.');
   if (code === 'collab_workspace_absolute_required') return t('请输入执行设备上的绝对路径。', 'Enter an absolute path on the worker.');
+  if (code === 'collab_workspace_binding_changed') return t('执行节点的项目目录已变更，请刷新后重新选择。', 'The bound project directory changed. Refresh and choose the runtime again.');
+  if (code === 'collab_invalid_room_template') return t('当前中继无法创建此聊天室模板。', 'This relay cannot create the selected room template.');
   if (code === 'collab_member_busy') return t('设备正在执行任务。完成后可更改它的设置。', 'Wait for the current task to finish before changing this worker.');
   if (code === 'collab_invalid_schedule') return t('请选择将来的启动时间。', 'Choose a future start time.');
   if (code === 'collab_schedule_already_started') return t('节点已认领这项任务。', 'A worker already claimed this task.');
@@ -97,6 +100,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
+  const [coordinatorRoomTemplate, setCoordinatorRoomTemplate] = useState(false);
   const [initialSelection] = useState(() => initialWorkspaceSelection(window.location?.search || '', !!researchPanel));
   const [researchAlias, setResearchAlias] = useState(initialSelection.research);
   const [selectedId, setSelectedId] = useState(initialSelection.projectId);
@@ -154,7 +158,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
     if (workspaceId) url.searchParams.set('workspace', workspaceId);
     else url.searchParams.delete('workspace');
     url.searchParams.set('section', 'room');
-    for (const key of ['run', 'run-view', 'layout']) url.searchParams.delete(key);
+    for (const key of ['run', 'run-view', 'layout', 'popout']) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, '', url);
   }
 
@@ -165,12 +169,13 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; coordinatorRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
         setBotArkNodes(response.botArkNodes);
         setCatalog(response.agentCatalog ?? []);
+        setCoordinatorRoomTemplate(response.coordinatorRoomTemplate === true);
         setNativeWorkspace(response.nativeWorkspace);
         setCanManageChannels(response.canManageChannels === true); setReadError('');
       }
@@ -209,13 +214,11 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
     }
   };
 
-  async function createProject(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const name = String(data.get('name') ?? '').trim();
-    if (!name) return;
-    const created = await commit('collab.createProject', { name, context: String(data.get('context') ?? '').trim() });
-    if (created) { selectProject(created.id); setCreating(false); }
+  async function createProject(payload: Record<string, unknown>) {
+    const created = await commit('collab.createProject', payload);
+    if (!created) return;
+    if (created.coordinatorRoom) openWorkspace(created.id, '');
+    else { selectProject(created.id); setCreating(false); }
   }
 
   const wrongResearchAccount = researchPanel && (!researchPanel.accountId || researchPanel.accountId !== viewerId);
@@ -280,13 +283,12 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
             : t('当前没有可用的共享项目。', 'There are no available shared projects.')}</p>
           {!projects.length && <button type="button" disabled={busy} onClick={() => setCreating(true)}>{t('新建项目', 'New project')}</button>}
         </section> : creating || !project
-          ? <form className="collab-section collab-fields" onSubmit={createProject}>
-            <h3>{t('新建共享项目', 'Create a shared project')}</h3>
-            <label>{t('项目名称', 'Project name')}<input name="name" maxLength={120} required pattern=".*\S.*" disabled={busy} /></label>
-            <label>{t('项目上下文（可选）', 'Project context (optional)')}<textarea name="context" rows={3} maxLength={16000} disabled={busy}
-              placeholder={t('目标、仓库地址、分支或开发约定', 'Goals, repository URL, branch, or project conventions')} /></label>
-            <button className="collab-primary" disabled={busy}>{t('创建项目', 'Create project')}</button>
-          </form>
+          ? <CreateProjectForm busy={busy} source={project} allowCoordinator={isOwner && coordinatorRoomTemplate}
+              routes={catalog.filter(route => {
+                if (!(route.online ?? onlineIds.includes(route.id))) return false;
+                const channel = channels.find(item => item.id === route.id);
+                return !channel || (channel.enabled && !historicalChannel(channel, botArkMode));
+              })} create={createProject} />
           : view === 'local' ? <section className="collab-section collab-fields"><h3>{t('将设备加入项目', 'Add the worker to a project')}</h3>
               <WorkerForm project={project} deviceIds={catalog.filter(c => !c.id.startsWith('api:')).map(c => c.id)}
                 onlineIds={onlineIds} labels={{...labels, ...Object.fromEntries(catalog.map(c => [c.id, c.name]))}}

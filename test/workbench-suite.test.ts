@@ -49,18 +49,18 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
   };
 }
 
-test('appearance defaults to Night Owl for direct chat and remembers explicit palettes', () => {
+test('appearance defaults to Obsidian Mist for direct chat and remembers explicit palettes', () => {
   const env = installDom();
   try {
-    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['night-owl', 'prism', 'obsidian', 'warm', 'crystal', 'alabaster']);
+    assert.deepEqual(THEME_PALETTES.map(item => item.id), ['obsidian', 'crystal', 'night-owl', 'prism', 'warm', 'alabaster']);
     env.storage.setItem('codex-anywhere.appearance', 'night');
     initializeAppearance();
-    assert.equal(getPalette(), 'night-owl');
-    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#011627');
+    assert.equal(getPalette(), 'obsidian');
+    assert.equal(env.document.querySelector('meta[name="theme-color"]')?.getAttribute('content'), '#0B0C0E');
     setAppearance('day');
     assert.equal(getPalette(), 'crystal');
     setAppearance('night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'obsidian');
     assert.equal(env.storage.getItem('codex-anywhere.palette'), null);
 
     initializeAppearance(true);
@@ -117,13 +117,13 @@ test('direct chat migrates the legacy Prism default and retains a new explicit P
     for (const [key, value] of Object.entries(legacy)) env.storage.setItem(key, value);
 
     initializeAppearance();
-    assert.equal(getPalette(), 'night-owl');
-    assert.equal(env.document.documentElement.dataset.palette, 'night-owl');
+    assert.equal(getPalette(), 'obsidian');
+    assert.equal(env.document.documentElement.dataset.palette, 'obsidian');
     setAppearance('day');
     initializeAppearance();
     assert.equal(getPalette(), 'alabaster');
     setAppearance('night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'obsidian');
 
     setPalette('prism');
     initializeAppearance();
@@ -181,7 +181,7 @@ test('workspace theme selections never leak into direct chat defaults or toggled
     setPalette('warm');
     initializeAppearance();
     assert.equal(getAppearance(), 'night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'obsidian');
 
     // Toggling day/night in direct chat keeps direct chat isolated from later workspace edits.
     setAppearance('day');
@@ -190,7 +190,7 @@ test('workspace theme selections never leak into direct chat defaults or toggled
     setPalette('alabaster');
     initializeAppearance();
     assert.equal(getAppearance(), 'night');
-    assert.equal(getPalette(), 'night-owl');
+    assert.equal(getPalette(), 'obsidian');
     initializeAppearance(true);
     assert.equal(getAppearance(), 'day');
     assert.equal(getPalette(), 'alabaster');
@@ -204,6 +204,7 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
   initializeAppearance();
   const root = createRoot(env.document.getElementById('root')!);
   let quotaCalls = 0;
+  const selectedViews: string[] = [];
   try {
     await act(async () => {
       root.render(createElement(ContextTelemetryControl, {
@@ -217,6 +218,7 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
         modelLabel: 'gpt-5.4',
         effortLabel: 'medium',
         permissionLabel: 'Ask',
+        codexReplies: { view: 'full', change: view => selectedViews.push(view) },
         canLoadQuota: true,
         loadQuota: async () => {
           quotaCalls += 1;
@@ -249,6 +251,13 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
     assert.match(dialog.textContent ?? '', /2\/5/);
     assert.match(dialog.textContent ?? '', /\+42/);
     assert.match(dialog.textContent ?? '', /-7/);
+
+    const replies = dialog.querySelector('[aria-label="Codex 回复显示"]')!;
+    const [resultsOnly, full] = replies.querySelectorAll('button');
+    assert.equal(full.getAttribute('aria-pressed'), 'true');
+    assert.equal(resultsOnly.getAttribute('aria-pressed'), 'false');
+    await act(async () => { resultsOnly.dispatchEvent(new env.window.Event('click', { bubbles: true })); });
+    assert.deepEqual(selectedViews, ['summary']);
 
     const chips = [...dialog.querySelectorAll('button')];
     const warmChip = chips.find(btn => (btn.textContent ?? '').includes('暖炭柔暗'))!;

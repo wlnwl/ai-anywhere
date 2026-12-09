@@ -15,8 +15,8 @@ final class ReasoningSeekBar extends SeekBar {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final AppPalette palette;
     private final float unit;
-    private final Shader blue = new LinearGradient(0, 0, 1, 0, 0xff347af1, 0xff488efc, Shader.TileMode.CLAMP);
-    private final Shader purple;
+    private final Shader standardFill;
+    private final Shader peakFill;
     private final Matrix transform = new Matrix();
     private ValueAnimator movement;
     private float position;
@@ -27,7 +27,17 @@ final class ReasoningSeekBar extends SeekBar {
         super(context);
         this.palette = palette;
         this.level = level;
-        purple = new LinearGradient(0, 0, 1, 0, 0xff544fe6, palette.day ? 0xff9244bb : 0xffc792ea, Shader.TileMode.CLAMP);
+        if (palette.isObsidianMist) {
+            standardFill = new LinearGradient(0, 0, 1, 0,
+                    palette.day ? DesignTokens.LIGHT_SECONDARY : DesignTokens.DARK_SECONDARY,
+                    palette.day ? DesignTokens.LIGHT_INK : DesignTokens.DARK_INK, Shader.TileMode.CLAMP);
+            peakFill = new LinearGradient(0, 0, 1, 0,
+                    palette.glow,
+                    palette.day ? DesignTokens.LIGHT_INK : DesignTokens.DARK_INK, Shader.TileMode.CLAMP);
+        } else {
+            standardFill = new LinearGradient(0, 0, 1, 0, 0xff347af1, 0xff488efc, Shader.TileMode.CLAMP);
+            peakFill = new LinearGradient(0, 0, 1, 0, 0xff544fe6, palette.day ? 0xff9244bb : 0xffc792ea, Shader.TileMode.CLAMP);
+        }
         unit = getResources().getDisplayMetrics().density;
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         int inset = Math.round(14 * unit);
@@ -69,9 +79,9 @@ final class ReasoningSeekBar extends SeekBar {
         float cy = getHeight() / 2f, radius = 9 * unit, thumb = 11 * unit;
         float x = left + (getMax() == 0 ? 0 : position / getMax()) * travel;
         boolean peak = isPeak(level);
-        paint.setColor(palette.day ? 0xffdbe1ea : 0xff293547);
+        paint.setColor(palette.isObsidianMist ? palette.track : (palette.day ? 0xffdbe1ea : 0xff293547));
         canvas.drawRoundRect(left - thumb, cy - radius, left + travel + thumb, cy + radius, radius, radius, paint);
-        Shader fill = peak ? purple : blue;
+        Shader fill = peak ? peakFill : standardFill;
         transform.setScale(x - left + thumb, 1);
         transform.postTranslate(left - thumb, 0);
         fill.setLocalMatrix(transform);
@@ -79,7 +89,7 @@ final class ReasoningSeekBar extends SeekBar {
         paint.setShader(fill);
         canvas.drawRoundRect(left - thumb, cy - radius, x, cy + radius, radius, radius, paint);
         paint.setShader(null);
-        if ("ultra".equals(level) || "max".equals(level)) {
+        if (!palette.isObsidianMist && ("ultra".equals(level) || "max".equals(level))) {
             paint.setColor("ultra".equals(level) ? 0xccffffff : 0x88ffffff);
             for (int i = 0; left + (i * 19 + 5) * unit < x - thumb; i++) {
                 canvas.drawCircle(left + (i * 19 + 5) * unit, cy + ((i * 7) % 11 - 5) * unit, .85f * unit, paint);
@@ -87,12 +97,12 @@ final class ReasoningSeekBar extends SeekBar {
         }
         for (int i = 0; i <= getMax(); i++) {
             float tick = left + (getMax() == 0 ? 0 : (float) i / getMax()) * travel;
-            paint.setColor(tick <= x ? 0x99403065 : palette.hint);
-            canvas.drawCircle(tick, cy, 1.6f * unit, paint);
+            paint.setColor(tick <= x ? (palette.isObsidianMist ? palette.primaryCtaInk : 0x99403065) : palette.tertiary);
+            canvas.drawCircle(tick, cy, 1.5f * unit, paint);
         }
-        paint.setColor(isFocused() ? (peak ? 0xffa78bfa : 0xff609bff) : 0x44303650);
-        canvas.drawCircle(x, cy, thumb + (isFocused() ? 2 : 1) * unit, paint);
-        paint.setColor(Color.WHITE);
+        paint.setColor(isFocused() ? palette.glow : (palette.isObsidianMist ? palette.glowHalo : 0x44303650));
+        canvas.drawCircle(x, cy, thumb + (isFocused() ? 2.5f : 1.5f) * unit, paint);
+        paint.setColor(palette.isObsidianMist && palette.day ? DesignTokens.LIGHT_INK : Color.WHITE);
         canvas.drawCircle(x, cy, thumb, paint);
     }
 

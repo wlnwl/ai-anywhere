@@ -36,6 +36,56 @@ function fixture(desktop = false, managedSessions?: Pick<ManagedSessions, 'has' 
   return { codex, calls, events, writes, start, notification, approve };
 }
 
+test('Codex forwards only public reasoning summary parts and reconciles a completed item with streamed text', async () => {
+  const { events, start, notification } = fixture();
+  await start('summary');
+  events.length = 0;
+  const notify = (method: string, params: Record<string, unknown>) => notification('summary', method, params);
+  notify('item/reasoning/summaryPartAdded', { itemId: 'r', summaryIndex: 0 });
+  notify('item/reasoning/textDelta', { itemId: 'r', contentIndex: 0, delta: 'fixture raw text' });
+  notify('item/started', { item: { type: 'agentMessage', id: 'private', channel: 'analysis' } });
+  notify('item/agentMessage/delta', { itemId: 'private', delta: 'fixture private message' });
+  notify('item/agentMessage/delta', { itemId: 'other', phase: 'analysis', delta: 'fixture private phase' });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'private', phase: 'final_answer', text: 'fixture private item' } });
+  notify('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 0, delta: 'Checking' });
+  notify('item/reasoning/summaryTextDelta', { itemId: 'r', summaryIndex: 1, delta: 'Draft text' });
+  const item = { type: 'reasoning', id: 'r', summary: ['Checking tests', 'Updated text', 'Last part'],
+    content: ['fixture raw content'], encrypted_content: 'fixture encrypted content' };
+  notify('item/completed', { item });
+  notify('item/completed', { item });
+  notify('item/completed', { item: { type: 'reasoning', id: 'empty', text: 'fixture private', content: [{ text: 'fixture raw' }] } });
+  assert.deepEqual(events.map(({ event, payload }) => [event, payload.itemId, payload.summaryIndex, payload.text, payload.snapshot]), [
+    ['turn.reasoning', 'r', 0, 'Checking', undefined], ['turn.reasoning', 'r', 1, 'Draft text', undefined],
+    ['turn.reasoning', 'r', 0, ' tests', undefined], ['turn.reasoning', 'r', 1, 'Updated text', true],
+    ['turn.reasoning', 'r', 2, 'Last part', undefined],
+  ]);
+  assert.ok(events.every(({ payload }) => payload.publicSummary === true));
+  assert.doesNotMatch(JSON.stringify(events), /fixture/);
+});
+
+test('Codex attributes phase-less deltas to the started message and preserves completion-only commentary before the final', async () => {
+  const { events, start, notification } = fixture();
+  await start('comments');
+  events.length = 0;
+  const notify = (method: string, params: Record<string, unknown>) => notification('comments', method, params);
+  notify('item/started', { item: { type: 'agentMessage', id: 'a', phase: 'commentary' } });
+  notify('item/agentMessage/delta', { itemId: 'a', delta: 'First' });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'a', phase: 'commentary', text: 'First update' } });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'b', phase: 'commentary', text: 'Next update' } });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'b', phase: 'commentary', text: 'Next update' } });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'c', phase: 'partial_answer', text: 'Initial findings' } });
+  notify('item/started', { item: { type: 'agentMessage', id: 'z', phase: 'final_answer' } });
+  notify('item/agentMessage/delta', { itemId: 'z', delta: 'Answer' });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'z', phase: 'final_answer', text: 'Answer' } });
+  notify('item/completed', { item: { type: 'agentMessage', id: 'z', phase: 'final_answer', text: 'Answer' } });
+  assert.deepEqual(events.map(({ event, payload }) => [event, payload.itemId, payload.phase, payload.delta ?? payload.text]), [
+    ['turn.delta', 'a', 'commentary', 'First'], ['turn.delta', 'a', 'commentary', ' update'],
+    ['turn.delta', 'b', 'commentary', 'Next update'], ['turn.delta', 'c', 'commentary', 'Initial findings'],
+    ['turn.delta', 'z', 'final_answer', 'Answer'],
+    ['turn.final', undefined, undefined, 'Answer'],
+  ]);
+});
+
 test('Codex hands the uploaded screenshot and prompt to the same started or steered model turn', async () => {
   const { codex, calls } = fixture();
   const imagePath = 'verified-screenshot.png';

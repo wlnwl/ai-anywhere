@@ -16,11 +16,13 @@ import { ThemePaletteControls } from './workbench-suite';
 import { AppearanceToggle } from './appearance-toggle';
 import type { BridgeRequest } from './bridge-request-manager';
 import { SessionTextSearch } from './session-text-search';
+import type { CodexItemsView } from './history-utils';
 import { BrandMark } from './brand-mark';
 import { AndroidDownloadLink } from './android-download-link';
 
 type SessionSidebarProps = {
   historyRequest?: BridgeRequest;
+  itemsView?: CodexItemsView;
   open: boolean;
   environmentId: string;
   environmentIds: string[];
@@ -67,7 +69,7 @@ export const SessionSidebar = memo(function SessionSidebar({
   open, environmentId, environmentIds, environmentLabels, onEnvironmentRename, onlineEnvironmentIds,
   sessions, selectedThreadId, executionState, attention, searchOpen, search, onSearchOpenChange, onSearchChange,
   onEnvironmentChange, directChannels, directChannelId, onDirectChange, onNewSession, supportsCollaboration,
-  onOpenTeam, onClose, onSelect, historyRequest,
+  onOpenTeam, onClose, onSelect, historyRequest, itemsView,
 }: SessionSidebarProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const appearanceId = useId();
@@ -142,8 +144,8 @@ export const SessionSidebar = memo(function SessionSidebar({
             onKeyDown={event => { if (event.key === 'Escape') { onSearchChange(''); onSearchOpenChange(false); } }}
             placeholder={t('搜索标题、目录或内容', 'Search titles, folders or content')} />
         </label>}
-        {searchOpen && query && !directChannelId && historyRequest && <SessionTextSearch key={JSON.stringify([environmentId,query])}
-          request={historyRequest} sessions={sessions} query={query} select={onSelect} />}
+        {searchOpen && query && !directChannelId && historyRequest && <SessionTextSearch key={JSON.stringify([environmentId, query, itemsView])}
+          request={historyRequest} sessions={sessions} query={query} itemsView={itemsView} select={onSelect} />}
         <details className="chat-nav-runtimes" open={!!directChannelId || (!sessions.length && !query)}>
           <summary className="chat-nav-row"><NavIcon name="agents" /><span>{t('智能体', 'Agents')}</span>
             <small title={runtimeLabel}>{runtimeLabel}</small><i className="chat-nav-chevron" aria-hidden="true" /></summary>

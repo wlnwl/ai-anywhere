@@ -31,7 +31,7 @@ type CodexGateway = {
   getActiveTurn(threadId: string): { threadId: string; turnId?: string; state?: string } | null;
   listSessions(options: Payload): Promise<any[]>;
   listSessionPage?(options: { cwd?: string; cursor?: string }): Promise<{ sessions: any[]; nextCursor: string | null }>;
-  readSession(threadId: string): Promise<any>;
+  readSession(threadId: string, options?: { itemsView?: 'summary' | 'full' }): Promise<any>;
   renameSession(threadId: string, name: unknown): Promise<any>;
   deleteSession(threadId: unknown): Promise<any>;
   prepareMessageEdit?(threadId: unknown, turnId: unknown): Promise<any>;
@@ -314,7 +314,7 @@ async function dispatchAction({
     };
   }
   if (action === 'session.read') {
-    const session = await codex.readSession(String(payload.threadId || ''));
+    const session = await codex.readSession(String(payload.threadId || ''), { itemsView: payload.itemsView });
     return managedSession ? { ...session, executionRoute: 'appServer' } : session;
   }
   if (action === 'session.archive') {
@@ -362,6 +362,7 @@ async function dispatchAction({
       limit: payload.limit,
       mode: payload.mode,
       questionIds: payload.questionIds,
+      itemsView: payload.itemsView,
     });
   }
   if (action === 'session.turn.diff.read') {

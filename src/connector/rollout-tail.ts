@@ -12,6 +12,7 @@ import type { TimelineNotice, ToolSummaryNotice } from '../shared/timeline-notic
 import type { PermissionMode } from '../shared/permission-mode.js';
 import { publicError } from '../shared/protocol.js';
 import { asyncQuestionsFromCall, type AsyncQuestion, type QuestionReply } from '../shared/async-questions.js';
+import { publicMessagePhase, publicReasoningSummaryParts } from './public-codex-output.js';
 export { readRolloutQuestionReplies } from './question-reply-index.js';
 import {
   extractPlanProgressFromToolInput,
@@ -549,8 +550,7 @@ async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: numb
       : firstCompleteOffset < cursor ? firstCompleteOffset : start;
     if (next >= cursor) break;
     cursor = next;
-    // Map only this chunk when deciding whether to stop; tool output and
-    // reasoning are not visible, while messages and timeline notices are.
+    // Only user-visible items end a scan. A private reasoning record can be several MiB.
     if (mapRolloutRows(window.rows).length) break;
   } while (cursor > floor);
   return { rows, firstCompleteOffset, parsedOffset: newestParsedOffset ?? end, nextOffset: cursor };
@@ -604,10 +604,11 @@ function isVisibleRolloutRow(row: RolloutRow) {
     toolOutputUserMessage(row)
     || row?.type === 'compacted'
     || row?.type === 'turn_context'
-    || (row?.type === 'event_msg' && /^(?:agent_message|user_message|image_generation_end)$/.test(type))
+    || publicRolloutMessage(row)
+    || (row?.type === 'event_msg' && /^(?:user_message|image_generation_end)$/.test(type))
     || (row?.type === 'event_msg' && type === 'item_completed' && extractGeneratedImageAttachment(payload.item))
     || (row?.type === 'event_msg' && /^(?:thread_settings_applied|task_failed|turn_aborted|turn_error)$/.test(type))
-    || (row?.type === 'response_item' && type === 'message')
+    || (row?.type === 'response_item' && type === 'message' && payload.role === 'user')
     || toolCallFromRow(row)
     || (type === 'task_complete' && (payload.error || fullText(payload.last_agent_message).trim())),
   );
@@ -713,10 +714,8 @@ async function findLatestPurposeBefore(handle: FileHandle, endOffset: number): P
       const payload = window.rows[index]?.payload || {};
       const type = String(payload.type || '');
       if (type === 'task_started' || /task_complete|task_failed|turn_aborted|turn_error/.test(type)) return '';
-      if (type === 'agent_reasoning' || type === 'reasoning' || /Reasoning/i.test(String(payload.item?.type || ''))) {
-        const purpose = reasoningSummary(payload);
-        if (purpose) return purpose;
-      }
+      const purpose = reasoningSummary(payload);
+      if (purpose) return purpose;
     }
     cursor = start;
   }
@@ -849,7 +848,7 @@ function updateToolPurpose(current: string, rows: RolloutRow[], status: RolloutS
     const type = String(payload.type || '');
     if (type === 'task_started' || /task_complete|task_failed|turn_aborted|turn_error/.test(type)) {
       purpose = '';
-    } else if (type === 'agent_reasoning' || type === 'reasoning' || /Reasoning/i.test(String(payload.item?.type || ''))) {
+    } else {
       purpose = reasoningSummary(payload) || purpose;
     }
   }
@@ -875,18 +874,14 @@ function updateActivityDetail(current: string, rows: RolloutRow[], status: Rollo
 }
 
 function reasoningSummary(payload: RolloutRow) {
-  const candidates = [payload.text, payload.summary_text, payload.item?.summary_text, payload.summary, payload.item?.summary];
-  for (const value of candidates) {
-    if (typeof value === 'string') {
-      const summary = normalizeToolPurpose(value);
-      if (summary) return summary;
-    }
-    if (!Array.isArray(value)) continue;
-    for (const entry of value) {
-      const text = typeof entry === 'string' ? entry : entry?.text;
-      const summary = normalizeToolPurpose(text);
-      if (summary) return summary;
-    }
+  // Legacy agent_reasoning supplied the short activity caption. Only explicitly
+  // marked summary parts become permanent conversation items.
+  if (payload.type === 'agent_reasoning' && typeof payload.text === 'string') return normalizeToolPurpose(payload.text);
+  const item = payload.type === 'item_completed' ? payload.item : payload;
+  if (item?.type !== 'Reasoning' && item?.type !== 'reasoning') return '';
+  for (const part of publicReasoningSummaryParts(item)) {
+    const caption = normalizeToolPurpose(part);
+    if (caption) return caption;
   }
   return '';
 }
@@ -1197,32 +1192,24 @@ function mapRolloutRowsWithState(
       if (compaction) {
         pushText(items, { type: 'contextCompaction', text: '', compaction, ...turn, ...timing });
       }
-    } else if (row?.type === 'event_msg' && payloadType === 'agent_message') {
-      const content = parseAssistantMessage(payload.message);
-      if (payload.phase === 'final_answer') flushToolSummary(turn, timing);
-      pushText(items, {
-        type: 'agentMessage', phase: payload.phase || 'commentary', ...content,
-        ...finalFileChanges(payload.phase, progress), ...turn, ...timing,
-      });
     } else if (row?.type === 'event_msg' && payloadType === 'user_message') {
       pushText(items, {
         type: 'userMessage', ...parseUserMessage(payload.message || payload.text), ...turn, ...timing,
       });
-    } else if (row?.type === 'response_item' && payloadType === 'message') {
-      if (payload.role === 'user') {
-        pushText(items, {
-          type: 'userMessage', ...parseUserMessage(extractContent(payload.content)), ...turn, ...timing,
-          attachment: userImageAttachment(payload.content),
-        });
-      } else if (payload.role === 'assistant') {
-        const content = parseAssistantMessage(extractContent(payload.content));
-        if (payload.phase === 'final_answer') flushToolSummary(turn, timing);
-        pushText(items, {
-          type: 'agentMessage', phase: payload.phase || 'commentary',
-          ...content, ...finalFileChanges(payload.phase, progress), ...turn, ...timing,
-        });
+    } else if (row?.type === 'response_item' && payloadType === 'message' && payload.role === 'user') {
+      pushText(items, {
+        type: 'userMessage', ...parseUserMessage(extractContent(payload.content)), ...turn, ...timing,
+        attachment: userImageAttachment(payload.content),
+      });
+    } else {
+      const message = publicRolloutMessage(row);
+      if (message) {
+        if (message.phase === 'final_answer') flushToolSummary(turn, timing);
+        pushText(items, { type: 'agentMessage', phase: message.phase || undefined, ...parseAssistantMessage(message.text),
+          ...finalFileChanges(message.phase, progress), ...turn, ...timing });
       }
-    } else if (row?.type === 'event_msg' && /^(?:image_generation_end|item_completed)$/.test(payloadType)) {
+    }
+    if (row?.type === 'event_msg' && /^(?:image_generation_end|item_completed)$/.test(payloadType)) {
       const item = payloadType === 'item_completed' ? payload.item : payload;
       const attachment = extractGeneratedImageAttachment(item);
       if (item?.status === 'completed' && attachment) {
@@ -1297,10 +1284,40 @@ function toolOutputUserMessage(row: RolloutRow) {
 }
 
 function isFinalAssistantRow(row: RolloutRow) {
-  const payload = row?.payload || {};
-  return (row?.type === 'event_msg' && payload.type === 'agent_message' && payload.phase === 'final_answer')
-    || (row?.type === 'response_item' && payload.type === 'message'
-      && payload.role === 'assistant' && payload.phase === 'final_answer');
+  const item = row.payload?.item ?? row.payload;
+  return (item?.phase === 'final_answer' || item?.channel === 'final' || item?.channel === 'final_answer')
+    && publicRolloutMessage(row)?.phase === 'final_answer';
+}
+
+function publicRolloutMessage(row: RolloutRow) {
+  const payload = row.payload;
+  if (!payload) return;
+  const completed = row.type === 'event_msg' && payload.type === 'item_completed';
+  const response = row.type === 'response_item';
+  const item = completed ? payload.item : payload;
+  if (!item) return;
+  const phase = publicMessagePhase(item.phase, item.channel, item.recipient);
+  if (phase === null) return;
+  if ((response && item.type === 'reasoning') || (completed && item.type === 'Reasoning')) {
+    const text = publicReasoningSummaryParts(item).filter(Boolean).join('\n\n');
+    if (text) return { phase: 'commentary', text };
+    return;
+  }
+  if (row.type === 'event_msg' && payload.type === 'agent_message' && typeof item.message === 'string')
+    return { phase, text: item.message };
+  if (!((response && item.type === 'message' && item.role === 'assistant') || (completed && item.type === 'AgentMessage'))) return;
+  if (typeof item.content === 'string') return { phase, text: item.content };
+  if (!Array.isArray(item.content)) return;
+  const pieces: string[] = [];
+  for (const part of item.content) {
+    if (typeof part === 'string') pieces.push(part);
+    else if (['Text', 'text', 'output_text'].includes(part?.type)) {
+      const text = part.text ?? part.output_text;
+      if (typeof text === 'string') pieces.push(text);
+    }
+  }
+  const text = pieces.join('\n');
+  if (text) return { phase, text };
 }
 
 function needsInitialFileProgress(rows: RolloutRow[]) {
@@ -1321,8 +1338,22 @@ function finalFileChanges(phase: unknown, progress: RolloutProgress) {
 }
 
 function pushText(items: RolloutItem[], item: RolloutItem) {
-  const text = item.phase === 'final_answer' ? fullText(item.text) : capText(item.text);
+  // Older releases did not tag their final replies with a phase.
+  const text = item.type === 'agentMessage' && (!item.phase || item.phase === 'final_answer')
+    ? fullText(item.text) : capText(item.text);
   if (!text && !item.attachment && !item.compaction && !item.notice && !item.questions) return;
+  if (text && item.type === 'agentMessage' && item.phase === 'final_answer') {
+    // An older untagged reply can be confirmed by task_complete on a later poll,
+    // with a tool summary between the message and confirmation.
+    for (let index = items.length - 1; index >= 0; index--) {
+      const prior = items[index];
+      if (prior.turnId !== item.turnId || prior.type === 'userMessage' || prior.phase === 'final_answer') break;
+      if (prior.type === 'agentMessage' && !prior.phase && prior.text === text && !prior.attachment && !prior.questions) {
+        items[index] = { ...prior, phase: item.phase, ...(item.fileChanges && { fileChanges: item.fileChanges }) };
+        return;
+      }
+    }
+  }
   const previous = items.at(-1);
   if (previous?.type === item.type
     && previous.turnId === item.turnId

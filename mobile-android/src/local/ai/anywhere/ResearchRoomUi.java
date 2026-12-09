@@ -252,10 +252,10 @@ final class ResearchRoomUi {
         });
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // Elevated composer card matching MainActivity
+        // Frosted composer card matching MainActivity
         composer = column();
         composer.setPadding(dp(12), dp(8), dp(8), dp(8));
-        composer.setElevation(dp(1));
+        composer.setElevation(0f);
         ChatSurfaceUi.styleComposerCard(activity, composer, colors, false);
 
         targetSummary = new TextView(activity);
@@ -622,23 +622,23 @@ final class ResearchRoomUi {
     }
 
     private void addEmptyCard(String heading, String detail) {
-        LinearLayout card = column();
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(20), dp(24), dp(20), dp(24));
-        card.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 20));
+        LinearLayout box = column();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(36), dp(20), dp(24));
 
-        TextView iconBadge = ChatSurfaceUi.avatarBadge(activity, "#", colors.selectedSurface, colors.accent, 44);
-        card.addView(iconBadge, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView iconBadge = ChatSurfaceUi.avatarBadge(activity, "#", colors.panelSurface,
+                ChatSurfaceUi.withAlpha(colors.iconTint, 160), 48);
+        box.addView(iconBadge, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         TextView title = new TextView(activity);
         title.setText(heading);
-        title.setTextSize(16.5f);
+        title.setTextSize(17f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(colors.text);
         title.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, -2);
-        tLp.topMargin = dp(12);
-        card.addView(title, tLp);
+        tLp.topMargin = dp(14);
+        box.addView(title, tLp);
 
         TextView copy = new TextView(activity);
         copy.setText(detail);
@@ -648,23 +648,23 @@ final class ResearchRoomUi {
         copy.setLineSpacing(dp(4), 1f);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
         cLp.topMargin = dp(6);
-        card.addView(copy, cLp);
+        box.addView(copy, cLp);
 
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
-        cardLp.topMargin = dp(20);
-        transcript.addView(card, cardLp);
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(-1, -2);
+        boxLp.topMargin = dp(16);
+        transcript.addView(box, boxLp);
     }
 
     private void addDiscussionCard(JSONObject message, List<JSONObject> thread, Map<String, Integer> replySlots) {
         LinearLayout card = column();
-        card.setBackground(ChatSurfaceUi.rounded(activity, colors.cardSurface, colors.softBorder, 18));
-        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(ChatSurfaceUi.rounded(activity, colors.panelSurface, colors.rim, DesignTokens.RADIUS_PANEL));
+        card.setPadding(dp(DesignTokens.SPACE_PANEL_PADDING), dp(14), dp(DesignTokens.SPACE_PANEL_PADDING), dp(14));
 
         // Author header
         String author = message.optString("authorName", "成员");
         LinearLayout postHead = row();
-        TextView avatar = ChatSurfaceUi.avatarBadge(activity, author, colors.selectedSurface, colors.accent, 26);
-        postHead.addView(avatar, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView avatar = ChatSurfaceUi.avatarBadge(activity, author, colors.well, colors.text, 28);
+        postHead.addView(avatar, new LinearLayout.LayoutParams(dp(28), dp(28)));
 
         TextView authorView = new TextView(activity);
         authorView.setText(author);
@@ -712,16 +712,21 @@ final class ResearchRoomUi {
             card.addView(chip, fLp);
         }
 
-        // Nested AI replies with semantic status badges
+        // Grouped AI replies separated by hairline dividers (never nested bordered cards)
         if (thread != null && !thread.isEmpty()) {
             for (JSONObject task : thread) {
+                View divider = new View(activity);
+                divider.setBackground(DesignTokens.hairlineDivider(colors));
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, dp(1));
+                divLp.topMargin = dp(12);
+                card.addView(divider, divLp);
                 int slot = replySlots.getOrDefault(replyAgentId(task), 0);
                 card.addView(buildReplyBlock(task, RoomReplySurfaces.surface(slot, colors.day)));
             }
         }
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = dp(10);
+        lp.bottomMargin = dp(DesignTokens.SPACE_PANEL_GAP);
         transcript.addView(card, lp);
     }
 
@@ -735,20 +740,19 @@ final class ResearchRoomUi {
         ReplyColors replyColors = new ReplyColors(fill, colors.text, colors.accent, colors.secondaryAccent);
         int statusColor = failed ? colors.error : active ? colors.connecting : done ? colors.online : colors.muted;
         int toneColor = ReplyColors.readable(statusColor, fill);
-        int statusFill = ReplyColors.mix(fill, toneColor, .12);
+        int statusFill = ReplyColors.mix(fill, toneColor, .14);
         int statusInk = ReplyColors.readable(statusColor, statusFill);
-        int stroke = failed ? colors.errorBorder : colors.softBorder;
 
         LinearLayout outer = row();
-        outer.setBackground(ChatSurfaceUi.rounded(activity, fill, stroke, 13));
+        outer.setBackground(ChatSurfaceUi.rounded(activity, fill, Color.TRANSPARENT, DesignTokens.RADIUS_ICON_TILE));
         outer.setPadding(dp(10), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(-1, -2);
         outerLp.topMargin = dp(10);
         outer.setLayoutParams(outerLp);
 
-        // Left semantic accent indicator bar
+        // Left semantic accent bar (2dp radius matching DESIGN.md bar token)
         View accentBar = new View(activity);
-        accentBar.setBackground(ChatSurfaceUi.rounded(activity, toneColor, Color.TRANSPARENT, 3));
+        accentBar.setBackground(ChatSurfaceUi.rounded(activity, toneColor, Color.TRANSPARENT, DesignTokens.RADIUS_BAR));
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(3), -1);
         barLp.setMarginEnd(dp(10));
         outer.addView(accentBar, barLp);

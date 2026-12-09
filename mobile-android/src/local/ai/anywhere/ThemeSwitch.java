@@ -107,33 +107,23 @@ final class ThemeSwitch extends View {
     }
 
     private void drawTrack(Canvas canvas) {
-        paint.setColor(blend(0xff1c1c1e, 0xffe5e5ea, position));
+        paint.setColor(blend(0x1affffff, 0xd9ffffff, position));
         canvas.drawRoundRect(TRACK, 18, 18, paint);
-        paint.setColor(blend(0xff141416, 0xffd8d8de, position));
-        canvas.drawRoundRect(4, 7, 72, 39, 16, 16, paint);
-        paint.setColor(blend(0xff1c1c1e, 0xffe9e9ef, position));
-        canvas.drawRoundRect(5, 9, 71, 40, 15, 15, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(isFocused() ? 1.6f : .8f);
-        paint.setColor(isFocused() ? (day ? AppPalette.DAY.accent : AppPalette.NIGHT.accent)
-                : blend(0xff38383a, 0xffd1d1d6, position));
+        paint.setStrokeWidth(isFocused() ? 1.6f : 1f);
+        paint.setColor(isFocused() ? (day ? DesignTokens.LIGHT_GLOW : DesignTokens.DARK_GLOW)
+                : blend(DesignTokens.DARK_RIM, DesignTokens.LIGHT_RIM_OUTLINE, position));
         canvas.drawRoundRect(TRACK, 18, 18, paint);
         paint.setStyle(Paint.Style.FILL);
     }
 
     private void drawThumb(Canvas canvas, float center) {
-        paint.setColor(0x28000000);
-        canvas.drawCircle(center, CENTER_Y + 2.2f, 15.2f, paint);
-        paint.setColor(0x16000000);
-        canvas.drawCircle(center, CENTER_Y + 3.2f, 15.2f, paint);
-        paint.setColor(blend(0xff48484a, 0xffe5e5ea, position));
-        canvas.drawCircle(center, CENTER_Y + .4f, 14.6f, paint);
-        paint.setColor(blend(0xff3a3a3c, 0xffffffff, position));
-        canvas.drawCircle(center, CENTER_Y - .5f, 14.2f, paint);
+        paint.setColor(blend(DesignTokens.DARK_WELL, 0xffffffff, position));
+        canvas.drawCircle(center, CENTER_Y, 14f, paint);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(.6f);
-        paint.setColor(blend(0xff545456, 0xffffffff, position));
-        canvas.drawCircle(center, CENTER_Y - .5f, 13.8f, paint);
+        paint.setStrokeWidth(.9f);
+        paint.setColor(blend(DesignTokens.DARK_RIM, DesignTokens.LIGHT_RIM_OUTLINE, position));
+        canvas.drawCircle(center, CENTER_Y, 13.6f, paint);
         paint.setStyle(Paint.Style.FILL);
     }
 
@@ -141,7 +131,7 @@ final class ThemeSwitch extends View {
         float alpha = moon ? 1f - smoothStep(.17f, .61f, position) : smoothStep(.39f, .83f, position);
         if (alpha < .01f) return;
         float spread = moon ? smoothStep(.07f, .65f, position) : 1f - smoothStep(.35f, .93f, position);
-        int color = moon ? 0xfff5f5f7 : 0xffff9500;
+        int color = moon ? DesignTokens.DARK_GLOW : DesignTokens.LIGHT_AMBER;
         paint.setAntiAlias(false);
         for (int row = 0; row < icon.length; row++) {
             for (int column = 0; column < icon[row].length(); column++) {
@@ -167,7 +157,8 @@ final class ThemeSwitch extends View {
     }
 
     private static int blend(int from, int to, float fraction) {
-        return Color.rgb(
+        return Color.argb(
+                Math.round(Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * fraction),
                 Math.round(Color.red(from) + (Color.red(to) - Color.red(from)) * fraction),
                 Math.round(Color.green(from) + (Color.green(to) - Color.green(from)) * fraction),
                 Math.round(Color.blue(from) + (Color.blue(to) - Color.blue(from)) * fraction));

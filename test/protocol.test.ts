@@ -86,6 +86,7 @@ import { RunDetailsSheet } from '../web/src/live-activity.js';
 import {
   appendUniqueTimelineError,
   appendStreamedMessageText,
+  StreamedMessageText,
   attachLatestAssistantFileChanges,
   historyFingerprint,
   historyItems,
@@ -142,7 +143,7 @@ test('presence indicator renders context usage as a compact outer ring', () => {
   assert.match(markup, /r="12.5"/);
   assert.match(markup, /transform="rotate\(-90 15 15\)"/);
   assert.match(markup, /stroke-dasharray="82 18"/);
-  assert.match(markup, /--context-ring-color:#e39661/);
+  assert.match(markup, /--context-ring-color:#efa648/);
   assert.match(markup, /data-context-percent="82"/);
   assert.match(markup, /上下文 82%/);
   assert.match(markup, /presence-context-popover/);
@@ -163,12 +164,12 @@ test('presence indicator blends context colors continuously and tolerates missin
     contextUsage: null,
   }));
 
-  assert.deepEqual(contextRingTone(65), { color: '#63a0ff', glow: 'rgba(99, 160, 255, .42)' });
-  assert.equal(contextRingTone(79).color, '#d8a069');
-  assert.equal(contextRingTone(80).color, '#e0a05e');
-  assert.equal(contextRingTone(81).color, '#e19b60');
-  assert.deepEqual(contextRingTone(100), { color: '#ef6672', glow: 'rgba(239, 102, 114, .42)' });
-  assert.match(critical, /--context-ring-color:#ef6672/);
+  assert.deepEqual(contextRingTone(65), { color: '#9dc5e3', glow: 'rgba(157, 197, 227, .42)' });
+  assert.equal(contextRingTone(79).color, '#eaab46');
+  assert.equal(contextRingTone(80).color, '#f0a93b');
+  assert.equal(contextRingTone(81).color, '#efa742');
+  assert.deepEqual(contextRingTone(100), { color: '#e8948a', glow: 'rgba(232, 148, 138, .42)' });
+  assert.match(critical, /--context-ring-color:#e8948a/);
   assert.match(critical, /stroke-dasharray="95 5"/);
   assert.doesNotMatch(unavailable, /presence-context-value/);
   assert.doesNotMatch(unavailable, /data-context-percent/);
@@ -2360,21 +2361,32 @@ test('history mapping keeps user-visible messages and summarizes internal tools'
   const turns = internals.mapTurns([{ id: 't1', items: [
     { type: 'userMessage', content: [{ type: 'text', text: 'hello' }] },
     { type: 'agentMessage', phase: 'commentary', text: 'visible update' },
-    { type: 'reasoning', summary: ['checking files'] },
+    { type: 'reasoning', summary: ['checking files', { type: 'summary_text', text: 'checking tests' },
+      { type: 'reasoning_text', text: 'private raw detail' }], content: ['private raw detail'], encrypted_content: 'private ciphertext' },
+    { type: 'reasoning', summary: [], content: ['private raw detail'] },
+    { type: 'agentMessage', content: [{ type: 'reasoning_text', text: 'private raw detail' }] },
     { type: 'commandExecution', command: 'npm test', aggregatedOutput: 'passed', status: 'completed' },
     { type: 'agentMessage', phase: 'final_answer', text: 'world' },
   ] }]);
-  assert.equal(turns[0].items.length, 4);
+  assert.equal(turns[0].items.length, 5);
   assert.equal(turns[0].items[0].text, 'hello');
   assert.equal(turns[0].items[1].text, 'visible update');
-  assert.deepEqual(turns[0].items[2].notice, { kind: 'toolSummary', total: 1, commands: 1 });
-  assert.equal(turns[0].items[3].text, 'world');
+  assert.deepEqual(turns[0].items[2], { type: 'agentMessage', phase: 'commentary', text: 'checking files\n\nchecking tests' });
+  assert.deepEqual(turns[0].items[3].notice, { kind: 'toolSummary', total: 1, commands: 1 });
+  assert.equal(turns[0].items[4].text, 'world');
+  assert.doesNotMatch(JSON.stringify(turns), /private raw detail|private ciphertext/);
 });
 
 test('live progress preserves app-server agent message boundaries', () => {
   assert.equal(appendStreamedMessageText('第一段', '第二段', true), '第一段\n\n第二段');
   assert.equal(appendStreamedMessageText('第一段\n', '\n第二段', true), '第一段\n\n第二段');
   assert.equal(appendStreamedMessageText('同一', '条消息', false), '同一条消息');
+  const stream = new StreamedMessageText();
+  stream.update('summary:0', 'Read', false);
+  stream.update('summary:1', 'Verify', false);
+  assert.equal(stream.update('summary:0', 'Reading files.', true), 'Reading files.\n\nVerify');
+  stream.update('message:c', 'Next', false);
+  assert.equal(stream.update('message:c', 'Next step.', true), 'Reading files.\n\nVerify\n\nNext step.');
 });
 
 test('app-server progress deltas expose their item identity', async () => {
@@ -2519,13 +2531,13 @@ test('app-server forwards only aggregate plan and diff progress', async () => {
   });
 });
 
-test('conversation history uses a lightweight bounded descending cursor page', async () => {
+test('conversation history requests public progress and preserves the bounded descending cursor page', async () => {
   const codex = new CodexAppServer({ runtimeCwd: process.cwd() });
   codex.ensureStarted = async () => {};
   codex.rpcRaw = async (method, params) => {
     assert.equal(method, 'thread/turns/list');
     assert.deepEqual(params, {
-      threadId: 'thread-1', limit: 10, sortDirection: 'desc', itemsView: 'summary', cursor: 'next-page',
+      threadId: 'thread-1', limit: 10, sortDirection: 'desc', itemsView: 'full', cursor: 'next-page',
     });
     return { data: [{ id: 'turn-1', status: 'completed', items: [] }], nextCursor: 'more' };
   };
@@ -2563,7 +2575,7 @@ test('conversation history selectively hydrates injected task inputs omitted fro
   assert.deepEqual(calls, [
     {
       method: 'thread/turns/list',
-      params: { threadId: 'thread-1', limit: 6, sortDirection: 'desc', itemsView: 'summary' },
+      params: { threadId: 'thread-1', limit: 6, sortDirection: 'desc', itemsView: 'full' },
     },
     {
       method: 'thread/items/list',
@@ -2614,7 +2626,7 @@ test('live history keeps visible updates but never requests more than two turns'
       threadId: 'thread-1', limit: 2, sortDirection: 'desc', itemsView: 'full',
     });
     return { data: [{ id: 'turn-1', status: 'inProgress', items: [
-      { type: 'reasoning', summary: ['internal thought'] },
+      { type: 'reasoning', summary: [], content: ['internal detail'] },
       { type: 'agentMessage', phase: 'commentary', text: 'still working' },
     ] }] };
   };

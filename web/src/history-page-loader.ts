@@ -1,13 +1,14 @@
 import type { HistoryPage } from './app-types';
 import type { BridgeRequest } from './bridge-request-manager';
-import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, type TimelineItem } from './history-utils';
+import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, type CodexItemsView, type TimelineItem } from './history-utils';
 
 export async function loadHistoryPage(
-  request: BridgeRequest, threadId: string, cursor: string | null, limit: number,
+  request: BridgeRequest, threadId: string, cursor: string | null, limit: number, itemsView?: CodexItemsView,
 ) {
-  const conversation = request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation' });
+  const view = itemsView ? { itemsView } : {};
+  const conversation = request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation', ...view });
   const live = cursor ? null : request<HistoryPage>(
-    'session.turns.list', { threadId, limit: 2, mode: 'live' }, { timeoutMs: 5_000 },
+    'session.turns.list', { threadId, limit: 2, mode: 'live', ...view }, { timeoutMs: 5_000 },
   ).catch(() => null);
   const page = await conversation;
   const items = attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
@@ -50,4 +51,17 @@ function mergeLiveItems(current: TimelineItem[], snapshot: HistoryPage) {
     }
   }
   return mergeHistorySnapshot(current, combined, turnIds, { partial: true });
+}
+
+// View changes reread older turns too. Keep live replies that arrived after the read
+// started, including the row currently receiving deltas.
+export function mergeReplyViewPage(current: TimelineItem[], items: TimelineItem[], streamId?: string) {
+  const stream = streamId ? current.find(row => row.id === streamId) : undefined;
+  const saved = stream ? items.filter(row => row.kind !== stream.kind || row.historyTurnId !== stream.historyTurnId
+    || !stream.text.startsWith(row.text)) : items;
+  const turnIds = new Set(saved.flatMap(row => row.historyTurnId ? [row.historyTurnId] : []));
+  const merged = mergeHistorySnapshot(stream ? current.filter(row => row !== stream) : current, saved, turnIds, {
+    partial: true, preserveLiveReplies: true,
+  });
+  return stream ? [...merged, stream] : merged;
 }

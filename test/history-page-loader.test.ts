@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadHistoryPage } from '../web/src/history-page-loader.js';
-import { historyItems, mergeHistorySnapshot, prependHistoryPage } from '../web/src/history-utils.js';
+import { loadHistoryPage, mergeReplyViewPage } from '../web/src/history-page-loader.js';
+import { historyItems, mergeHistorySnapshot, prependHistoryPage, visibleReplyItems } from '../web/src/history-utils.js';
+import { findInChat } from '../web/src/session-text-search.js';
 import type { HistoryPage } from '../web/src/app-types.js';
 import type { BridgeRequest } from '../web/src/bridge-request-manager.js';
 
@@ -30,6 +31,51 @@ const live: HistoryPage = {
     { type: 'agentMessage', turnId: 'latest', phase: 'final_answer', text: 'answer' },
   ] }],
 };
+
+test('Codex history view applies to first load, hydration, older pages and search on older connectors', async () => {
+  const page: HistoryPage = { turns: [{ id: 'one', items: [
+    { type: 'userMessage', text: 'question' },
+    { type: 'agentMessage', phase: 'commentary', text: 'working' },
+    { type: 'agentMessage', phase: 'reasoning_summary', text: 'public summary' },
+    { type: 'agentMessage', phase: 'commentary', questions: [{ id: 'approval', title: 'choose a target', options: [] }] },
+    { type: 'agentMessage', text: 'legacy answer' },
+    { type: 'agentMessage', phase: 'final_answer', text: 'final answer' },
+  ] }], nextCursor: null };
+  for (const view of ['summary', 'full'] as const) {
+    const requests: string[] = [];
+    const request = (async (action, payload) => {
+      assert.equal(action, 'session.turns.list');
+      assert.equal(payload.itemsView, view);
+      requests.push(String(payload.mode));
+      return page;
+    }) as BridgeRequest;
+    const result = await loadHistoryPage(request, 'session', null, 6, view);
+    let items = result.items;
+    await result.hydrateLive(() => true, (_state, merge) => { items = merge(items); });
+    const visible = visibleReplyItems(items, view);
+    assert.deepEqual(visible.filter(item => item.kind !== 'progress').map(item => item.text),
+      ['question', 'choose a target', 'legacy answer', 'final answer']);
+    assert.equal(visible.some(item => item.text.includes('public summary')), view === 'full');
+    await loadHistoryPage(request, 'session', 'previous', 6, view);
+    const snippet = await findInChat(request, 'session', 'working', new AbortController().signal, view);
+    assert.equal(Boolean(snippet), view === 'full');
+    assert.deepEqual(requests, ['conversation', 'live', 'conversation', 'conversation']);
+  }
+});
+
+test('switching views rebuilds overlapping history indexes without replacing the streaming reply', () => {
+  const final = { type: 'agentMessage', phase: 'final_answer', text: 'saved answer' };
+  const step = { type: 'agentMessage', phase: 'commentary', text: 'step' };
+  const summaryItems = historyItems([{ id: 'completed', items: [final] }]);
+  const fullItems = historyItems([
+    { id: 'streaming', items: [{ type: 'agentMessage', phase: 'final_answer', text: 'partial' }] },
+    { id: 'completed', items: [step, final] },
+  ]);
+  const stream = { id: 'stream-id', kind: 'assistant' as const, text: 'partial reply since read started', historyTurnId: 'streaming', transient: true };
+  const restored = mergeReplyViewPage([...summaryItems, stream], fullItems, stream.id);
+  assert.deepEqual(restored.map(row => row.text), ['step', 'saved answer', stream.text]);
+  assert.equal(restored.at(-1), stream);
+});
 
 test('summary seconds and rollout write times merge once on load, polling and pagination', async () => {
   const saved: HistoryPage = { source: 'appServer', turns: [{

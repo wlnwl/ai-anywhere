@@ -3,6 +3,7 @@ import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { CodexAppServer } from '../src/connector/codex-app-server.js';
 import { readRolloutTail, internals } from '../src/connector/rollout-tail.js';
 
 const row = (type: string, payload: object) => JSON.stringify({ type, payload }) + '\n';
@@ -46,4 +47,23 @@ test('empty-range scans stop at a byte budget and their cursor continues backwar
   const next = await readRolloutTail({ filePath, threadId: 'bounded', paged: true, cursor: page.nextCursor });
   assert.match(text(next), /Before a very large internal record/);
   assert.equal(next.nextCursor, null);
+});
+
+test('a summary page containing only public progress keeps its cursor to an older unphased answer', async t => {
+  const filePath = await fixture(t);
+  await writeFile(filePath, row('event_msg', { type: 'agent_message', message: 'Older answer' })
+    + row('response_item', { type: 'function_call_output', output: 'x'.repeat(600 * 1024) })
+    + row('response_item', { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Checking…' }] }));
+  const server = new CodexAppServer();
+  server.ensureStarted = async () => {};
+  server.isLargeSession = async () => true;
+  server.sessionMetadata.set('paged-test', { path: filePath, cwd: tmpdir(), canAcceptDirectInput: true });
+  const first = await server.listSessionTurns('paged-test', { itemsView: 'summary' });
+  assert.deepEqual(first.turns.flatMap(turn => turn.items), []);
+  assert.ok(first.nextCursor);
+  const older = await server.listSessionTurns('paged-test', { itemsView: 'summary', cursor: first.nextCursor });
+  assert.deepEqual(older.turns.flatMap(turn => turn.items.map((item: { text: string }) => item.text)), ['Older answer']);
+  assert.equal(older.nextCursor, null);
+  const full = await server.listSessionTurns('paged-test', { itemsView: 'full' });
+  assert.deepEqual(full.turns.flatMap(turn => turn.items.map((item: { text: string }) => item.text)), ['Checking…']);
 });

@@ -12,11 +12,11 @@ type PresenceIndicatorProps = {
 };
 
 const CONTEXT_RING_COLOR_STOPS = [
-  { percent: 0, color: [99, 160, 255] },
-  { percent: 65, color: [99, 160, 255] },
-  { percent: 80, color: [224, 160, 94] },
-  { percent: 92, color: [239, 102, 114] },
-  { percent: 100, color: [239, 102, 114] },
+  { percent: 0, color: [157, 197, 227] },   // Obsidian Mist glacier #9DC5E3
+  { percent: 65, color: [157, 197, 227] },
+  { percent: 80, color: [240, 169, 59] },   // Obsidian Mist amber #F0A93B
+  { percent: 92, color: [232, 148, 138] },  // Obsidian Mist muted coral #E8948A
+  { percent: 100, color: [232, 148, 138] },
 ] as const;
 
 export function contextRingTone(percent: number) {

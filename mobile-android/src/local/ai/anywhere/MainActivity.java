@@ -8,7 +8,9 @@ public class MainActivity extends Activity {
  final Map<String,String> requestDevices=new HashMap<>();
  List<ConversationHistory.Message> historyMessages=new ArrayList<>();
  ScrollView historyScroll;Button sendButton,modelButton,shellButton;
- String historyRequestId="",historySignature="",conversationTitle="",streamText="",streamTurnId="";
+ String historyRequestId="",historySignature="",conversationTitle="";
+ final ConversationHistory.Stream conversationStream=new ConversationHistory.Stream();
+ final ConversationHistory.EarlierSummary earlierSummary=new ConversationHistory.EarlierSummary();
  boolean foreground=true,historyLoaded=false,historyDirty=false,selectingDevice=false,forceHistoryBottom=false;
  boolean relayAuthenticated=false;
  String teamUsername="";
@@ -208,8 +210,8 @@ public class MainActivity extends Activity {
 
    composer = new LinearLayout(this);
    composer.setOrientation(LinearLayout.VERTICAL);
-   composer.setPadding(dp(10), dp(8), dp(8), dp(8));
-   composer.setElevation(dp(1));
+   composer.setPadding(dp(12), dp(8), dp(8), dp(8));
+   composer.setElevation(0f);
    images = new ImageComposer(this);
    if (b != null) images.pickerScope = b.getString("imagePickerScope");
    composer.addView(images.chip);
@@ -229,7 +231,7 @@ public class MainActivity extends Activity {
    modelSlot.addView(modelButton, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
    composerMeta.addView(modelSlot, new LinearLayout.LayoutParams(0, -2, 1f));
 
-   promptsButton = button("✦ 指令", this::openQuickPrompts);
+   promptsButton = button("指令", this::openQuickPrompts);
    promptsButton.setContentDescription("快捷指令");
    promptsButton.setTooltipText("快捷指令");
    promptsButton.setTextSize(12.5f);
@@ -425,33 +427,22 @@ public class MainActivity extends Activity {
  }
 
  private void setSendPressFeedback() {
-   if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
-   android.animation.StateListAnimator feedback = new android.animation.StateListAnimator();
-   feedback.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, sendScale(.97f));
-   feedback.addState(new int[]{}, sendScale(1f));
-   sendButton.setStateListAnimator(feedback);
- }
-
- private android.animation.ObjectAnimator sendScale(float scale) {
-   android.animation.ObjectAnimator motion = android.animation.ObjectAnimator.ofPropertyValuesHolder(sendButton,
-       android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
-       android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale));
-   motion.setDuration(120);
-   motion.setInterpolator(new android.view.animation.PathInterpolator(.23f, 1f, .32f, 1f));
-   return motion;
+   DesignTokens.attachPressScale(sendButton);
  }
 
  private void styleSendButton() {
    boolean enabled = sendButton.isEnabled();
-   sendButton.setBackground(buttonSurface(enabled ? palette.accent : palette.buttonSurface, 22));
-   setIcon(sendButton, UiIcon.Shape.SEND, enabled ? palette.onAccent : palette.hint, 22);
+   sendButton.setBackground(ChatSurfaceUi.ripple(this, palette,
+       enabled ? palette.primaryCtaFill : palette.panelSurface,
+       enabled ? android.graphics.Color.TRANSPARENT : palette.rim, DesignTokens.RADIUS_PILL));
+   setIcon(sendButton, UiIcon.Shape.SEND, enabled ? palette.primaryCtaInk : palette.tertiary, 20);
  }
 
  private void styleComposer() {
    boolean focused = draft.hasFocus();
-   android.graphics.drawable.GradientDrawable shape = surface(palette.cardSurface, 24);
-   shape.setStroke(dp(1), focused ? palette.accent : palette.border);
-   composer.setBackground(shape);
+   composer.setElevation(0f);
+   composer.setBackground(ChatSurfaceUi.rounded(this, palette.panelStrongSurface,
+       focused ? palette.glowRim : palette.rim, DesignTokens.RADIUS_PANEL));
  }
 
  private void updateDeviceIndicator() {
@@ -475,10 +466,11 @@ public class MainActivity extends Activity {
 
  private void styleHeaderButton(Button view, boolean primary) {
    android.graphics.drawable.GradientDrawable fill = surface(
-       primary ? palette.accent : palette.headerButtonSurface, 22);
-   fill.setStroke(dp(1), primary ? palette.accent : palette.headerButtonBorder);
-   int rippleColor = primary ? (palette.onAccent & 0x00ffffff) | 0x26000000 : palette.ripple;
+       primary ? palette.primaryCtaFill : palette.headerButtonSurface, DesignTokens.RADIUS_PILL);
+   fill.setStroke(dp(1), primary ? android.graphics.Color.TRANSPARENT : palette.headerButtonBorder);
+   int rippleColor = primary ? (palette.primaryCtaInk & 0x00ffffff) | 0x26000000 : palette.ripple;
    view.setBackgroundTintList(null);
+   DesignTokens.attachPressScale(view);
    view.setBackground(new android.graphics.drawable.RippleDrawable(
        android.content.res.ColorStateList.valueOf(rippleColor), fill, null));
  }
@@ -486,56 +478,52 @@ public class MainActivity extends Activity {
  private void applyPalette(AppPalette choice) {
    palette = choice;
    popupUi.setPalette(choice);
-   int padH = dp(choice.compact ? 10 : 14);
-   root.setPadding(padH, dp(choice.compact ? 4 : 6), padH, dp(choice.compact ? 6 : 10));
-   status.setPadding(dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7),
-       dp(choice.compact ? 8 : 10), dp(choice.compact ? 5 : 7));
-   canvas.setBackground(new android.graphics.drawable.GradientDrawable(
-       android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-       new int[]{choice.canvasStart, choice.canvasEnd}));
+   int padH = dp(choice.compact ? DesignTokens.SPACE_MARGIN_COMPACT : DesignTokens.SPACE_MARGIN);
+   root.setPadding(padH, dp(choice.compact ? 4 : 8), padH, dp(choice.compact ? 6 : 12));
+   status.setPadding(dp(choice.compact ? 10 : 12), dp(choice.compact ? 5 : 7),
+       dp(choice.compact ? 10 : 12), dp(choice.compact ? 5 : 7));
+   canvas.setBackground(DesignTokens.canvasBackground(choice));
    choice.applySystemBars(getWindow());
    colorHistory(appTitle);
    status.setTextColor(choice.muted);
-   android.graphics.drawable.GradientDrawable statusBackground = surface(choice.statusSurface, 12);
-   statusBackground.setStroke(0, android.graphics.Color.TRANSPARENT);
-   status.setBackground(statusBackground);
-   taskButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 16));
-   taskButton.setTextColor(choice.selectedMuted);
-   approvalStatus.setTextColor(choice.accent);
-   imageButton.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 12));
-   imageButton.setTextColor(choice.muted); images.label.setTextColor(choice.text);
+   status.setBackground(ChatSurfaceUi.rounded(this, choice.panelSurface, choice.rim, DesignTokens.RADIUS_ICON_TILE));
+   taskButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.well, choice.rim, DesignTokens.RADIUS_PILL));
+   taskButton.setTextColor(choice.text);
+   approvalStatus.setTextColor(choice.glow);
+   imageButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
+   imageButton.setTextColor(choice.iconTint); images.label.setTextColor(choice.text);
    images.remove.setTextColor(choice.muted);
    styleHeaderButton(sessionsButton, false);
-   setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.text, 22);
-   deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, 10));
+   setIcon(sessionsButton, UiIcon.Shape.SESSIONS, choice.iconTint, 20);
+   deviceControl.setBackground(buttonSurface(android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_ICON_TILE));
    deviceLabel.setTextColor(choice.muted);
-   assistantsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, 18));
+   assistantsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.headerButtonSurface, choice.headerButtonBorder, DesignTokens.RADIUS_PILL));
    assistantsButton.setTextColor(choice.text);
-   workspaceButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.accent, 18));
-   workspaceButton.setTextColor(choice.selectedMuted);
+   workspaceButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.well, choice.rim, DesignTokens.RADIUS_PILL));
+   workspaceButton.setTextColor(choice.text);
    displayedDeviceState = "";
    updateDeviceIndicator();
    styleHeaderButton(moreButton, false);
-   setIcon(moreButton, UiIcon.Shape.MORE, choice.text, 22);
+   setIcon(moreButton, UiIcon.Shape.MORE, choice.iconTint, 20);
    styleComposer();
    draft.setTextColor(choice.text);
    draft.setHintTextColor(choice.hint);
    draft.setHighlightColor(choice.highlight);
    if (Build.VERSION.SDK_INT >= 29) {
      android.graphics.drawable.GradientDrawable cursor = new android.graphics.drawable.GradientDrawable();
-     cursor.setColor(choice.accent);
+     cursor.setColor(choice.glow);
      cursor.setSize(dp(2), dp(24));
      draft.setTextCursorDrawable(cursor);
    }
    styleSendButton();
    modelButton.setTextColor(choice.text);
-   modelButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.buttonSurface, choice.border, 18));
+   modelButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    styleButton(shellButton);
-   shellButton.setBackground(buttonSurface(choice.buttonSurface, 22));
-   setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.muted, 22);
+   shellButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
+   setIcon(shellButton, UiIcon.Shape.TERMINAL, choice.iconTint, 20);
    if (promptsButton != null) {
-     promptsButton.setTextColor(choice.accent);
-     promptsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.selectedSurface, choice.softBorder, 18));
+     promptsButton.setTextColor(choice.muted);
+     promptsButton.setBackground(ChatSurfaceUi.ripple(this, choice, choice.panelSurface, choice.rim, DesignTokens.RADIUS_PILL));
    }
    colorHistory(body);
    if (welcomeAction != null) styleWelcomeAction();
@@ -554,6 +542,11 @@ public class MainActivity extends Activity {
      else openAgentInfo();
    });
    addActionRow(sheet, "通知", this::notificationSettings, "停止任务", this::stopTurn);
+   if ("codex".equals(agentId)) sheet.content.addView(popupUi.actionLink("Codex 回复显示",
+       fullCodexHistory() ? "完整 · 显示处理过程" : "简洁 · 只看最终回复", () -> {
+         sheet.dismiss();
+         openCodexHistorySettings();
+       }));
    sheet.content.addView(popupUi.actionLink("手机诊断授权", null, () -> {
      sheet.dismiss();
      openDiagnosticAuthorization();
@@ -582,6 +575,32 @@ public class MainActivity extends Activity {
    appearance.setPadding(dp(12), dp(4), dp(6), 0);
    sheet.content.addView(appearance, new LinearLayout.LayoutParams(-1, -2));
    sheet.show();
+ }
+
+ private boolean fullCodexHistory() {
+   return prefs.getBoolean("codexFullHistory", true);
+ }
+
+ private void openCodexHistorySettings() {
+   DialogUi.Sheet sheet=popupUi.create("会话设置", "Codex 回复显示", "应用于本机已有和新建的 Codex 会话");
+   boolean full=fullCodexHistory();
+   sheet.content.addView(popupUi.actionCard("简洁 · Summary", "显示提问、审批和最终回复", !full,
+       () -> setCodexHistoryView(sheet,false)));
+   sheet.content.addView(popupUi.actionCard("完整 · Full", "同时显示 Codex 公开的思考摘要和阶段回复", full,
+       () -> setCodexHistoryView(sheet,true)));
+   sheet.show();
+ }
+
+ private void setCodexHistoryView(DialogUi.Sheet sheet,boolean full) {
+   sheet.dismiss();
+   if(full==fullCodexHistory())return;
+   prefs.edit().putBoolean("codexFullHistory",full).apply();
+   if(!thread.isEmpty()&&"codex".equals(agentId)){
+     earlierSummary.clear();
+     historyRequestId="";
+     renderConversation(false);
+     readHistory(false);
+   }
  }
 
  private void openWorkspace() {
@@ -642,9 +661,9 @@ public class MainActivity extends Activity {
          new AndroidThemeUi(this, popupUi).open(palette, this::applyPaletteChoice);
        }));
    sheet.content.addView(popupUi.label("光学主题（4 套预设）"));
-   String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_WARM, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_ALABASTER };
-   String[] titles = { "黑曜深邃", "暖炭柔暗", "晴空冰晶", "暖玉素笺" };
-   String[] details = { "OLED 纯黑深邃 · 冷静高对比", "低蓝光暖炭 · 夜间护眼", "日光通透冰蓝 · 清爽聚焦", "纸感柔和暖玉 · 长时间阅读" };
+   String[] presets = { AppPalette.PRESET_OBSIDIAN, AppPalette.PRESET_CRYSTAL, AppPalette.PRESET_WARM, AppPalette.PRESET_ALABASTER };
+   String[] titles = { "黑曜冷雾", "冰川浅雾", "暖炭柔暗", "暖玉素笺" };
+   String[] details = { "Obsidian Mist · 黑玻璃冷雾与细边磨砂", "Glacier Mist · 冰川浅雾通透磨砂", "低蓝光暖炭 · 夜间护眼", "纸感柔和暖玉 · 长时间阅读" };
    for (int i = 0; i < presets.length; i++) {
      String presetId = presets[i];
      sheet.content.addView(popupUi.actionCard(titles[i], details[i], presetId.equals(palette.preset), () -> {
@@ -716,28 +735,18 @@ public class MainActivity extends Activity {
            palette.assistantBubble, palette.text, palette.accent, palette.secondaryAccent));
        return;
      }
-     int color = tone == HistoryTone.USER_TEXT ? palette.onAccent
-         : tone == HistoryTone.USER_META ? 0xd9ffffff
+     int color = tone == HistoryTone.USER_TEXT ? palette.userText
+         : tone == HistoryTone.USER_META ? palette.userMeta
          : tone == HistoryTone.ASSISTANT_LABEL ? ReplyColors.readable(palette.accent, palette.assistantBubble)
          : tone == HistoryTone.MUTED ? palette.muted
          : tone == HistoryTone.ACCENT ? palette.accent
          : tone == HistoryTone.ERROR ? palette.error : palette.text;
      label.setTextColor(color);
-     label.setLinkTextColor(tone == HistoryTone.USER_TEXT ? palette.onAccent : palette.accent);
+     label.setLinkTextColor(tone == HistoryTone.USER_TEXT ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
    }
    if (tone == HistoryTone.USER_CARD || tone == HistoryTone.ASSISTANT_CARD) {
      boolean user = tone == HistoryTone.USER_CARD;
-     boolean rtl = getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-     float r = dp(19);
-     float tail = dp(6);
-     android.graphics.drawable.GradientDrawable bubble = new android.graphics.drawable.GradientDrawable();
-     bubble.setColor(user ? palette.userBubble : palette.assistantBubble);
-     boolean tailEnd = user != rtl;
-     bubble.setCornerRadii(tailEnd
-         ? new float[]{r, r, r, r, tail, tail, r, r}
-         : new float[]{r, r, r, r, r, r, tail, tail});
-     if (!user) bubble.setStroke(dp(1), palette.softBorder);
-     view.setBackground(bubble);
+     view.setBackground(ChatSurfaceUi.bubble(this, palette, user));
    }
    if (view instanceof ViewGroup) {
      ViewGroup container = (ViewGroup) view;
@@ -782,7 +791,7 @@ public class MainActivity extends Activity {
        if(actionsSheet!=null)actionsSheet.dismiss();
        notifications.clear();notificationTarget=null;
        historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;
-       sessionPages=new SessionPages();thread="";conversationTitle="";streamText="";streamTurnId="";
+       sessionPages=new SessionPages();thread="";conversationTitle="";conversationStream.clear();
        contextTokens=-1;contextWindow=0;
        draft.setText("");showNoConversation();
        showTeamLogin(e.optBoolean("setup"),e.optBoolean("setupPending"),e.getInt("connection"));return;
@@ -989,8 +998,21 @@ public class MainActivity extends Activity {
        return;
      }
      boolean historyRead=action.equals("session.read");
-     if(historyRead&&id.equals(historyRequestId))historyRequestId="";
+     if(historyRead){
+       if(!id.equals(historyRequestId))return;
+       historyRequestId="";
+     }
      if(!selectedDeviceId.equals(device)||requestGeneration==null||requestGeneration!=generation)return;
+     if(action.equals("session.turns.list")) {
+       if(!thread.equals(target)||!id.equals(earlierSummary.requestId))return;
+       JSONObject page=frame.optJSONObject("data");
+       if(page==null)page=frame.optJSONObject("result");
+       boolean ok=frame.optBoolean("ok")&&page!=null&&page.optJSONArray("turns")!=null;
+       earlierSummary.finish(id,ok?page:null);
+       renderConversation(false);
+       if(!ok)notice(friendlyError(frame.optString("error","无法读取更早记录，请重试。")));
+       return;
+     }
      if(action.equals(ModelUi.READ)||action.equals(ModelUi.UPDATE)) {
        if(thread.equals(target))models.handle(id,frame.optBoolean("ok"),frame.optJSONObject("data"),frame.optString("error"));
        return;
@@ -1027,6 +1049,7 @@ public class MainActivity extends Activity {
        if(document.has("id")&&!thread.equals(document.optString("id"))){notice("会话返回不匹配，已忽略旧记录");scheduleHistory(HISTORY_RETRY_INTERVAL_MS);return;}
        currentManaged="appServer".equals(document.optString("executionRoute"));
        List<ConversationHistory.Message> rows=ConversationHistory.parse(document);
+       boolean earlierChanged="codex".equals(agentId)&&!fullCodexHistory()&&earlierSummary.updateHead(document,rows);
        images.reconcile(rows);
        String signature=historyFingerprint(rows);
        boolean changed=!signature.equals(historySignature);
@@ -1039,11 +1062,12 @@ public class MainActivity extends Activity {
        updateConversationHeader();
        reconcileOutgoing();
        continueComputerDiagnostic(rows);
-       if(!streamText.isEmpty())for(ConversationHistory.Message row:rows)
-         if("assistant".equals(row.kind)&&row.text.contains(streamText)){streamText="";streamTurnId="";break;}
-       if(changed||forceHistoryBottom){renderConversation(forceHistoryBottom);forceHistoryBottom=false;}
+       if(changed||forceHistoryBottom||earlierChanged){renderConversation(forceHistoryBottom);forceHistoryBottom=false;}
        android.util.Log.i("AIAnywhere","history rows="+rows.size()+" changed="+changed);
-       if(streamText.isEmpty())notice(rows.isEmpty()?"会话暂无文字记录":"已同步 "+rows.size()+" 条消息 · 自动更新中");
+       if(!conversationStream.running) {
+         int count=rows.size()+earlierSummary.rows.size();
+         notice(count>0?"已同步 "+count+" 条消息 · 自动更新中":!earlierSummary.cursor.isEmpty()?"可读取更早记录":"会话暂无文字记录");
+       }
        boolean trailing=historyDirty;historyDirty=false;
        if(trailing)scheduleHistory(200);else scheduleNextHistory();
      } else if(action.equals("session.permissions.read")&&data instanceof JSONObject) {
@@ -1077,6 +1101,10 @@ public class MainActivity extends Activity {
  void failRequest(String id,String message,boolean uncertain) {
    String action=pending.remove(id),target=requestThreads.remove(id),device=requestDevices.remove(id);
    requestGenerations.remove(id);if(action==null)return;
+   if(action.equals("session.turns.list")){
+     if(thread.equals(target)&&selectedDeviceId.equals(device)&&earlierSummary.finish(id,null)){renderConversation(false);notice(message);}
+     return;
+   }
    if(action.equals("sessions.list")) {
      if(selectedDeviceId.equals(device)&&sessionPages.isCurrent(id)){
        sessionPages.fail(message);renderSessionRows(true);
@@ -1146,6 +1174,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
+   earlierSummary.clear();
    sessionPages.cancel();
    taskInbox.clear();
    if(sessionRefresh!=null)renderSessionRows(true);
@@ -1242,7 +1271,7 @@ public class MainActivity extends Activity {
      accounts.close();models.select("",false);sends.disconnect(selectedDeviceId);generation++;cancelHistoryPoll();historyRequestId="";historyDirty=false;
      selectedDeviceId=id;selectingDevice=true;deviceLabel.setText(label);
      prefs.edit().putString("selectedDevice",selectedDeviceId).putString("deviceName:"+selectedDeviceId,label).apply();
-     historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;streamText="";streamTurnId="";
+     historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;conversationStream.clear();earlierSummary.clear();
      sessionPages=new SessionPages();permissionConfig=null;ready=false;thread=prefs.getString("thread:"+selectedDeviceId,"");conversationTitle=prefs.getString("title:"+selectedDeviceId,"");
      renderSessionRows(false);
      contextTokens=-1;contextWindow=0;
@@ -1394,8 +1423,9 @@ public class MainActivity extends Activity {
      });
    }
    boolean rtl = getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-   int corner = dp(24);
+   int corner = dp(DesignTokens.RADIUS_PANEL_HERO);
    android.graphics.drawable.GradientDrawable panelSurface = surface(palette.sidebarSurface, 0);
+   panelSurface.setStroke(dp(1), palette.rim);
    panelSurface.setCornerRadii(rtl
        ? new float[]{corner, corner, 0, 0, 0, 0, corner, corner}
        : new float[]{0, 0, corner, corner, corner, corner, 0, 0});
@@ -1591,7 +1621,9 @@ public class MainActivity extends Activity {
    row.setMinimumHeight(dp(54));
    row.setFocusable(true);
    row.setSelected(selected);
-   row.setBackground(buttonSurface(selected ? palette.selectedSurface : palette.cardSurface, 14));
+   row.setBackground(ChatSurfaceUi.ripple(this, palette,
+       selected ? palette.well : palette.panelSurface,
+       selected ? palette.rim : palette.divider, DesignTokens.RADIUS_ICON_TILE));
    row.setOnClickListener(ignored -> open.run());
    row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
      @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -1706,7 +1738,7 @@ public class MainActivity extends Activity {
    prefs.edit().putString("thread:"+selectedDeviceId,thread).putString("title:"+selectedDeviceId,conversationTitle).apply();
    historyRequestId="";historyDirty=false;historyLoaded=false;historySignature="";
    bindComposerDraft();
-   historyMessages=new ArrayList<>();streamText="";streamTurnId="";
+   historyMessages=new ArrayList<>();conversationStream.clear();earlierSummary.clear();
    cancelHistoryPoll();forceHistoryBottom=true;
    updateNotificationWatch();
    showHistoryPlaceholder("正在加载会话…","正在从电脑读取最新记录");readHistory(true);
@@ -1761,13 +1793,26 @@ public class MainActivity extends Activity {
    cancelHistoryPoll();historyReadStartedAt=SystemClock.uptimeMillis();historyDirty=false;
    try {
      if(initial&&!historyLoaded)showHistoryPlaceholder("正在加载会话…","正在从电脑读取最新记录");
-     historyRequestId=call("session.read",new JSONObject().put("threadId",thread));
+     JSONObject query=new JSONObject().put("threadId",thread);
+     if("codex".equals(agentId))query.put("itemsView",fullCodexHistory()?"full":"summary");
+     historyRequestId=call("session.read",query);
      if(historyRequestId==null)historyRequestId="";
    }catch(Exception error){notice("无法请求会话记录，请重试。");scheduleHistory(HISTORY_RETRY_INTERVAL_MS);}
  }
 
  void cancelHistoryPoll() {
    syncHandler.removeCallbacks(historyPoll);historyPollAt=0;
+ }
+
+ private void readEarlierSummary() {
+   if(!ready||thread.isEmpty()||!"codex".equals(agentId)||fullCodexHistory())return;
+   String id=UUID.randomUUID().toString();
+   if(!earlierSummary.begin(id))return;
+   try {
+     call("session.turns.list",new JSONObject().put("threadId",thread).put("mode","conversation")
+         .put("itemsView","summary").put("cursor",earlierSummary.cursor),id);
+   }catch(JSONException error){earlierSummary.finish(id,null);notice("无法请求更早记录，请重试。");}
+   renderConversation(false);
  }
 
  void scheduleNextHistory() {
@@ -1806,16 +1851,12 @@ public class MainActivity extends Activity {
      activeApproval=null;promptedApprovalId="";dismissApprovalDialog();showApprovalStatus(false,null);
    } else if((event.equals("task.notification")&&payload!=null&&"approval".equals(payload.optString("kind")))
       ||(event.equals("desktop.state")&&approvalStatus.getVisibility()==View.VISIBLE))refreshApprovalStatus();
-   if(event.equals("turn.delta")&&payload!=null) {
-     String turn=payload.optString("turnId");
-     if(!turn.equals(streamTurnId)){streamTurnId=turn;streamText="";}
-     streamText+=payload.optString("delta");renderConversation(false);notice(agentLabel+" 正在回复…");
-   } else if(event.equals("turn.final")&&payload!=null) {
-     streamTurnId=payload.optString("turnId");streamText=payload.optString("text",streamText);
+   if(conversationStream.update(event,payload,"codex".equals(agentId))) {
      renderConversation(false);
+     if(conversationStream.running)notice(agentLabel+(event.equals("turn.reasoning")?" 正在思考…":" 正在回复…"));
    }
    // Coalesce events without postponing an earlier sync.
-   scheduleHistory(event.equals("turn.delta")?800:250);
+   scheduleHistory(event.equals("turn.delta")||event.equals("turn.reasoning")?800:250);
  }
 
  String historyFingerprint(List<ConversationHistory.Message> rows) {
@@ -1870,10 +1911,17 @@ public class MainActivity extends Activity {
  }
 
  private void styleWelcomeAction() {
-   welcomeAction.setTextColor(palette.onAccent);
+   welcomeAction.setTextColor(palette.primaryCtaInk);
    welcomeAction.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-   welcomeAction.setBackground(buttonSurface(palette.accent, 24));
-   if (secondaryWelcomeAction != null) styleButton(secondaryWelcomeAction);
+   welcomeAction.setBackground(ChatSurfaceUi.ripple(this, palette, palette.primaryCtaFill,
+       android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_PILL));
+   DesignTokens.attachPressScale(welcomeAction);
+   if (secondaryWelcomeAction != null) {
+     secondaryWelcomeAction.setTextColor(palette.text);
+     secondaryWelcomeAction.setBackground(ChatSurfaceUi.ripple(this, palette, palette.panelSurface,
+         palette.rim, DesignTokens.RADIUS_PILL));
+     DesignTokens.attachPressScale(secondaryWelcomeAction);
+   }
  }
 
  private void updateWelcomeAction() {
@@ -1912,19 +1960,36 @@ public class MainActivity extends Activity {
    welcomeAction = null;
    secondaryWelcomeAction = null;
    body.removeAllViews();
-   for(ConversationHistory.Message row:historyMessages)addMessage(row.kind,row.text,"",row.imagePath,row.imageName);
-   for(SendLedger.Entry entry:sends.entries(selectedDeviceId,thread)) {
-     if(entry.state.equals("confirmed"))continue;
-     String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"电脑已收到，等待确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
-     addMessage("user",entry.text,label);
+   if(!earlierSummary.cursor.isEmpty()){
+     boolean loading=!earlierSummary.requestId.isEmpty();
+     Button more=button(loading?"正在读取更早记录…":"读取更早记录",this::readEarlierSummary);
+     more.setEnabled(ready&&!loading);
+     body.addView(more);
    }
-   if(!streamText.isEmpty())addMessage("assistant",streamText,"正在回复…");
+   for(ConversationHistory.Message row:earlierSummary.rows)addMessage(row.kind,row.text,"",row.imagePath,row.imageName);
+   List<ConversationHistory.Message> visible=conversationStream.merge(historyMessages,!"codex".equals(agentId)||fullCodexHistory());
+   boolean pendingShown=false;
+   for(ConversationHistory.Message row:visible) {
+     boolean live=row.id.startsWith("live:");
+     if(live&&!pendingShown){showPendingSends();pendingShown=true;}
+     String state=conversationStream.running&&live&&"assistant".equals(row.kind)?"正在回复…":"";
+     addMessage(row.kind,row.text,state,row.imagePath,row.imageName);
+   }
+   if(!pendingShown)showPendingSends();
    if (body.getChildCount() == 0) {
      if (historyLoaded) showHistoryPlaceholder("暂无文字消息", "发送消息后，会在这里显示对话。");
      else showHistoryPlaceholder("会话暂未加载", ready ? "正在从电脑读取最新记录。" : "连接电脑后会自动同步。");
    }
    historyScroll.post(() -> historyScroll.scrollTo(0,
        following ? Math.max(0, body.getHeight() - historyScroll.getHeight()) : oldY));
+ }
+
+ void showPendingSends() {
+   for(SendLedger.Entry entry:sends.entries(selectedDeviceId,thread)) {
+     if(entry.state.equals("confirmed"))continue;
+     String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"电脑已收到，等待确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
+     addMessage("user",entry.text,label);
+   }
  }
 
  void addMessage(String kind,String value,String state) {addMessage(kind,value,state,"","");}
@@ -1951,7 +2016,7 @@ public class MainActivity extends Activity {
    if (reply) message.setTag(new ReplyText(value));
    else {
      if (user) message.setTag(HistoryTone.USER_TEXT);
-     ReplyText.applyLinks(this, message, value, user ? palette.onAccent : palette.accent);
+     ReplyText.applyLinks(this, message, value, user ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
    }
    card.addView(message);
    if(!imagePath.isEmpty()) {
@@ -2505,8 +2570,7 @@ protected void onDestroy(){
    historyMessages = new ArrayList<>();
    historySignature = "";
    historyLoaded = true;
-   streamText = "";
-   streamTurnId = "";
+   conversationStream.clear();earlierSummary.clear();
    models.select(thread, ready);
    updateNotificationWatch();
    updateConversationHeader();
@@ -2656,8 +2720,7 @@ protected void onDestroy(){
        historyMessages = new ArrayList<>();
        historySignature = "";
        historyLoaded = false;
-       streamText = "";
-       streamTurnId = "";
+       conversationStream.clear();earlierSummary.clear();
        conversationTitle = "";
        sheet.dismiss();
        showHistoryPlaceholder("正在创建会话…", "已发送到 " + agentLabel + "，等待返回结果。");

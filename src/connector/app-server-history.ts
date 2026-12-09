@@ -6,6 +6,7 @@ import { publicError } from '../shared/protocol.js';
 import { asyncQuestionsFromItem } from '../shared/async-questions.js';
 import { extractGeneratedImageAttachment } from './generated-images.js';
 import { userImageAttachment } from '../shared/user-image.js';
+import { publicMessagePhase, publicReasoningSummaryParts } from './public-codex-output.js';
 
 type JsonObject = Record<string, any>;
 
@@ -18,13 +19,10 @@ export function summarizeItem(item: JsonObject) {
   };
 }
 
-export function isReasoningMethod(method: string) {
-  return /reasoning/i.test(method) && /delta|summary|completed/i.test(method);
-}
-
 export function extractText(value: any): string {
   if (!value) return '';
   if (typeof value === 'string') return value;
+  if (/reasoning|encrypted/i.test(String(value.type || ''))) return '';
   if (typeof value.text === 'string') return value.text;
   if (typeof value.delta === 'string') return value.delta;
   if (typeof value.message === 'string') return value.message;
@@ -42,7 +40,10 @@ export function mapTurns(turns: unknown) {
     const items: JsonObject[] = rawItems
       .filter((item: JsonObject) => {
         const type = String(item.type || '');
-        return Boolean(parseInjectedUserMessage(item))
+        if ((type === 'reasoning' || /agent|assistant|message/i.test(type)) &&
+          publicMessagePhase(item.phase, item.channel, item.recipient) === null) return false;
+        return type === 'reasoning'
+          || Boolean(parseInjectedUserMessage(item))
           || Boolean(extractGeneratedImageAttachment(item))
           || (!/reasoning|command|tool|webSearch|fileChange|system|developer/i.test(type)
             && /user|agent|assistant|message/i.test(type));
@@ -54,6 +55,12 @@ export function mapTurns(turns: unknown) {
         const completedAt = item.completedAt || item.updatedAt || item.createdAt || item.timestamp
           || (userMessage ? turn.startedAt : turn.completedAt) || null;
         const timing = completedAt ? { completedAt } : {};
+        if (item.type === 'reasoning') {
+          return {
+            type: 'agentMessage', phase: 'commentary',
+            text: publicReasoningSummaryParts(item).filter(part => part.trim()).join('\n\n'), ...timing,
+          };
+        }
         if (attachment) {
           return {
             type: 'agentMessage', phase: 'final_answer', status: item.status || '', text: '', attachment,
@@ -65,7 +72,7 @@ export function mapTurns(turns: unknown) {
         const questions = asyncQuestionsFromItem(item);
         return {
           type: injectedUserMessage ? 'userMessage' : item.type,
-          phase: item.phase || '',
+          phase: publicMessagePhase(item.phase, item.channel, item.recipient) ?? '',
           status: item.status || '',
           ...content,
           ...(userMessage ? { attachment: userImageAttachment(item.content) } : {}),
