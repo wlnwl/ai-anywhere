@@ -472,10 +472,10 @@ function legacyDeliveryFixture(options: {
         calls.push(['managed-send', threadId, text]);
         return { threadId };
       },
-      startLegacyTurn: async ({ threadId, text }, verify: () => Promise<void>) => {
+      startLegacyTurn: async ({ threadId, text, imagePath }, verify: () => Promise<void>) => {
         await verify();
         if (options.adoptionError) throw new Error(options.adoptionError);
-        calls.push(['adopt-send', threadId, text]);
+        calls.push(['adopt-send', threadId, text, ...(imagePath ? [imagePath] : [])]);
         managed.add(threadId);
         return { threadId };
       },
@@ -502,7 +502,10 @@ function legacyDeliveryFixture(options: {
         return { threadId, delivery: 'desktop' };
       },
     },
-    attachments: { nativeInput: async () => assert.fail('legacy app-server delivery must not resolve Desktop input') },
+    attachments: { nativeInput: async image => {
+      if (image.path !== 'uploaded') throw new Error('attachment_path_not_allowed');
+      return 'C:/verified/photo.png';
+    } },
   });
   return { deps, calls, managed, handle: createRequestHandler(deps) };
 }
@@ -564,14 +567,17 @@ test('normal Desktop delivery is preserved when native input is present, includi
   assert.equal(managed.size, 0);
 });
 
-test('an adoption attempt never discards a Desktop-only image payload', async () => {
+test('legacy image delivery validates the upload before adopting the selected idle thread', async () => {
   const { calls, handle } = legacyDeliveryFixture();
-  const result = await handle(request('turn.start', {
-    threadId: 'legacy-thread', text: 'Read this', image: { path: 'C:/uploads/sample.png' },
+  const turn = (path: string) => handle(request('turn.start', {
+    threadId: 'legacy-thread', text: 'Read this', image: { path }, imagePath: 'C:/forged',
   }));
-  assert.equal(result.ok, false);
-  assert.equal(result.error, 'desktop_image_unsupported');
+  assert.equal((await turn('forged')).error, 'attachment_path_not_allowed');
   assert.deepEqual(calls, []);
+  assert.equal((await turn('uploaded')).ok, true);
+  assert.deepEqual(calls, [
+    ['confirm-idle', 'legacy-thread'], ['adopt-send', 'legacy-thread', 'Read this', 'C:/verified/photo.png'],
+  ]);
 });
 
 test('legacy app-server capability requires an explicitly missing native pipe and a Desktop status reader', async () => {
@@ -580,6 +586,7 @@ test('legacy app-server capability requires an explicitly missing native pipe an
     const result = await handle(request('connector.status'));
     assert.equal(result.ok, true, result.error);
     assert.equal(Boolean(result.data.capabilities.legacySessionAppServer), Object.keys(options).length === 0);
+    assert.equal(Boolean(result.data.capabilities.desktopNativeImages), Object.keys(options).length === 0);
   }
 });
 

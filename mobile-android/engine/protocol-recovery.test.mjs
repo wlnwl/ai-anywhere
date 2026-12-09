@@ -109,6 +109,30 @@ test('screenshot transfer reads bounded chunks into one attachment frame and rej
   assert.ok(h.events.some(e=>e.type==='requestFailed'&&e.requestId==='removed'));
 });
 
+test('direct chat uses the uploaded image path on legacy connectors and keeps native vision on capable ones', () => {
+  const h = harness();
+  h.connect();
+  h.context.selectDevice('pc');
+  const channel = h.channels[0];
+  channel.becomeReady();
+  const path = 'C:/qa/files/diagram&notes.png';
+  const text = 'What does the diagram show?';
+
+  h.context.request('legacy-image', 'turn.start', { threadId: 'existing', text, imageReference: { path, name: 'diagram.png' } });
+  const legacy = channel.frames.at(-1).payload;
+  assert.deepEqual(Object.keys(legacy).sort(), ['text', 'threadId']);
+  assert.equal(legacy.threadId, 'existing');
+  assert.ok(legacy.text.includes('## diagram.png: ' + path));
+  assert.ok(legacy.text.includes('## My request:\n' + text));
+  assert.ok(legacy.text.includes('path="C:/qa/files/diagram&amp;notes.png"'));
+
+  h.context.request('native-image', 'turn.start', { threadId: 'existing', text, image: { path } });
+  const native = channel.frames.at(-1).payload;
+  assert.equal(native.text, text);
+  assert.deepEqual(native.image, { path });
+  assert.equal(native.allowDesktopTextFallback, undefined);
+});
+
 test('direct chat transfers document bytes in bounded chunks and references only the host receipt', async () => {
   const h = harness();
   h.connect();

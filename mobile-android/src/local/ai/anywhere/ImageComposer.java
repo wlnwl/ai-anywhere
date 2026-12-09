@@ -151,9 +151,6 @@ final class ImageComposer {
 
     void send(String text) throws JSONException {
         if (busy() || image == null) return;
-        if (!image.document && !activity.supportsChatImage()) {
-            progress = "此会话暂不支持图片，请更新或选择支持图片的连接器"; render(); return;
-        }
         sourceDraft = activity.draft.getText().toString().trim();
         caption = text.isEmpty() ? (image.document ? "请查看这个文件。" : "请查看这张图片。") : text;
         JSONObject meta = new JSONObject().put("name", image.name).put("size", image.file.length()).put("mimeType", image.mime);
@@ -202,8 +199,14 @@ final class ImageComposer {
         }
         image.path = data.getString("path");
         image.documentReceipt = image.document ? data.getString("visibleText") : "";
-        String turn = image.document ? activity.sendFileTurn(data.getString("turnText"), image.documentReceipt)
-                : activity.sendTurn(caption, image.path);
+        JSONObject input = new JSONObject();
+        if (!image.document) {
+            JSONObject reference = new JSONObject().put("path", image.path);
+            if (activity.supportsChatImage()) input.put("image", reference);
+            else input.put("imageReference", reference.put("name", data.optString("name", image.name)));
+        }
+        String turn = activity.sendAttachmentTurn(image.document ? data.getString("turnText") : caption,
+                image.document ? image.documentReceipt : caption, input);
         if (turn == null) { progress = "电脑已断开，草稿已保留"; render(); return; }
         image.turnRequest = turn; turns.put(turn, scope);
         persist(); progress = "正在发送附件消息…"; render();
@@ -211,7 +214,7 @@ final class ImageComposer {
 
     boolean ownsTurn(String id) { return turns.containsKey(id); }
 
-    void turnResult(String id, boolean ok, boolean uncertain) {
+    void turnResult(String id, boolean ok, boolean uncertain, String reason) {
         String key = turns.remove(id);
         if (key == null) return;
         ChatImage stored = scope.equals(key) ? image : ChatImage.read(activity.getFilesDir(), activity.prefs.getString(key, null));
@@ -222,7 +225,10 @@ final class ImageComposer {
         } else {
             if (!uncertain) stored.turnRequest = "";
             activity.prefs.edit().putString(key, stored.json()).apply();
-            if (scope.equals(key)) { progress = uncertain ? "送达待核实" : "附件消息未发送，可重试"; render(); }
+            if (scope.equals(key)) {
+                progress = uncertain ? "送达待核实，请先同步会话记录" : reason;
+                render();
+            }
         }
     }
 

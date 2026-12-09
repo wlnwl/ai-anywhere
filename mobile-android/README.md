@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.47 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.47)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.48 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.48)
 
 ## 手机上直接用 Agent
 
@@ -215,7 +215,7 @@ node scripts/phone-shell.mjs --root -- 'id -u'
 
 支持 `sessions.list`、`session.read`、`turn.start`、`turn.stop`、当前会话权限读取与修改，以及 `approval.requested` / `approval.pending` / `approval.respond` 交互式工具权限审批弹窗（支持一键允许或拒绝）。停止桌面所有者任务仍可能需要更完整的轮次参数。未确认的消息不自动重发。
 
-直聊输入框的「＋」可从系统文件选择器添加 PNG、JPEG 或 WebP 截图，连同问题发送。超过 3 MB 的图片会缩小后上传。点附件可换图，点「×」可移除；上传失败后图文保留在该会话，点击发送重试。需要宿主连接器支持原生图像输入（Codex App Server、支持图片的 Codex 桌面通道或 Antigravity）。历史中点图片可查看预览。
+直聊输入框的「＋」可从系统文件选择器添加 PNG、JPEG 或 WebP 截图，连同问题发送。超过 3 MB 的图片会缩小后上传。点附件可换图，点「×」可移除；上传失败后图文保留在该会话，点击发送重试。支持原生图片输入的会话会直接收到图片。已有 Codex 桌面会话可在空闲时通过电脑连接器接收原图；较旧的连接器也可把已上传图片的本地路径交给有看图工具的模型。历史中点图片可查看预览。
 
 在 Codex 直聊中，「＋」也可添加 PDF、TXT 等普通文件，每条消息支持一个，最大 100 MiB。文件通过当前电脑的加密连接分块上传，电脑保存原始文件并返回路径，App 再把该路径和你的问题发到当前会话。需要电脑连接器支持文件上传。Codex 能否读取某种格式，取决于电脑上可用的工具。
 

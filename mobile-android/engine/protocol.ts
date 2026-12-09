@@ -9,6 +9,7 @@ import { BrowserSecureChannel } from '../../web/src/secure-channel-client';
 import { BridgeRequestManager } from '../../web/src/bridge-request-manager';
 import { WorkspaceHostConnection } from '../../web/src/workspace-host-connection';
 import type { BridgeMessage } from '../../web/src/app-types';
+import { buildImageMessage } from '../../web/src/image-utils';
 import { buildFileMessage, uploadFileChunks } from '../../web/src/file-upload';
 import { TaskInbox } from './task-inbox';
 import { researchRecipients } from './research-recipients';
@@ -583,6 +584,11 @@ function openRelay(target: URL, pairing: ReturnType<typeof parseBrowserPairingCr
       emit('frame', {frame: {type: 'response', requestId, ok: true, data: {...file, ...message}}, deviceId: route});
     }).catch(error => emit('requestFailed', {requestId, message: error instanceof Error ? error.message : 'file_upload_failed'}));
     return;
+  }
+  if (action === 'turn.start' && payload.imageReference) {
+    // Older desktop connectors accept an uploaded local image as a reference in the Codex prompt.
+    const { imageReference, ...turn } = payload;
+    payload = { ...turn, text: buildImageMessage(turn.text, imageReference).turnText };
   }
   // Requests are sent once only. Recovery must never replay commands with an uncertain result.
   let options: FrameSendOptions | undefined;

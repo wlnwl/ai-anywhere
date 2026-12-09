@@ -271,6 +271,9 @@ async function dispatchAction({
   if (action === 'connector.status') {
     const desktopState = mode === 'desktop' ? await desktop?.getCapabilities?.() : undefined;
     const supports = (...tools: string[]) => desktopState?.available === true && tools.every(tool => desktopState.tools.includes(tool));
+    const legacyInput = mode === 'desktop' && codex.startLegacyTurn && desktop?.nativeInputMissing && desktop.assertLegacySessionIdle
+      && desktopState?.inputMissing === true && supports('read_thread');
+    const nativeDesktopInput = mode === 'desktop' && desktop?.controls && desktopState?.inputAvailable;
     const agentDetails = agent === 'antigravity' ? agentStatus?.() : undefined;
     return {
       deviceId,
@@ -291,9 +294,9 @@ async function dispatchAction({
         ...(attachments.nativeInput && mode === 'headless' ? { nativeImages: true } : {}),
         ...(attachments.nativeInput && mode === 'desktop' && codex.ownsManagedSession ? { managedNativeImages: true } : {}),
         ...(dot && clientDeviceId && clientChannelId ? { dot: true } : {}),
-        ...(mode === 'desktop' && desktop?.controls && desktopState?.inputAvailable ? { desktopNativeState: true, desktopNativeImages: Boolean(attachments.nativeInput) } : {}),
-        ...(mode === 'desktop' && codex.startLegacyTurn && desktop?.nativeInputMissing && desktop.assertLegacySessionIdle
-          && desktopState?.inputMissing === true && supports('read_thread') ? { legacySessionAppServer: true } : {}),
+        ...(nativeDesktopInput ? { desktopNativeState: true } : {}),
+        ...(nativeDesktopInput || legacyInput ? { desktopNativeImages: Boolean(attachments.nativeInput) } : {}),
+        ...(legacyInput ? { legacySessionAppServer: true } : {}),
         ...(mode === 'desktop' && desktop?.archiveThread && supports('read_thread', 'set_thread_archived') ? { sessionArchive: true, sessionArchivePendingApproval: true } : {}),
         ...(mode === 'desktop' && desktop?.restoreThread && supports('set_thread_archived') ? { sessionRestore: true } : {}),
         ...(mode === 'desktop' && agent !== 'antigravity' && desktop?.listProjects && clientDeviceId && clientChannelId
@@ -691,9 +694,9 @@ async function startTurn({
     return sendWithBrowserContext(browser, threadId, payload.text,
       (text) => deliver({ threadId, text, ...overrides }));
   }
+  const imagePath = payload.image && await attachments.nativeInput?.(payload.image);
+  if (payload.image && !imagePath) throw new Error('desktop_image_unsupported');
   if (!threadId || mode === 'headless' || managedSession) {
-    const imagePath = payload.image && await attachments.nativeInput?.(payload.image);
-    if (payload.image && !imagePath) throw new Error('desktop_image_unsupported');
     // A reloaded/reconnected browser may have missed turn.started. Resolve
     // delivery from the connector's ownership, never from browser hints.
     const active = threadId ? codex.getActiveTurn(threadId) : null;
@@ -713,16 +716,13 @@ async function startTurn({
   const checkLegacyIdle = desktop?.assertLegacySessionIdle?.bind(desktop);
   const allowTextFallback = payload.allowDesktopTextFallback === true && !payload.image && !payload.attachment;
   if (!allowTextFallback && startLegacy && checkLegacyIdle && await desktop?.nativeInputMissing?.()) {
-    if (payload.image) throw new Error('desktop_image_unsupported');
     const result = await sendWithBrowserContext(browser, threadId, payload.text, text => startLegacy(
-      { threadId, text, clientId, requestId }, () => checkLegacyIdle(threadId),
+      { threadId, text, clientId, requestId, ...(imagePath ? { imagePath } : {}) }, () => checkLegacyIdle(threadId),
     ));
     return { ...result, delivery: 'appServer', executionRoute: 'appServer' };
   }
   // Only a missing native endpoint before dispatch permits the app-tool fallback.
   if (!desktop) throw new Error('desktop_app_unavailable');
-  const imagePath = payload.image && attachments.nativeInput ? await attachments.nativeInput(payload.image) : undefined;
-  if (payload.image && !imagePath) throw new Error('desktop_image_unsupported');
   await codex.prepareDesktopTurn?.();
   return sendWithBrowserContext(browser, threadId, payload.text, async (text) => {
     try {

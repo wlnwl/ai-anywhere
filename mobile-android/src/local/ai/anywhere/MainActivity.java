@@ -21,7 +21,7 @@ public class MainActivity extends Activity {
  private String phoneShellAccount = "";
  private String authenticatedDraftOrigin="", activeDraftKey="";
  private final Map<String,String> sendDraftKeys=new HashMap<>();
- private final Map<String,String> fileDraftText=new HashMap<>();
+ private final Map<String,String> attachmentDraftText=new HashMap<>();
  DialogUi.Sheet teamDialog;
  AssistantChats assistantChats;
  DialogUi.Sheet phoneQuerySheet;
@@ -1042,7 +1042,7 @@ public class MainActivity extends Activity {
        String error=frame.optString("error","电脑未接受指令");
        boolean ok=frame.optBoolean("ok");
        boolean uncertain=images.ownsTurn(id) ? !frame.optBoolean("definitelyNotSent") : deliveryUncertain(error);
-       images.turnResult(id,ok,uncertain);
+       images.turnResult(id,ok,uncertain, ok ? "" : uncertain ? error : sendError(error));
        if(id.equals(newSessionRequestId)) {
          newSessionRequestId="";
          String createdThreadId=ok&&frame.optJSONObject("data")!=null?frame.optJSONObject("data").optString("threadId",""):"";
@@ -1067,7 +1067,7 @@ public class MainActivity extends Activity {
          if (id.equals(computerDiagnosticRequest) && !uncertain) endComputerDiagnostic();
          restoreRejectedDraft(device,target,id);
        }
-       fileDraftText.remove(id);sendDraftKeys.remove(id);
+       attachmentDraftText.remove(id);sendDraftKeys.remove(id);
        if(selectedDeviceId.equals(device)&&thread.equals(target)) {
          renderConversation(false);
          notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
@@ -1211,7 +1211,7 @@ public class MainActivity extends Activity {
      else images.uploadFailed(id,message);
      return;
    }
-   if(action.equals("turn.start")) images.turnResult(id,false,uncertain);
+   if(action.equals("turn.start")) images.turnResult(id,false,uncertain,message);
    if(action.startsWith("phone.shell.")) {
      if(selectedDeviceId.equals(device))phoneShell.handleResponse(id,false);
      return;
@@ -1237,7 +1237,7 @@ public class MainActivity extends Activity {
      }
      if(uncertain)sends.uncertain(id,message);else sends.fail(id,message);
      if(!uncertain)restoreRejectedDraft(device,target,id);
-     fileDraftText.remove(id);sendDraftKeys.remove(id);
+     attachmentDraftText.remove(id);sendDraftKeys.remove(id);
      if(thread.equals(target)&&selectedDeviceId.equals(device)){renderConversation(false);notice(message);}
    } else if(id.equals(historyRequestId)) {
      historyRequestId="";
@@ -1273,7 +1273,7 @@ public class MainActivity extends Activity {
    if(accounts!=null)accounts.close();
    models.select("",false);
    cancelHistoryPoll();historyRequestId="";historyDirty=false;
-   sends.disconnect(selectedDeviceId);pending.clear();sendDraftKeys.clear();fileDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+   sends.disconnect(selectedDeviceId);pending.clear();sendDraftKeys.clear();attachmentDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
  }
 
  void invalidateRelay() {
@@ -1386,7 +1386,7 @@ public class MainActivity extends Activity {
      renderSessionRows(false);
      contextTokens=-1;contextWindow=0;
      taskInbox.clear();
-     bindComposerDraft();pending.clear();sendDraftKeys.clear();fileDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
+     bindComposerDraft();pending.clear();sendDraftKeys.clear();attachmentDraftText.clear();requestThreads.clear();requestDevices.clear();requestGenerations.clear();
      if(thread.isEmpty())showNoConversation();
      else showHistoryPlaceholder("等待连接电脑", "连接后将读取这台电脑上最近打开的会话。");
      notice("正在连接 "+label+"…");
@@ -1890,7 +1890,7 @@ public class MainActivity extends Activity {
    if(!existing.isEmpty())return;
    for(SendLedger.Entry entry:sends.entries(device,target)) {
      if(entry.id.equals(id)&&SendLedger.FAILED.equals(entry.state)) {
-       String original = fileDraftText.containsKey(id) ? fileDraftText.get(id) : ChatDiagnosticSession.visibleText(entry.text);
+       String original = attachmentDraftText.containsKey(id) ? attachmentDraftText.get(id) : ChatDiagnosticSession.visibleText(entry.text);
        prefs.edit().putString(key,original).apply();
        if(current)draft.setText(original);
        return;
@@ -2169,7 +2169,10 @@ public class MainActivity extends Activity {
    }
  }
 
- private static String sendError(String error) {
+ static String sendError(String error) {
+   if ("legacy_session_busy".equals(error) || "thread_active_writer_conflict".equals(error))
+     return "这条会话正在电脑上运行，请等当前任务结束后再发送";
+   if ("desktop_image_unsupported".equals(error)) return "此连接器无法接收图片，请更新电脑连接器后重试";
    if(DESKTOP_INPUT_PIPE_MISSING.equals(error))return "桌面原生输入通道不可用，消息未发送";
    if("desktop_text_delivery_unavailable".equals(error)||error.startsWith("desktop_tool_unavailable:"))
      return "发送失败：桌面文本通道暂不可用";
@@ -2259,7 +2262,7 @@ public class MainActivity extends Activity {
      String wire = beginComputerDiagnostic("computer:" + activeDraftKey, value, previousUser);
      try {
        if (images.selected()) images.send(wire);
-       else if (sendTurn(wire, "") == null) endComputerDiagnostic();
+       else if (sendTextTurn(wire, true) == null) endComputerDiagnostic();
      } catch (JSONException error) { endComputerDiagnostic(); notice("请求未发出，草稿已保留"); }
      return;
    }
@@ -2269,31 +2272,25 @@ public class MainActivity extends Activity {
        && ready && historyLoaded && !hasPendingSend() && !models.isUpdating()
        && value.equals(draft.getText().toString().trim()), message -> {
      try {
-       if(images.selected())images.send(message);else sendTurn(message,"");
+       if(images.selected())images.send(message);else sendTextTurn(message, true);
      }catch(JSONException error){notice("消息未发出，草稿已保留");}
    });
  }
 
- String sendTurn(String value,String imagePath) throws JSONException {
-   return sendTurn(value,imagePath,true);
+ private String sendTextTurn(String value, boolean fromComposer) throws JSONException {
+   return sendTurn(value, new JSONObject().put("allowDesktopTextFallback", true), fromComposer, value);
  }
 
- String sendFileTurn(String wireText,String visibleText) throws JSONException {
+ String sendAttachmentTurn(String wireText, String visibleText, JSONObject input) throws JSONException {
    String original = draft.getText().toString();
-   String id = sendTurn(wireText, "", true, visibleText);
-   if (id != null) fileDraftText.put(id, original);
+   String id = sendTurn(wireText, input, true, visibleText);
+   if (id != null) attachmentDraftText.put(id, original);
    return id;
  }
 
- private String sendTurn(String value,String imagePath,boolean fromComposer) throws JSONException {
-   return sendTurn(value, imagePath, fromComposer, value);
- }
-
- private String sendTurn(String value,String imagePath,boolean fromComposer,String visibleText) throws JSONException {
+ private String sendTurn(String value, JSONObject payload, boolean fromComposer, String visibleText) throws JSONException {
      Set<String> baseline=new HashSet<>();for(ConversationHistory.Message row:historyMessages)if("user".equals(row.kind))baseline.add(row.id);
-     JSONObject payload=new JSONObject().put("threadId",thread).put("text",value);
-     if(imagePath.isEmpty())payload.put("allowDesktopTextFallback",true);
-     else payload.put("image",new JSONObject().put("path",imagePath));
+     payload.put("threadId",thread).put("text",value);
      String id=call("turn.start",payload);
      if(id==null)return null;
      if (!computerDiagnosticScope.isEmpty() && value.equals(computerDiagnosticMessage)) computerDiagnosticRequest=id;
@@ -2411,7 +2408,7 @@ public class MainActivity extends Activity {
    String caption = "这是本次排查的第 " + (++computerDiagnosticImages) + " 张手机截图。请查看画面，结合已有结果继续排查。";
    try {
      computerDiagnosticMessage = caption;
-     return sendTurn(caption, path, false) != null;
+     return sendTurn(caption, new JSONObject().put("image", new JSONObject().put("path", path)), false, caption) != null;
    } catch (JSONException failure) { return false; }
  }
 
@@ -2429,7 +2426,7 @@ public class MainActivity extends Activity {
      if (!current.getAsBoolean()) return;
      computerDiagnosticMessage = result;
      try {
-       if (sendTurn(result, "", false) != null) return;
+       if (sendTextTurn(result, false) != null) return;
      } catch (JSONException ignored) {}
      endComputerDiagnostic();
      notice("诊断结果未能发回当前对话");

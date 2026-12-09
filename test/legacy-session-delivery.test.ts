@@ -15,6 +15,7 @@ function legacyRuntime(options: {
   resumeError?: string;
   persistError?: string;
   turnError?: string;
+  imagePath?: string;
 } = {}) {
   const operations: string[] = [];
   const sessions = new ManagedSessions();
@@ -43,7 +44,9 @@ function legacyRuntime(options: {
       return { thread: { id, cwd, status: { type: 'idle' }, ...options.resumed } } as any;
     }
     if (method === 'turn/start') {
-      assert.deepEqual(payload, { threadId: id, cwd, input: [{ type: 'text', text: 'One draft' }] });
+      assert.deepEqual(payload, { threadId: id, cwd, input: [
+        { type: 'text', text: 'One draft' }, ...(options.imagePath ? [{ type: 'localImage', path: options.imagePath }] : []),
+      ] });
       assert.equal(sessions.has(id), true, 'durable reroute precedes sending');
       if (options.turnError) throw new Error(options.turnError);
       return { turn: { id: 'new-turn' } } as any;
@@ -54,7 +57,7 @@ function legacyRuntime(options: {
   const send = (desktopError?: string) => codex.startLegacyTurn({
     threadId: id, text: 'One draft',
     // The first adapted turn must keep the original thread settings.
-    permissionMode: 'full', cwd: dirname(cwd),
+    permissionMode: 'full', cwd: dirname(cwd), imagePath: options.imagePath,
   }, async () => {
     operations.push('desktop-readiness');
     if (desktopError) throw new Error(desktopError);
@@ -63,7 +66,7 @@ function legacyRuntime(options: {
 }
 
 test('legacy adoption checks the authorized old thread and records ownership before exactly one send', async () => {
-  const { codex, send, operations } = legacyRuntime();
+  const { codex, send, operations } = legacyRuntime({ imagePath: 'C:/verified/photo.png' });
   assert.deepEqual(await send(), { threadId: id });
   assert.deepEqual(operations, ['thread/read', 'desktop-readiness', 'thread/resume', 'record-route', 'turn/start']);
   assert.equal(codex.getActiveTurn(id)?.turnId, 'new-turn');

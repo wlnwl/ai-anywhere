@@ -1001,12 +1001,12 @@ export class CodexAppServer extends EventEmitter {
     return this.managedSessions?.has(threadId) === true;
   }
 
-  async startLegacyTurn({ text, threadId, clientId, requestId }: StartTurnOptions, checkDesktop: () => Promise<void>) {
+  async startLegacyTurn({ text, threadId, clientId, requestId, imagePath }: StartTurnOptions, checkDesktop: () => Promise<void>) {
     if (!this.managedSessions || typeof threadId !== 'string' || !threadId.trim()) {
       throw new Error('legacy_session_state_unavailable');
     }
     // Keep the old thread's settings. Only later, explicit choices change permissions.
-    return this.startTurn({ text, threadId, clientId, requestId }, checkDesktop);
+    return this.startTurn({ text, threadId, clientId, requestId, imagePath }, checkDesktop);
   }
 
   async startTurn({ text, threadId, cwd, clientId, requestId, permissionMode, edit, imagePath }: StartTurnOptions,
