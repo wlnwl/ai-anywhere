@@ -5,6 +5,12 @@ $env:JAVA_HOME='C:\Program Files\Java\jdk-21'
 $sdk="$env:LOCALAPPDATA\Android\Sdk"
 $bt="$sdk\build-tools\35.0.0"
 $jar="$sdk\platforms\android-35\android.jar"
+$guestAssets = Join-Path $PSScriptRoot 'assets/sandbox'
+$guestIndex = Join-Path $guestAssets 'fs.json'
+if (!(Test-Path -LiteralPath $guestIndex) -or !(Test-Path -LiteralPath (Join-Path $guestAssets 'v86-fallback.wasm'))) {
+    & python (Join-Path $PSScriptRoot 'prepare-sandbox.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the offline Linux runtime.' }
+}
 $manifest=[xml](Get-Content -LiteralPath AndroidManifest.xml -Raw)
 $version=$manifest.DocumentElement.GetAttribute('versionName','http://schemas.android.com/apk/res/android')
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Missing or invalid Android versionName.' }

@@ -122,6 +122,7 @@ public final class LocalAgentCalendarTest {
         check(result.getBoolean("verified") && result.getString("status").equals("created") && result.isNull("before"), "create requires matching readback");
         check(result.getJSONObject("observed").getString("title").equals("Dentist") && db.inserts == 1, "actual created values returned");
         check(!result.toString().contains("event_handle") && !result.toString().contains("calendarId"), "creation receipt does not authorize unqueried event edits");
+        check(create.followup() == null, "new event does not synthesize reschedule follow-up");
         reject(() -> create.execute(OK), "same confirmation cannot insert twice");
         check(db.inserts == 1, "second execution never wrote");
         LocalAgentCalendar.Prepared all = core.prepareCreate("Holiday", "2026-12-12", "2026-12-14", "Asia/Shanghai", true, OK);
@@ -134,10 +135,15 @@ public final class LocalAgentCalendarTest {
     private static void reschedule() throws Exception {
         Fake db = one(); LocalAgentCalendar core = selected(db); String handle = firstHandle(core);
         LocalAgentCalendar.Prepared change = core.prepareReschedule(handle, "2026-12-10T11:00:00+08:00", "2026-12-10T12:00:00+08:00", ZONE, OK);
+        check(change.followup() == null, "unexecuted reschedule cannot notify attendees");
         check(change.detail.contains("Meeting") && change.detail.contains("原时间") && change.detail.contains("新时间"), "actual old title and old/new times shown");
         JSONObject result = new JSONObject(change.execute(OK));
         check(result.getBoolean("verified") && result.getString("status").equals("rescheduled") && db.updates == 1, "ordinary event CAS plus readback succeeds");
         check(result.getJSONObject("before").getString("start").contains("09:00") && result.getJSONObject("observed").getString("start").contains("11:00"), "receipt includes actual before and actual after");
+        LocalAgentCalendar.Followup followup = change.followup();
+        check(followup != null && followup.event.id == 1 && followup.event.calendarId == 1, "follow-up bound to exact verified event and calendar");
+        check(followup.body.contains("Meeting") && followup.body.contains("11:00") && followup.body.contains("12:00"), "local SMS draft based on actual new times");
+        check(!result.toString().contains("sms") && !result.toString().contains("eventId"), "follow-up identifiers and body remain outside model receipt");
         reject(() -> core.prepareReschedule(handle, START, END, ZONE, OK), "consumed event handle cannot repeat old change");
         check(firstHandle(core).length() == 36, "fresh query gives fresh handle for later deliberate change");
 
@@ -156,6 +162,7 @@ public final class LocalAgentCalendarTest {
         LocalAgentCalendar.Prepared pending = racing.prepareReschedule(raceHandle, START, END, ZONE, OK); during.changeDuringUpdate = true;
         JSONObject stale = new JSONObject(pending.execute(OK));
         check(stale.getString("status").equals("stale") && !stale.getBoolean("verified"), "change after pre-read loses CAS without overwrite");
+        check(pending.followup() == null, "stale write cannot offer attendee notification");
         check(during.events.get(1L).title.equals("External edit"), "racing external title preserved");
 
         Fake nullable = one(); LocalAgentCalendar.Event base = nullable.events.get(1L);

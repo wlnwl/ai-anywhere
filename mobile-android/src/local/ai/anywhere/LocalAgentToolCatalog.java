@@ -44,7 +44,7 @@ final class LocalAgentToolCatalog {
                     .put(tool("select_system_calendar", "请用户在本机选择本轮可查询的系统日历。只返回选中的日历，不发送其他日历列表。每轮选择失效后须再次由用户选择；写入逐次确认。", null, null))
                     .put(tool("read_calendar_events", "查询本轮用户已选日历，不会逐页重复确认。start_date/end_date 为 YYYY-MM-DD，手机本地时区、首日包含末日不含、最多92日；cursor 首次空字符串，后续只用返回游标。", "start_date,end_date,cursor", null))
                     .put(calendarCreate())
-                    .put(tool("reschedule_calendar_event", "对本轮查询产生的非周期事件编号 event 改期，保持原标题和全天属性。确认页展示原/新时间，用户批准后才写入并回读；start/end 为含时区日期时间，全天事件则为日期且end不含，time_zone明确IANA时区。结果不确定时不得自动重试写入。", "event,start,end,time_zone", null))
+                    .put(tool("reschedule_calendar_event", "对本轮查询产生的非周期事件编号 event 改期，保持原标题和全天属性。确认页展示原/新时间，用户批准后才写入并回读；start/end 为含时区日期时间，全天事件则为日期且end不含，time_zone明确IANA时区。结果不确定时不得自动重试写入。用户要求通知参会人时，成功改期后可在手机逐人打开短信草稿，实际发送由系统短信应用确认。", "event,start,end,time_zone", null))
                     .put(tool("set_alarm", "用系统时钟设置闹钟；time 为本地 24 小时时间 HH:mm。", "time,label", null))
                     .put(tool("set_weekday_alarm", "设置每周一到周五的重复闹钟。time 为本地 HH:mm。指定单个日期请用 schedule_reminder。", "time,label", null))
                     .put(LocalAgentAlarmOptions.definition())

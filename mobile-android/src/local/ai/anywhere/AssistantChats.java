@@ -371,6 +371,8 @@ final class AssistantChats {
     private void backToDirectory() { closeChat(); open(); }
 
     private void closeChat() {
+        activity.phoneWebSearch.cancelOwner(chat);
+        activity.wechatMessages.cancelOwner(chat);
         endDiagnostic();
         handler.removeCallbacks(reload);
         if (chat != null) chat.dismiss();
@@ -413,6 +415,29 @@ final class AssistantChats {
         if (send == null || !send.isEnabled()) return;
         String text = input.getText().toString();
         String id = drafts.getString("out:" + draftKey, "");
+        if(id.isEmpty() && NativeWorkspaces.matches(text)){
+            Dialog owner=chat;String key=draftKey;
+            endDiagnostic();
+            activity.workspaces.handle(text,"assistant:"+key,()->chat==owner&&owner.isShowing()&&key.equals(draftKey),result->showBanner(result,false));return;
+        }
+        if (id.isEmpty() && PhoneWebSearch.recognizes(text)) {
+            Dialog owner = chat; String key = draftKey;
+            endDiagnostic();
+            activity.phoneWebSearch.fromComposer(text, owner, () -> chat == owner && owner.isShowing() && key.equals(draftKey), result -> showBanner(result, false));
+            return;
+        }
+        if (id.isEmpty() && PhoneMessageRequest.recognizes(text)) {
+            Dialog owner = chat; String key = draftKey;
+            endDiagnostic();
+            activity.wechatMessages.fromComposer(text, owner, () -> chat == owner && owner.isShowing()
+                    && key.equals(draftKey), result -> {
+                if (result.status == WechatMessageAccessibilityService.Status.SENT_IN_UI && input != null
+                        && text.equals(input.getText().toString())) input.setText("");
+                showBanner(result.text, result.status != WechatMessageAccessibilityService.Status.SENT_IN_UI);
+                updateSend();
+            });
+            return;
+        }
         List<JSONObject> history = sorted();
         String previousUser = history.isEmpty() ? "" : ChatDiagnosticSession.visibleText(history.get(history.size() - 1).optString("text"));
         boolean startDiagnostic = id.isEmpty() && LocalAgentPhoneTask.goal(text) == null && ChatDiagnosticSession.matches(text, previousUser);
@@ -482,11 +507,12 @@ final class AssistantChats {
         if (chat == null || send == null || input == null) return;
         boolean uncertain = drafts.contains("out:" + draftKey);
         boolean retryMode = uncertain && sendId.isEmpty();
-        input.setEnabled(!uncertain && authorized);
+        input.setEnabled(!uncertain);
         boolean pendingTurn = turns.values().stream().anyMatch(row -> "pending".equals(row.optString("status")));
         boolean enabled = online && authorized && historyLoaded && sendId.isEmpty()
                 && (uncertain || !input.getText().toString().trim().isEmpty())
                 && !pendingTurn;
+        if (!uncertain && sendId.isEmpty() && (PhoneMessageRequest.recognizes(input.getText().toString()) || PhoneWebSearch.recognizes(input.getText().toString()) || NativeWorkspaces.matches(input.getText().toString()))) enabled = true;
         send.setEnabled(enabled);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) send.getLayoutParams();
         int desiredWidth = retryMode ? -2 : dp(44);

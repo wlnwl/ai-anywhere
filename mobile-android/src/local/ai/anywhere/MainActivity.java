@@ -2,6 +2,8 @@ package local.ai.anywhere;
 import android.app.*;import android.os.*;import android.content.*;import android.webkit.*;import android.widget.*;import android.view.*;import org.json.*;import java.util.*;import java.io.*;
 public class MainActivity extends Activity {
  final LocalAgentInputs agentInputs = new LocalAgentInputs(this);
+ final WechatMessageUi wechatMessages = new WechatMessageUi(this);
+ final PhoneWebSearchUi phoneWebSearch = new PhoneWebSearchUi(this);
 
  final Handler syncHandler=new Handler(android.os.Looper.getMainLooper());
  final SendLedger sends=new SendLedger();
@@ -26,6 +28,7 @@ public class MainActivity extends Activity {
  // Legacy UI classes remain source-compatible; ordinary startup never creates or contacts Mika.
  MikaAppControl mikaControl;
  LocalAgentUi localAgentUi;
+ NativeWorkspaces workspaces;
  volatile DiagnosticScreenshot diagnosticScreenshot;
  private String computerDiagnosticScope = "", computerDiagnosticMessage = "", computerDiagnosticRequest = "";
  private String computerDiagnosticThread = "";
@@ -91,6 +94,11 @@ public class MainActivity extends Activity {
    popupUi = new DialogUi(this, palette);
    diagnosticSession = new ChatDiagnosticSession(this);
    localAgentUi = new LocalAgentUi(this);
+   workspaces = new NativeWorkspaces(this);
+   RoutineScheduler.restore(this);
+   NativeCheckins.restore(this);
+   MiniAppRecordScheduler.restore(this);
+   QuietPeriod.restore(this);
    appUpdates = new AppUpdates(this);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
      if (!ready) throw new IllegalStateException("computer_not_connected");
@@ -325,10 +333,13 @@ public class MainActivity extends Activity {
  }
 
  private void openAgentIntent(Intent intent) {
+   if(intent!=null && NativeCheckins.OPEN.equals(intent.getAction())){workspaces.checkins.open();return;}
+   if(intent!=null && RoutineScheduler.OPEN.equals(intent.getAction())) {workspaces.minis.open();return;}
    if(intent != null && PhoneAgentShortcut.OPEN.equals(intent.getAction())) { localAgentUi.open(); return; }
    if(intent!=null && LocalAgentReminders.OPEN.equals(intent.getAction())){new LocalAgentReminderUi(this).open();return;}
    String shared = LocalAgentInputs.sharedText(intent);
    if (shared != null) {
+     if(LocalCodePreview.show(this,shared,()->{}))return;
      if (shared.length() > 32000) { notice("分享的文本超过 32000 字，请选择较短的部分。"); return; }
      localAgentUi.openWithDraft(shared);
    }
@@ -341,6 +352,18 @@ public class MainActivity extends Activity {
    engine.getSettings().setAllowContentAccess(false);
    engine.addJavascriptInterface(new Bridge(), "Native");
    engine.setWebViewClient(new WebViewClient() {
+     @Override public boolean onRenderProcessGone(WebView lost, RenderProcessGoneDetail reason) {
+       if(engine==lost) {
+         engine=null; engineLoaded=false; connectAfterLoad=false;
+         pendingPairCredential=null; lost.destroy();
+         if(!isDestroyed() && !isFinishing()) {
+           invalidateRelay();
+           initializeRelayEngine();
+           if(!server.isEmpty())loadRelayEngine(null);
+         }
+       }
+       return true;
+     }
      @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
        String path = request.getUrl().getPath();
        if (path == null || !path.startsWith("/__native/")) {
@@ -810,7 +833,7 @@ public class MainActivity extends Activity {
    }
  }
 
- void js(String code){engine.evaluateJavascript(code,null);}
+ void js(String code){if(engine!=null)engine.evaluateJavascript(code,null);}
  void notice(String s){
    if(!s.contentEquals(status.getText()))status.setText(s);
    updateDeviceIndicator();
@@ -1461,6 +1484,8 @@ public class MainActivity extends Activity {
 
  @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
    super.onRequestPermissionsResult(request,permissions,results);
+   if (workspaces != null && workspaces.checkins.onRequestPermissionsResult(request))return;
+   if (workspaces != null && workspaces.phone.permission(request,results)) return;
    if (localAgentUi != null && localAgentUi.onRequestPermissionsResult(request, permissions, results)) return;
    if(request==LocalAgentReminderUi.NOTIFICATION_REQUEST && !isFinishing()){new LocalAgentReminderUi(this).open();return;}
    if(notifications.onPermissionResult(request,results))updateNotificationWatch();
@@ -2162,6 +2187,34 @@ public class MainActivity extends Activity {
  }
 
  void submit() {
+   String original=draft.getText().toString();
+   if (NativeWorkspaces.matches(original)) {
+     if (images.selected() || images.busy()) { notice("请先发送或移除聊天附件，再打开本机工具"); return; }
+     String key=activeDraftKey, id=thread; EditText owner=draft;
+     endComputerDiagnostic();
+     workspaces.handle(original,id.isEmpty()?"":"computer:"+selectedDeviceId+":"+id,()->foreground&&owner==draft&&key.equals(activeDraftKey)&&id.equals(thread),this::notice);
+     return;
+   }
+   if (PhoneWebSearch.recognizes(original)) {
+     if (images.selected() || images.busy()) { notice("网页搜索只使用文字关键词。请先发送或移除附件，原草稿和附件已保留。"); return; }
+     EditText owner=draft; String ownerScope=activeDraftKey, ownerThread=thread;
+     endComputerDiagnostic();
+     phoneWebSearch.fromComposer(original, owner, () -> draft==owner && ownerScope.equals(activeDraftKey)
+         && ownerThread.equals(thread), result -> { if (foreground) notice(result); });
+     return;
+   }
+   if (PhoneMessageRequest.recognizes(original)) {
+     if (images.selected() || images.busy()) { notice("本次通信应用操作只发送文字。请先发送或移除当前附件，原草稿和附件已保留。"); return; }
+     if (hasPendingSend()) { notice("上一条电脑消息的送达状态尚未确认。请先核对，消息请求仍在草稿中。"); return; }
+     EditText owner=draft; String ownerScope=activeDraftKey, ownerThread=thread;
+     endComputerDiagnostic();
+     wechatMessages.fromComposer(original, owner, () -> draft==owner && ownerScope.equals(activeDraftKey)
+         && ownerThread.equals(thread), result -> {
+       if (result.status==WechatMessageAccessibilityService.Status.SENT_IN_UI && original.equals(owner.getText().toString())) owner.setText("");
+       if (foreground) notice(result.text);
+     });
+     return;
+   }
    String value=draft.getText().toString().trim();
    if((value.isEmpty()&&!images.selected())||thread.isEmpty()){notice("先选择会话并输入指令或添加图片");return;}
    if(!ready){notice("电脑连接已断开，草稿已保留");return;}
@@ -2272,6 +2325,7 @@ public class MainActivity extends Activity {
    boolean remembered = remembersDiagnosticRoot();
    DialogUi.Sheet sheet = popupUi.create("", "手机诊断授权", remembered ? "当前已始终允许" : "当前为逐次询问");
    sheet.content.addView(popupUi.label("在这部手机上主动发起排查后，Agent 可以运行支持的只读 Root 命令，并按需请求当前屏幕的截图。"));
+   sheet.content.addView(popupUi.actionLink("本机工具", "助理、研究、文件制作、电话与小工具", ()->{sheet.dismiss();workspaces.open("");}));
    sheet.content.addView(popupUi.actionLink("手机 Agent 与本机任务", "由 AI Anywhere 自己执行；对话输入 /手机任务 加目标", () -> { sheet.dismiss(); localAgentUi.open(); }));
    if (remembered) {
      RadioGroup modes = new RadioGroup(this);
@@ -2355,6 +2409,8 @@ public class MainActivity extends Activity {
  }
 
  protected void onActivityResult(int req,int result,Intent data) {
+   if (workspaces != null && workspaces.result(req,result,data)) return;
+   if (phoneWebSearch.onActivityResult(req)) return;
    if (localAgentUi != null && localAgentUi.onActivityResult(req, result, data)) return;
    super.onActivityResult(req,result,data);
    if(agentInputs.result(req,result,data))return;
@@ -2560,9 +2616,12 @@ public class MainActivity extends Activity {
    sheet.show();
  }
 
-protected void onResume(){super.onResume();appUpdates.resume();foreground=true;OrganizerAccessibility.resume(this);if(localAgentUi!=null)localAgentUi.resume();if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
-protected void onPause(){foreground=false;if(localAgentUi!=null)localAgentUi.pause();if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
+protected void onResume(){super.onResume();appUpdates.resume();foreground=true;if(workspaces!=null){workspaces.media.resume();workspaces.checkins.resume();}phoneWebSearch.resume();wechatMessages.resume();OrganizerAccessibility.resume(this);if(localAgentUi!=null)localAgentUi.resume();if(diagnosticScreenshot!=null)diagnosticScreenshot.showPreview();if(assistantChats!=null)assistantChats.resume();if(researchRoom!=null)researchRoom.resume();if(accounts!=null)accounts.setForeground(true);if(phoneShell!=null)phoneShell.setForeground(true);if(ready&&taskInbox!=null)taskInbox.beginSync();if(engine!=null){engine.onResume();if(engineLoaded)js("setForeground(true)");}updateNotificationWatch();if(ready&&!thread.isEmpty()){scheduleHistory(0);refreshApprovalStatus();}}
+protected void onPause(){foreground=false;if(workspaces!=null)workspaces.media.pause();phoneWebSearch.pause();if(localAgentUi!=null)localAgentUi.pause();if(assistantChats!=null)assistantChats.pause();if(accounts!=null)accounts.setForeground(false);if(phoneShell!=null)phoneShell.setForeground(false);if(engineLoaded)js("setForeground(false)");cancelHistoryPoll();saveComposerDraft();super.onPause();appUpdates.pause();}
 protected void onDestroy(){
+ phoneWebSearch.close();
+ wechatMessages.close();
+ if(workspaces!=null)workspaces.close();
  if(localAgentUi!=null)localAgentUi.close();
  OrganizerAccessibility.release(this);
  if(diagnosticSession!=null)diagnosticSession.clear();
@@ -2827,6 +2886,21 @@ protected void onDestroy(){
    sheet.content.addView(modeBox);
    sheet.setSecondary("取消", sheet::dismiss);
    sheet.setPrimary("创建并发送", () -> {
+     String humanText = promptField.getText().toString();
+     if (NativeWorkspaces.matches(humanText)) {
+       workspaces.handle(humanText,"",()->foreground&&sheet.dialog.isShowing(),sheet::setError);return;
+     }
+     if (PhoneWebSearch.recognizes(humanText)) {
+       phoneWebSearch.fromComposer(humanText, sheet, () -> sheet.dialog.isShowing() && newSessionRequestId.isEmpty(), sheet::setError);
+       return;
+     }
+     if (PhoneMessageRequest.recognizes(humanText)) {
+       wechatMessages.fromComposer(humanText, sheet, () -> sheet.dialog.isShowing() && newSessionRequestId.isEmpty(), result -> {
+         if (result.status == WechatMessageAccessibilityService.Status.SENT_IN_UI && humanText.equals(promptField.getText().toString())) promptField.setText("");
+         sheet.setError(result.text);
+       });
+       return;
+     }
      if (!ready) { sheet.setError("电脑连接已断开，请重试。"); return; }
      String cwd = cwdField.getText().toString().trim();
      String textVal = promptField.getText().toString().trim();

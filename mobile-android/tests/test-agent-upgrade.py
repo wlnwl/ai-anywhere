@@ -15,12 +15,15 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
     parser.add_argument("--mika-apk", type=Path, help="Legacy mika-chat suite only (AI Anywhere through 0.8.38): signed Mika Dev APK")
-    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance", "file-handoff", "readiness", "phone-tasks"), default="full",
+    parser.add_argument("--suite", choices=("full", "mika-chat", "app-links", "performance", "file-handoff", "readiness", "phone-tasks", "wechat", "communications", "workspaces", "workspaces-ui"), default="full",
                         help="Run all release checks or a focused Mika, app-link, performance, file-handoff, or readiness upgrade regression")
     parser.add_argument("--mika-history-fixture-apk", type=Path,
                         help="Separately signed test-only Mika persisted-history seed/cleanup instrumentation")
     parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
     parser.add_argument("--mika-state-file", type=Path, help="Dedicated AVD package-state journal for phone-tasks; defaults beside the target APK")
+    parser.add_argument("--wechat-fixture-apk", type=Path, help="No-network synthetic com.tencent.mm; only used by the dedicated wechat suite")
+    parser.add_argument("--qq-fixture-apk", type=Path, help="No-network synthetic com.tencent.mobileqq for communications suite")
+    parser.add_argument("--generic-fixture-apk", type=Path, help="No-network isolated generic messenger for communications suite")
     args = parser.parse_args()
 
     def adb(*words, timeout=120):
@@ -39,8 +42,12 @@ def main():
         raise SystemExit("Mika chat checks require the dedicated AVD and both signed Mika APKs")
     if args.mika_apk and args.suite != "mika-chat":
         raise SystemExit("--mika-apk applies only to the legacy mika-chat suite through AI Anywhere 0.8.38")
-    if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks") and not dedicated:
+    if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks", "wechat", "communications", "workspaces", "workspaces-ui") and not dedicated:
         raise SystemExit("Focused receiver/performance fixtures require the dedicated emulator-5588")
+    if args.suite == "wechat" and not args.wechat_fixture_apk:
+        raise SystemExit("The wechat suite requires an explicitly supplied synthetic fixture APK")
+    if args.suite == "communications" and not all((args.wechat_fixture_apk,args.qq_fixture_apk,args.generic_fixture_apk)):
+        raise SystemExit("The communications suite requires all three explicit no-network fixture APKs")
 
     def install(apk, previous=False):
         if not apk.is_file():
@@ -51,11 +58,11 @@ def main():
         if "Success" not in output.splitlines():
             raise RuntimeError(output)
 
-    def run(component, mode=None, option="recovery"):
+    def run(component, mode=None, option="recovery", timeout=185):
         options = ["-e", option, mode] if mode else []
         print(f"Running {component} {mode or ''}", flush=True)
         result = adb("shell", "am", "instrument", "-w", "-r", *options,
-                     f"local.ai.anywhere.localagentqa/local.ai.anywhere.qa.{component}", timeout=185)
+                     f"local.ai.anywhere.localagentqa/local.ai.anywhere.qa.{component}", timeout=timeout)
         print(result, flush=True)
         if "INSTRUMENTATION_RESULT: ok=true" not in result.splitlines():
             raise RuntimeError(f"{component} {mode or ''} failed")
@@ -122,7 +129,7 @@ def main():
     mika_upgrade_mode = "legacy"
     if args.previous_apk:
         install(args.previous_apk, previous=True)
-        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks"):
+        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks", "wechat", "communications", "workspaces", "workspaces-ui"):
             run("LocalAgentAppLinkSmoke", "seed", "links")
         if args.mika_apk:
             baseline = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
@@ -141,11 +148,36 @@ def main():
             raise SystemExit("The Mika chat suite is legacy-only; use phone-tasks for AI Anywhere 0.8.39 or later")
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
-        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks"):
+        if args.suite in ("app-links", "performance", "file-handoff", "readiness", "phone-tasks", "wechat", "communications", "workspaces", "workspaces-ui"):
             run("LocalAgentAppLinkSmoke", "verify", "links")
         if args.mika_apk:
             run("LocalAgentMikaLocalReadSmoke",
                 "verify" if mika_upgrade_mode == "local" else "legacy_verify", "localRead")
+    if args.suite in ("workspaces", "workspaces-ui"):
+        run("NativeWorkspaceSmoke")
+        run("AssistSummarySmoke")
+        if args.suite == "workspaces":
+            run("OfflineLinuxSmoke", timeout=1500)
+        run("LocalAgentQueueSmoke")
+        return
+    if args.suite in ("wechat", "communications"):
+        fixtures = [("wechat", args.wechat_fixture_apk)]
+        if args.suite == "communications":
+            fixtures.extend((("qq",args.qq_fixture_apk),("generic",args.generic_fixture_apk)))
+        for target, apk in fixtures:
+            subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("local-agent-ui") / "test-wechat-sender.py"),
+                            "--adb", args.adb, "--serial", args.serial, "--target", target,
+                            "--fixture-apk", str(apk),
+                            "--record", str(args.apk.parent / (target + "-fixture-state.json"))], check=True, timeout=600)
+            if args.suite == "communications" and target == "wechat":
+                subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("local-agent-ui") / "test-wechat-sender.py"),
+                                "--adb", args.adb, "--serial", args.serial, "--target", "wechat", "--shared-service",
+                                "--fixture-apk", str(apk),
+                                "--record", str(args.apk.parent / "wechat-shared-fixture-state.json")], check=True, timeout=180)
+        if args.suite == "communications":
+            run("LocalAgentWebSearchSmoke")
+        run("LocalAgentQueueSmoke")
+        return
     if args.suite == "phone-tasks":
         with mika_disabled():
             run("LocalAgentPhoneTasksSmoke")

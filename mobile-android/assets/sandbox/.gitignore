@@ -1,0 +1,11 @@
+# Recreated by ../../prepare-sandbox.py from ../../sandbox-sources.json.
+/fs/
+/fs.json
+/kernel.bin
+/firmware.bin
+/display-rom.bin
+/v86.wasm
+/v86-fallback.wasm
+/libv86.js
+/v86-license.txt
+/sources.json

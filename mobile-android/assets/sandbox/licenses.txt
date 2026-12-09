@@ -1,0 +1,38 @@
+AI Anywhere offline Linux sandbox
+
+This page runs a complete x86 machine with no emulated NIC and no network relay.
+The CPU/OS are guest software, not Android shell/root. Only /work is persisted.
+
+Emulator: v86 0.5.494+g3d290f2, BSD-2-Clause.
+Source revision: https://github.com/copy/v86/tree/3d290f2fcdde31e41a70374fc87fc6ba19bc6849
+Full notice: v86-license.txt
+Local patch: the pinned browser scheduler ignores a late IRQ after its Worker
+has been terminated. This prevents a proven 9p-read cancellation exception.
+The preparation script applies and verifies this one-expression change.
+Both v86.wasm and the upstream older-engine fallback are bundled.
+Build-only tool: WABT 1.0.39 (Apache-2.0), pinned in sources.json. The two WASM
+files are re-encoded with canonical LEBs, without optimization or opcode changes,
+so LLVM's padded zero table index also works on pre-reference-types WebViews.
+Imports/exports and an idempotent binary round trip are checked during the build.
+
+BIOS: SeaBIOS rel-1.16.2, LGPL-3.0 and GPL-3.0 components.
+Upstream: https://git.seabios.org/seabios.git
+The exact upstream build script/config and license are bundled as
+bios-source-build.txt, bios-source-config.txt and bios-license.txt.
+
+Kernel: Linux 6.8.12, copy.sh Buildroot image, GPL-2.0.
+Pinned binary source: https://i.copy.sh/buildroot-bzimage68.bin
+Its full corresponding build source/config must be supplied/verified before
+public redistribution of this upstream prebuilt kernel. This repository's
+script reproduces the package assembly, not a Linux kernel compilation.
+
+Userland: Alpine Linux 3.22 x86 binary packages. Per-package version, license,
+source repository commit, artifact URL and SHA-256 are in sources.json.
+License texts are bundled as license-<SPDX-id>.txt.
+Python 3.12 (PSF), Node.js 22 (MIT), musl (MIT), BusyBox (GPL-2.0) and their
+listed libraries execute locally. Node uses --jitless --no-expose-wasm for v86.
+Packages are assembled without running post-install code on the host.
+
+To rebuild assets: python mobile-android/prepare-sandbox.py
+To run real VM/browser checks: ./mobile-android/test-sandbox.ps1
+The source script, lock file and tests are part of the AI Anywhere source tree.

@@ -36,7 +36,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     void beginTurn(String userMessage) {
         if (turnTools != null) { turnTools.close(); turnTools = null; }
         fileShareUi.close();
-        calendarUi.beginTurn();
+        calendarUi.beginTurn(userMessage);
         appTurn = new AppTurn(activity);
         folderTurn = new FolderTurn();
         diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;

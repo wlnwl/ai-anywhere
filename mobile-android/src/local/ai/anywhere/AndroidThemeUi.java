@@ -92,6 +92,9 @@ final class AndroidThemeUi {
             parser.getSettings().setAllowFileAccess(false);
             parser.getSettings().setAllowContentAccess(false);
             parser.setWebViewClient(new WebViewClient() {
+                @Override public boolean onRenderProcessGone(WebView lost, android.webkit.RenderProcessGoneDetail detail) {
+                    lost.destroy(); if(sheet.dialog.isShowing()){sheet.setBusy(false,"");sheet.setError("系统回收了网页内存，请重新导入主题");}return true;
+                }
                 @Override public void onPageFinished(WebView view, String url) {
                     view.evaluateJavascript(script + "\nparseAIAnywhereTheme(" + JSONObject.quote(source) + ")", value -> {
                         view.destroy();

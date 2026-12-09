@@ -1,5 +1,41 @@
 # Mika 能力迁移范围
 
+## 0.8.42 安卓本机工作区
+
+在手机 Agent 输入“/手机工具”，或从对话的工具菜单进入。电脑工作台和助手聊天也能识别本机指令。配置模型的操作使用 AI Anywhere 自己保存的服务配置。以下是手机端功能的具体范围。
+
+| 类别 | 入口和行为 |
+| --- | --- |
+| 操作 App | 在系统中将 AI Anywhere 设为默认数字助理。系统提供的普通页面文字可以预览并总结。“在设置里打开显示页面”可通过无障碍打开普通菜单，并核对页面标题。微信、QQ 等通讯应用沿用单个联系人、单条消息的可见界面流程。群聊总结只覆盖给出的消息。 |
+| 上网 | 输入“/研究 耳机型号 用户评价”，搜索公开网页并对最多三个来源生成带出处的答复。研究浏览器可切换桌面和手机网站、保持登录、选择一个文件上传和保存下载。输入“/论文”可选择 PDF 逐页翻译和导出中文 Markdown。 |
+| 文件 | “文件与媒体制作”支持音频转写和会议纪要、最多六张截图识别为一个 Excel 工作簿。“/沙箱”打开本对话的离线 Linux。Python、Node.js 与 shell 在模拟机里执行，可导入文件，执行完成后保存 /work 并导出 tar。“/沙箱 任务 …”将已选工作区的处理任务交给模型。 |
+| 生成 | 选择照片、目标服务、媒体模型 ID 和编辑提示词，用 OpenAI 或 Gemini 编辑。火山方舟 Seedance 支持提示词或首帧图片生成 5 秒视频，可以按已提交的任务 ID 查询结果。费用和模型可用性取决于用户自己的 Key 和端点。 |
+| 电话 | “打给王师傅，问明天几点能来修空调”按姓名查找联系人并打开系统拨号器。返回后填写实际通话结果，确认后进入微信草稿。 |
+| 手机数据 | 日历改期后可逐一预览参会人短信，并在系统短信应用发送。支持带结束时间的勿扰规则。在系统短信中选择单条验证码文本分享给 AI Anywhere，可仅在本机查看。 |
+| 自动化 | “/签到”可选择淘宝、京东、支付宝及每日时间。需要手机解锁、可见签到入口和系统无障碍授权。当系统限制后台启动时，通知带回本机例程。价格条件支持绝对金额或百分比，网页需提供无歧义的公开商品价格。 |
+| 小应用 | 内置喝水记录支持按天和本周统计。自然语言可建立带文本、数字和布尔字段的本地表单。每个工具独立存储，可查询记录和撤销最近写入。也可以安排定时追加一条带来源的提醒记录。提醒单独标记，不计入实际喝水量。 |
+
+参考源码固定在 [Mika 7d5bc78](https://github.com/wangzan101/Mika/tree/7d5bc78b7111c20477a29acc58a8044e764d489e)。离线 Linux 的内核、模拟器、用户态包和哈希在 `assets/sandbox/sources.json`，构建脚本为 `prepare-sandbox.py`。真实联系人收发、运营商通话、支付及自付费生成需要用户的账号、服务和相应的系统授权。
+
+## 0.8.41 手机独立模式的八类能力
+
+本表针对 AI Anywhere 安卓端在未连接 Mika 或电脑时的功能。[Mika 中文说明](https://github.com/wangzan101/Mika/blob/main/docs/readme/README.zh-CN.md)
+
+通信发送参照了 Mika 在 Android 无障碍树里结合文字、描述、提示文字和控件类型定位元素的做法。AI Anywhere 用提示文字辅助识别搜索框，跳过密码控件，只在一条明确指令指定的应用内查找和核对联系人。Mika 的多屏采集、桌面浏览器和可执行沙箱各有独立模块。[Mika 控件查询](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/phone/PhoneAutomationEngine.kt) · [多屏采集](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/phone/PhoneAutomationTools.kt) · [浏览器](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/app/src/main/java/com/wangzan101/mika/cap/web/WebScreen.kt) · [沙箱](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/sandbox/SandboxTools.kt)
+
+| 类别 | AI Anywhere 已接入 | 仍缺的用例 |
+|---|---|---|
+| 操作 App | 打开应用，在可识别的通信界面按完整姓名查找并发送一条文字 | 自动翻阅群聊并总结全天内容、默认数字助理携当前屏唤起、在任意应用自主导航 |
+| 上网 | 调起浏览器搜索，在内置网页阅读页提取选定页面的文字供模型总结 | 手机独立 Agent 驱动桌面浏览器跨网站调研、自动下载论文并交付整篇译稿、通用上传下载 |
+| 文件 | 用户选取文本、图片、日志或 PDF 页面供模型分析，可以保存文本文件 | 每个对话独立运行 Python、Node 或 Shell；录音文件转写；从多张截图直接交付 Excel |
+| 生成 | 配置视觉模型后可以分析输入图片 | 生成或编辑图片、照片生成视频及可下载的媒体成品 |
+| 电话 | 把给定号码填入系统拨号界面 | AI 拨出或接听并进行语音对话、根据通话内容起草跟进消息 |
+| 手机数据 | 查询所选日历、创建日程和确认改期、设置闹钟 | 自动通知参会者、读取短信验证码、定时开关勿扰 |
+| 自动化 | 一次性和重复提醒、由用户启动的聊天待办队列 | 定时跨 App 签到、后台盯价并按价格变化通知 |
+| 小应用 | 本机聊天保存对话、记忆与技能 | 从对话生成有独立界面和数据的小应用、让定时任务往里写入数据 |
+
+Mika 把长按电源键的数字助理入口注册为 Android 语音交互服务。电话、生成、手机数据和小应用分别有工具入口；定时巡检由条件任务触发器启动。对应实现见 [数字助理](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/app/src/main/java/com/wangzan101/mika/assist/MikaVoiceInteractionService.kt)、[电话](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/calls/PhoneCallsCapability.kt)、[图片工具](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/image/ImageTools.kt)、[视频工具](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/video/VideoTools.kt)、[手机数据](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/cap/phonedata/PhoneData.kt)、[条件任务](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/app/src/main/java/com/wangzan101/mika/task/TriggerRuntime.kt)和[小应用工具](https://github.com/wangzan101/Mika/blob/7d5bc78b7111c20477a29acc58a8044e764d489e/core/src/main/kotlin/com/wangzan101/mika/core/miniapp/MiniAppTools.kt)。
+
 ## 0.8.39 手机任务由 AI Anywhere 自己执行
 
 在聊天中输入 `/手机任务 查手机内存`、`/手机任务 打开微信` 或 `/手机任务 倒计时 5 分钟`。系统查询由本机 Android 接口执行，启动应用使用所选资料的实际入口，闹钟和倒计时交给 Android 系统时钟。原有 `/Mika` 前缀作为同一个本机入口的兼容写法。配置模型后，可把完整目标交给 AI Anywhere 的模型工具循环，使用本轮回执决定后续动作。任务中心展示 AI Anywhere 自己的任务。

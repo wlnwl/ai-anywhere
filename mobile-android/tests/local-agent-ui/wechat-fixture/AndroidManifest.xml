@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tencent.mm" android:versionCode="1" android:versionName="aia-isolated-wechat-fixture-1">
+  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
+  <!-- No network, accounts, contacts, storage, or real messaging implementation. -->
+  <application android:label="AI Anywhere 合成微信验收夹具" android:allowBackup="false">
+    <activity android:name="local.ai.anywhere.wechatfixture.FixtureActivity" android:exported="true" android:launchMode="singleTop">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+    <provider android:name="local.ai.anywhere.wechatfixture.FixtureProvider" android:authorities="com.tencent.mm.aia-isolated-fixture" android:exported="true"/>
+  </application>
+</manifest>

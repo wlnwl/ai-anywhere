@@ -148,6 +148,7 @@ final class LocalAgentCalendar {
         private final Event before;
         private final Times times;
         private boolean used;
+        private Followup followup;
         Prepared(CalendarRow calendar, String selection, String handle, Event before, String title, Times times) {
             this.calendar = calendar; selectedAtPrepare = selection; this.handle = handle;
             this.before = before; this.title = title; this.times = times;
@@ -195,10 +196,20 @@ final class LocalAgentCalendar {
                     return receipt("unknown", false, "写入已提交，但回读失败；请到系统日历核对，不要自动重试。", before, null, values);
                 }
                 boolean verified = values.matches(actual) && (before == null || Objects.equals(before.status, actual.status));
+                if (verified && before != null) followup = new Followup(actual, detail,
+                        "会议「" + label(actual.title, "无标题") + "」已改期至 " + display(actual.start, actual.end, actual.allDay, times.displayZone) + "。请留意新的时间。");
                 return receipt(verified ? (before == null ? "created" : "rescheduled") : "unknown", verified,
                         verified ? "系统日历回读已核对。" : "系统回读与请求不一致，未能确认成功；请查看实际记录，不要自动重试。", before, actual, values);
             }
         }
+        Followup followup() { return followup; }
+    }
+
+    /** Local only, created exclusively after a verified reschedule. Never serialized to model JSON. */
+    static final class Followup {
+        final Event event;
+        final String detail, body;
+        Followup(Event event, String detail, String body) { this.event = event; this.detail = detail; this.body = body; }
     }
 
     private String receipt(String status, boolean verified, String message, Event before, Event actual, Values wanted) throws Exception {

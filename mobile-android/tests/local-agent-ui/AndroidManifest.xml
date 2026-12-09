@@ -59,6 +59,8 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentNetworkSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated native network checks and model settings return"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPerformanceSmoke" android:targetPackage="local.ai.anywhere" android:label="Real two-point performance observations and model cancellation"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentReadinessSmoke" android:targetPackage="local.ai.anywhere" android:label="Ordinary Agent readiness, Settings return and runtime permission facts"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentWechatSmoke" android:targetPackage="local.ai.anywhere" android:label="Explicit single-recipient sender against isolated synthetic WeChat"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentWebSearchSmoke" android:targetPackage="local.ai.anywhere" android:label="Native browser search Intent capture without website access"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPhoneTasksSmoke" android:targetPackage="local.ai.anywhere" android:label="Standalone phone tasks without Mika, actual clock and app handoff"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentFileHandoffSmoke" android:targetPackage="local.ai.anywhere" android:label="Real SAF file selection and separate-UID temporary grants"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTextPreviewSmoke" android:targetPackage="local.ai.anywhere" android:label="Local plain text document preview"/>
@@ -73,4 +75,7 @@
     <instrumentation android:name="local.ai.anywhere.qa.MikaLocalReadIdentitySmoke" android:targetPackage="local.ai.anywhere.localagentqa" android:label="Independent UID Mika identity rejection QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentShortcutSmoke" android:targetPackage="local.ai.anywhere" android:label="Phone Agent launcher shortcut"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentSystemScreensSmoke" android:targetPackage="local.ai.anywhere" android:label="System settings destinations"/>
+    <instrumentation android:name="local.ai.anywhere.qa.NativeWorkspaceSmoke" android:targetPackage="local.ai.anywhere" android:label="Synthetic local mini-app and routine workspaces, menu and cancellation"/>
+    <instrumentation android:name="local.ai.anywhere.qa.AssistSummarySmoke" android:targetPackage="local.ai.anywhere" android:label="Explicit native visible-text summary against isolated TLS model"/>
+    <instrumentation android:name="local.ai.anywhere.qa.OfflineLinuxSmoke" android:targetPackage="local.ai.anywhere" android:label="Real WebView Python Node and per-chat persisted guest files"/>
 </manifest>

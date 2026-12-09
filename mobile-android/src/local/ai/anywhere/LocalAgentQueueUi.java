@@ -93,6 +93,8 @@ final class LocalAgentQueueUi {
     private void enqueue(String original,long draftRevision,DialogUi.Sheet sheet,Runnable after) {
         if(busy || !host.visible())return; String text=original.trim();
         if(text.isEmpty()){if(sheet!=null)sheet.setError("请输入要加入队列的文字。");return;}
+        if(PhoneWebSearch.recognizes(text)){String why="网页搜索需要你亲自发送，不加入自动打开外部应用的队列。原文字保留。";if(sheet!=null)sheet.setError(why);else host.notice(why,false);return;}
+        if(PhoneMessageRequest.recognizes(text)){String why="通信应用发送需要你在当前输入框亲自提交，不加入自动执行队列。原文字保留。";if(sheet!=null)sheet.setError(why);else host.notice(why,false);return;}
         if(LocalAgentPhoneTask.goal(text)!=null){String why="手机任务快捷命令请在当前对话中确认，不从队列自动执行。目标已保留。";if(sheet!=null)sheet.setError(why);else host.notice(why,false);return;}
         LocalAgentFileQuery.Request fileRequest = LocalAgentFileQuery.parse(text);
         if(fileRequest != null && fileRequest.explicit){String why="文件快捷命令请在当前对话中亲自选取文件，不加入队列。";if(sheet!=null)sheet.setError(why);else host.notice(why,false);return;}

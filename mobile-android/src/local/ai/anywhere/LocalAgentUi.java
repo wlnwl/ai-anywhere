@@ -136,11 +136,18 @@ final class LocalAgentUi {
         showChat();
     }
 
-    void openWithDraft(String text) {
+    void openLinux() {openLinuxCommand("");}
+    void openLinuxCommand(String command) {open(); if(dialog!=null && !sessionId.isEmpty())activity.workspaces.linux.open("local:"+sessionId,command);}
+    void openWithDraft(String text) {openResearchDraft(text,null);}
+    void openFollowupDraft(String text,Runnable accepted) { openDraft(text,null,accepted); }
+    void openResearchDraft(String text, LocalAgentImage.Attachment attachment) {openDraft(text,attachment,null);}
+    private void openDraft(String text, LocalAgentImage.Attachment attachment, Runnable accepted) {
         if (text == null || text.trim().isEmpty()) { open(); return; }
         Runnable accept = () -> {
             stopRun(false); save(); dismissChat(); load("");
             put(session, "draft", text); save(); showChat();
+            if(attachment!=null)showImage(attachment);
+            if(accepted!=null)accepted.run();
         };
         if (!running) { accept.run(); return; }
         DialogUi.Sheet confirm = sheet("手机 Agent", "打开分享内容？", "当前任务仍在执行。停止后会新建本机对话；原对话和草稿会保留，分享内容不会自动发送。");
@@ -162,7 +169,7 @@ final class LocalAgentUi {
             stopRun(false);
             if (!save(true)) { banner("原对话未能保存，没有开始新任务。请重试。", true); return; }
             dismissChat(); load(""); put(session, "draft", command); save(); showChat();
-            send();
+            send(false);
         };
         if (!running && !center.isRunning(sessionId)) { execute.run(); return; }
         DialogUi.Sheet confirm = sheet("手机任务", "当前手机任务仍在运行", "新目标保留在原对话。停止当前任务后，会新建本机对话执行这个目标；原记录与文字草稿保留。");
@@ -291,7 +298,40 @@ final class LocalAgentUi {
     }
 
     private void send() {
+        send(true);
+    }
+    private void send(boolean human) {
         if(input==null)return;
+        String original = input.getText().toString();
+        if (NativeWorkspaces.matches(original)) {
+            if(!human || queueUi.queueing()) {banner("请从当前对话打开本机工具",false);return;}
+            if(!canStartPhoneAction())return;
+            String id=sessionId; Dialog owner=dialog;
+            activity.workspaces.handle(original,"local:"+id,()->dialog==owner && owner.isShowing() && id.equals(sessionId) && !running, result->{
+                addRow("user",original);addRow("status",result);
+                if(input!=null && original.equals(input.getText().toString()))input.setText("");
+                save();render();banner(result,false);
+            });return;
+        }
+        if (PhoneWebSearch.recognizes(original)) {
+            if (!human || queueUi.queueing()) { banner("网页搜索只由你在当前输入框亲自发送，不从自动任务或队列打开外部应用。原草稿保留。", false); return; }
+            if (!canStartPhoneAction()) return;
+            openHumanWebSearch(original);
+            return;
+        }
+        if (PhoneMessageRequest.recognizes(original)) {
+            if (!human || queueUi.queueing()) { banner("通信应用发送只能由你在当前输入框亲自按发送，不从自动接续或队列执行。目标仍保留在草稿。", false); return; }
+            if (!canStartPhoneAction()) return;
+            Dialog owner = dialog; String id = sessionId;
+            activity.wechatMessages.fromComposer(original, owner, () -> dialog == owner && owner.isShowing()
+                    && id.equals(sessionId) && !id.equals(deletingSession) && !running, result -> {
+                addRow("user", original); addRow("status", result.text);
+                if (result.status == WechatMessageAccessibilityService.Status.SENT_IN_UI && input != null
+                        && original.equals(input.getText().toString())) input.setText("");
+                save(); render(); banner(result.text, result.status != WechatMessageAccessibilityService.Status.SENT_IN_UI);
+            });
+            return;
+        }
         String draft = input.getText().toString().trim();
         String goal = LocalAgentPhoneTask.goal(draft);
         String text = taskText(draft);
@@ -335,6 +375,13 @@ final class LocalAgentUi {
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
     private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+        if(NativeWorkspaces.matches(draft)) {banner("请从当前对话打开本机工具，草稿已保留。",false);return false;}
+        if (PhoneWebSearch.recognizes(draft)) {
+            banner("网页搜索不从自动任务或队列开始。请在当前输入框亲自发送，原目标保留。", false); return false;
+        }
+        if (PhoneMessageRequest.recognizes(draft)) {
+            banner("通信应用发送不从任务恢复或队列开始，也不会交给模型执行。请在当前输入框亲自发送。", false); return false;
+        }
         if (claim != null && LocalAgentPhoneTask.goal(draft) != null) {
             banner("手机任务快捷命令需在当前对话中确认，未从队列自动执行；原目标仍保留。", false); return false;
         }
@@ -633,18 +680,36 @@ final class LocalAgentUi {
             sheet.dismiss(); activity.openProcessSettings();
         }));
         sheet.content.addView(activity.popupUi.actionLink("手机 Agent 自检", "查看实际权限、配置与未验证项，进入对应设置后重查", () -> { sheet.dismiss(); openReadiness(); }));
+        sheet.content.addView(activity.popupUi.actionLink("微信发消息", "使用通信应用服务或已有微信专用服务；输入“给张三发微信说我六点到”", () -> {
+            sheet.dismiss(); Dialog owner = dialog; String id = sessionId;
+            activity.wechatMessages.showSetup(owner, () -> dialog == owner && owner.isShowing() && id.equals(sessionId));
+        }));
+        sheet.content.addView(activity.popupUi.actionLink("通信应用发消息", "QQ 或其他应用：用应用名给联系人发消息说正文；界面无法核对时停止", () -> {
+            sheet.dismiss(); Dialog owner = dialog; String id = sessionId;
+            activity.wechatMessages.showGeneralSetup(owner, () -> dialog == owner && owner.isShowing() && id.equals(sessionId));
+        }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
         sheet.content.addView(activity.popupUi.actionLink("性能短时复查", "将 /手机 性能复查 填入草稿；发送后比较约 3 秒内的实际变化", () -> { sheet.dismiss(); fill("/手机 性能复查"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
         sheet.content.addView(activity.popupUi.actionLink("系统设置", "打开声音、省电模式、日期和时间等页面", () -> { sheet.dismiss(); openSystemScreens(); }));
         sheet.content.addView(activity.popupUi.actionLink("手机任务中心", "查看 AI Anywhere 正在处理、可继续和等待确认的本机任务", () -> { sheet.dismiss(); openTaskCenter(); }));
+        sheet.content.addView(activity.popupUi.actionLink("助理与研究", "从当前屏幕或选定网页、PDF 开始", ()->{sheet.dismiss();activity.workspaces.assist.open();}));
+        sheet.content.addView(activity.popupUi.actionLink("文件与媒体制作", "制作会议纪要、Excel、图片或视频", ()->{sheet.dismiss();activity.workspaces.media.open();}));
+        sheet.content.addView(activity.popupUi.actionLink("对话 Linux 沙箱", "此对话的离线工作区", ()->{sheet.dismiss();activity.workspaces.linux.open("local:"+sessionId,"");}));
+        sheet.content.addView(activity.popupUi.actionLink("电话和手机数据", "SIM 拨号、跟进草稿和限时勿扰", ()->{sheet.dismiss();activity.workspaces.phone.open();}));
+        sheet.content.addView(activity.popupUi.actionLink("应用内页面导航", "在指定应用打开设置、收藏等普通页面", ()->{sheet.dismiss();activity.workspaces.navigation.open();}));
+        sheet.content.addView(activity.popupUi.actionLink("每日应用签到", "选择应用与时间，查看每个应用的签到回执", ()->{sheet.dismiss();activity.workspaces.checkins.open();}));
+        sheet.content.addView(activity.popupUi.actionLink("本机小工具", "喝水记录、自建表单与价格提醒", ()->{sheet.dismiss();activity.workspaces.minis.open();}));
         sheet.content.addView(activity.popupUi.actionLink("手机应用", "离线查找、打开应用，或预览后交接文字与 HTTPS 链接", () -> { sheet.dismiss(); appsUi.open(); }));
         sheet.content.addView(activity.popupUi.actionLink("分享或打开文件", "只选一个本机文件，核对目标与真实类型后交接", () -> { sheet.dismiss(); openFileActions(); }));
         sheet.content.addView(activity.popupUi.actionLink("查看文本或日志", "本机预览，选中的摘录追加到草稿后再决定是否发送", () -> { sheet.dismiss(); openTextPreview(); }));
         sheet.content.addView(activity.popupUi.actionLink("媒体播放", "控制当前播放器，查看媒体音量", () -> { sheet.dismiss(); LocalAgentMedia.show(activity); }));
         sheet.content.addView(activity.popupUi.actionLink("浏览网页", "在可见的网页中阅读，并选择带回聊天的正文", () -> {
             sheet.dismiss(); new LocalAgentBrowser(activity).open("", this::openWithDraft);
+        }));
+        sheet.content.addView(activity.popupUi.actionLink("网页搜索", "用默认浏览器搜索；无需模型，搜索词只交给必应网页", () -> {
+            sheet.dismiss(); openWebSearchForm();
         }));
         sheet.content.addView(activity.popupUi.actionLink("阅读 PDF", "预览并选择最多 4 页，在同一条消息中比较或提问", () -> {
             sheet.dismiss(); openPdf();
@@ -672,6 +737,29 @@ final class LocalAgentUi {
         }
         menu.setSecondary("关闭", menu::dismiss);
         menu.show();
+    }
+    private void openWebSearchForm() {
+        if (!canStartPhoneAction()) return;
+        Dialog owner = dialog; String id = sessionId;
+        DialogUi.Sheet form = sheet("设备工具", "网页搜索", "搜索词将交给系统浏览器打开必应；不会发给聊天模型。原对话草稿不变。");
+        EditText keyword = activity.popupUi.field("网页搜索关键词", "", false);
+        keyword.setContentDescription("网页搜索关键词"); form.content.addView(keyword);
+        form.setPrimary("在浏览器中搜索", () -> {
+            if (dialog != owner || !id.equals(sessionId) || !activity.foreground) { form.dismiss(); return; }
+            String command = "网页搜索 " + keyword.getText().toString();
+            try { PhoneWebSearch.parse(command); }
+            catch (IllegalArgumentException invalid) { form.setError(invalid.getMessage()); return; }
+            form.dismiss(); openHumanWebSearch(command);
+        });
+        form.setSecondary("取消", form::dismiss); form.show();
+    }
+    private void openHumanWebSearch(String command) {
+        Dialog owner = dialog; String id = sessionId; boolean[] recorded = {false};
+        activity.phoneWebSearch.fromComposer(command, owner, () -> dialog == owner && owner.isShowing()
+                && id.equals(sessionId) && !id.equals(deletingSession), result -> {
+            if (!recorded[0]) { recorded[0] = true; addRow("user", command); }
+            addRow("status", result); save(); render(); banner(result, false);
+        });
     }
 
     private void openNetwork() {
@@ -1112,7 +1200,7 @@ final class LocalAgentUi {
         DialogUi.Sheet sheet = activity.popupUi.create(eyebrow, title, description); sheets.add(sheet);
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
-    private void closeSheets() { readinessUi.close(); fileShareUi.close(); if(textPreview!=null)textPreview.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
+    private void closeSheets() { activity.phoneWebSearch.cancelOwner(dialog); activity.wechatMessages.cancelOwner(dialog); readinessUi.close(); fileShareUi.close(); if(textPreview!=null)textPreview.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
     private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); readinessUi.pause(); fileShareUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }

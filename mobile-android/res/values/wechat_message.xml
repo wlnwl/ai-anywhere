@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wechat_message_service">AI Anywhere 微信发消息</string>
+    <string name="wechat_message_description">在 AI Anywhere 聊天中发出指令时，查找你点名的微信联系人，核对聊天对象并发送你写的文字。服务仅在这项任务期间操作微信。你可以随时在这里关闭。</string>
+    <string name="chat_message_service">AI Anywhere 通信应用发消息</string>
+    <string name="chat_message_description">在 AI Anywhere 聊天中写明应用、联系人和正文后，服务操作该应用可见的搜索、联系人和聊天界面，核对收件人后发送这条文字。发送结果可在原对话查看。你可以随时在这里停用。</string>
+</resources>

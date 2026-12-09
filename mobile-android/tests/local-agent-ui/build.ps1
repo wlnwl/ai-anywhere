@@ -14,6 +14,7 @@ function Checked([string]$Command,[string[]]$Arguments){& $Command @Arguments;if
 Push-Location $output
 try {
     $allSources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.java' -File | ForEach-Object FullName)
+    $allSources += Join-Path $PSScriptRoot '../NativeWorkspaceSmoke.java'
     Checked "$Jdk/bin/javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',$android,'-d',$classes) + $allSources)
     $assets = New-Item -ItemType Directory -Force (Join-Path $output 'assets')
     $tls = Join-Path $assets 'loopback-test.p12'

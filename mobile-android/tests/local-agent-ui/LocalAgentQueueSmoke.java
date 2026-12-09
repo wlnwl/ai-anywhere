@@ -75,7 +75,7 @@ public final class LocalAgentQueueSmoke extends Instrumentation {
                 prebound=tls.getServerSocketFactory().createServerSocket();prebound.setReuseAddress(true);
                 prebound.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),savedPort));
             }
-            activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName("local.ai.anywhere","local.ai.anywhere.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName("local.ai.anywhere","local.ai.anywhere.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             waitForIdleSync();final Activity app=activity;
             require(!(Boolean)field(app,"ready")&&((String)field(app,"server")).isEmpty(),"unconnected test app required");
             local=field(app,"localAgentUi");final Object chat=local;credentials=field(chat,"credentials");

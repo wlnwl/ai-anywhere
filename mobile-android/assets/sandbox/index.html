@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self'; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>本机离线沙箱</title><link rel="stylesheet" href="sandbox.css"></head>
+<body><main><header><span class="eyebrow">本对话独立工作区</span><h1>离线 Linux 沙箱</h1><p>Python、Node.js 和 sh 在虚拟机内运行，没有网络或手机应用接口。只保存 <code>/work</code> 中的文件。</p></header>
+<section><div id="status" role="status">正在启动离线系统…</div><p id="saved">正在读取本对话的保存版本。</p>
+<label for="command">命令</label><textarea id="command" rows="5" spellcheck="false" placeholder="python3 -c 'print(6 * 7)'" maxlength="16000"></textarea>
+<div class="actions"><button id="run" disabled>执行并保存</button><button id="stop" class="secondary">停止</button><button id="restart" class="secondary" disabled>重新启动</button></div>
+<div class="examples"><button data-command="python3 -c 'import sys; print(sys.version); print(sum(range(100)))'">Python 示例</button><button data-command="node -e 'console.log(process.version); console.log(6*7)'">Node 示例</button><button data-command="printf 'hello\n' > hello.txt; ls -l; cat hello.txt">文件示例</button></div>
+<label for="import">导入一个文件到 /work（仅本机，最多 16 MiB）</label><input id="import" type="file"><p class="hint">导入会按原文件名保存；同名文件将替换。导出使用上方应用的「导出工作区」按钮，得到 workspace.tar。</p>
+<p class="hint">每条命令最多 120 秒；完成后保存本对话的工作文件（最多 32 MiB、4096 项）。离开页面会停止虚拟机，未完成的修改不保存。网页片段中的命令只填入输入框，不自动执行。</p></section>
+<section><h2>实际输出</h2><pre id="output" tabindex="0" aria-live="polite"></pre></section>
+<details><summary>运行范围与开源来源</summary><p>虚拟机内的 root 仅属于隔离客体，不是手机 Root。当前对话与其他对话使用不同的网页存储域。清除应用数据或删除浏览器存储会移除保存文件。内存、已安装临时软件及后台进程不持久化。</p><a href="licenses.txt">来源与许可证</a></details></main>
+<script src="libv86.js"></script><script src="machine.js"></script><script src="sandbox.js"></script></body></html>

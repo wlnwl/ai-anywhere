@@ -7,6 +7,7 @@ import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.CheckBox;
 import android.view.View;
 import java.util.HashMap;
 import java.util.List;
@@ -20,13 +21,15 @@ final class LocalAgentCalendarUi {
     private final MainActivity activity;
     private volatile Turn turn;
     private Request pending;
+    private CalendarFollowup followup;
     private final Map<Integer, Request> permissions = new HashMap<>();
 
     private static final class Turn {
         final LocalAgentCalendar calendar;
         volatile boolean closed;
         LocalAgentCalendar.CalendarChoice choice;
-        Turn(MainActivity activity) { calendar = new LocalAgentCalendar(activity); }
+        final boolean followupRequested;
+        Turn(MainActivity activity, String userText) { calendar = new LocalAgentCalendar(activity); followupRequested = CalendarFollowup.requested(userText); }
         void close() { closed = true; calendar.close(); }
     }
     private static final class Request {
@@ -38,21 +41,25 @@ final class LocalAgentCalendarUi {
         AlertDialog dialog;
         String permission;
         boolean permissionReturned;
+        boolean notifyAttendees;
         Request(Turn turn, LocalAgentRunner.Cancellation cancel) { this.turn = turn; this.cancel = cancel; }
     }
     LocalAgentCalendarUi(MainActivity activity) { this.activity = activity; }
-    void beginTurn() {
-        Turn previous = turn; if (previous != null) previous.close(); turn = new Turn(activity);
-        activity.runOnUiThread(() -> { if (pending != null && pending.turn == previous) finish(pending, false); });
+    void beginTurn() { beginTurn(""); }
+    void beginTurn(String userText) {
+        Turn previous = turn; if (previous != null) previous.close(); turn = new Turn(activity, userText);
+        activity.runOnUiThread(() -> { if (pending != null && pending.turn == previous) finish(pending, false); if (followup != null) { followup.close(); followup = null; } });
     }
     void close() {
         if (turn != null) turn.close();
-        activity.runOnUiThread(() -> { if (pending != null) finish(pending, false); permissions.clear(); });
+        activity.runOnUiThread(() -> { if (pending != null) finish(pending, false); permissions.clear(); if (followup != null) { followup.close(); followup = null; } });
     }
     void resume() {
+        if (followup != null) followup.resume();
         if (pending != null && pending.permissionReturned) settlePermission(pending);
     }
     boolean onRequestPermissionsResult(int requestCode, String[] requested, int[] grants) {
+        if (followup != null && followup.onRequestPermissionsResult(requestCode)) return true;
         Request request = permissions.remove(requestCode);
         if (request == null) return false;
         request.permissionReturned = true;
@@ -86,10 +93,17 @@ final class LocalAgentCalendarUi {
         requireCurrent(owner, cancellation);
         Request confirm = new Request(owner, cancellation);
         boolean approved = await(confirm, () -> {
-            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(creating ? "确认创建日程？" : "确认日程改期？")
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(creating ? "确认创建日程？" : "确认日程改期？")
                     .setMessage(prepared.detail + "\n\n确认后将直接写入所选系统日历；回执及事件内容会发给本轮模型。")
                     .setNegativeButton("取消", (d, which) -> finish(confirm, false))
-                    .setPositiveButton(creating ? "创建日程" : "确认改期", (d, which) -> permit(confirm, Manifest.permission.WRITE_CALENDAR)).create();
+                    .setPositiveButton(creating ? "创建日程" : "确认改期", (d, which) -> permit(confirm, Manifest.permission.WRITE_CALENDAR));
+            if (!creating) {
+                CheckBox notify = new CheckBox(activity); notify.setText("改期成功后，逐一预览参会人的短信草稿"); notify.setChecked(owner.followupRequested);
+                confirm.notifyAttendees = owner.followupRequested;
+                notify.setOnCheckedChangeListener((button, checked) -> confirm.notifyAttendees = checked);
+                builder.setView(notify);
+            }
+            AlertDialog dialog = builder.create();
             show(confirm, dialog);
         });
         if (!approved) return "已取消或未取得写入日历权限，未执行本次日程写入。";
@@ -97,7 +111,25 @@ final class LocalAgentCalendarUi {
         if (!activity.foreground || !granted(Manifest.permission.WRITE_CALENDAR)) return "当前未处于已授权的前台对话，未执行日程写入。";
         // Prepared checks the original event immediately before writing and reads back the result.
         // Do not discard a completed provider receipt merely because cancellation raced the write.
-        return prepared.execute(cancellation);
+        String receipt = prepared.execute(cancellation);
+        LocalAgentCalendar.Followup invitation = prepared.followup();
+        if (!confirm.notifyAttendees || invitation == null || owner != turn || owner.closed || cancellation.isCancelled()) return receipt;
+        // Calendar already committed. A cancelled SMS follow-up must not erase its true receipt.
+        CountDownLatch done = new CountDownLatch(1); String[] note = {"日程改期已完成；短信跟进已关闭，未确认任何实际发送。"};
+        CalendarFollowup[] active = new CalendarFollowup[1];
+        cancellation.onCancel(() -> {
+            done.countDown(); activity.runOnUiThread(() -> { if (active[0] != null) active[0].close(); });
+        });
+        activity.runOnUiThread(() -> {
+            if (owner != turn || owner.closed || cancellation.isCancelled() || !activity.foreground) { done.countDown(); return; }
+            active[0] = new CalendarFollowup(activity, invitation, () -> owner == turn && !owner.closed && !cancellation.isCancelled(), status -> {
+                note[0] = status; if (followup == active[0]) followup = null; done.countDown();
+            }); followup = active[0]; followup.open();
+        });
+        try { done.await(); }
+        catch (InterruptedException cancelled) { activity.runOnUiThread(() -> { if (active[0] != null) active[0].close(); }); Thread.currentThread().interrupt(); }
+        finally { cancellation.onCancel(null); }
+        return new JSONObject(receipt).put("local_sms_followup", note[0]).toString();
     }
     private String choose(Turn owner, LocalAgentRunner.Cancellation cancellation) throws Exception {
         if (!granted(Manifest.permission.READ_CALENDAR)) {
