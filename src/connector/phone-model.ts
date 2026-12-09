@@ -119,6 +119,35 @@ const roleFile = [
 const agySettings = { toolPermission: 'strict', allowNonWorkspaceAccess: false, permissions: { allow: [], ask: [],
   deny: ['command', 'unsandboxed', 'read_file', 'write_file', 'read_url', 'execute_url', 'download_url', 'mcp'].map(kind => kind + '(*)') } };
 
+// These are local configuration queries with no phone content and no model turn. Fail closed on older CLIs.
+export async function verifyPhoneModelIsolation(guardName: string, guard: string, query: (command: string) => Promise<string>) {
+  const inspect = async (command: string) => {
+    const start = Date.now();
+    try {
+      return JSON.parse(await query(command));
+    } catch (error) {
+      const cause = error as { killed?: boolean; code?: string };
+      const code = cause.killed || cause.code === 'ETIMEDOUT' ? 'phone_model_timeout' : 'phone_model_runtime_unsupported';
+      console.warn(`[phone-model] agy /${command} ${code} (${Date.now() - start}ms)`);
+      throw new Error(code);
+    }
+  };
+  const checks = await Promise.allSettled([inspect('hooks'), inspect('agents'), inspect('config')]);
+  const [hooks, agents, config] = checks.map(check => {
+    if (check.status === 'rejected') throw check.reason;
+    return check.value;
+  });
+  const guardLoaded = Array.isArray(hooks.command?.data?.hooks) && hooks.command.data.hooks.some((hook: JsonObject) =>
+    hook.name === guardName && hook.enabled === true && Array.isArray(hook.actions) && hook.actions.some(action =>
+      action.event === 'PreToolUse' && action.matcher === '*' && action.type === 'command' && action.command === guard));
+  const roleLoaded = agents.response?.split(/\r?\n/).includes(agyRole) === true;
+  const strict = config.response?.split(/\r?\n/).includes('toolPermission\tstrict') === true;
+  if (!guardLoaded || !roleLoaded || !strict) {
+    console.warn(`[phone-model] agy isolation check (hook=${guardLoaded}, role=${roleLoaded}, strict=${strict})`);
+    throw new Error('phone_model_runtime_unsupported');
+  }
+}
+
 async function sampleAgy(bin: string, model: string, prompt: string, cwd: string, appDataDir?: string) {
   const customizations = join(cwd, '.agents');
   await mkdir(join(customizations, 'agents'), { recursive: true });
@@ -141,17 +170,8 @@ async function sampleAgy(bin: string, model: string, prompt: string, cwd: string
   const args = [...(appDataDir ? ['--app-data-dir', appDataDir] : []), '--mode', 'plan', '--sandbox',
     '--settings', JSON.stringify({ ...agySettings, trustedWorkspaces: [cwd] })];
   const options = { cwd, windowsHide: true, env: publicationEnvironment(), encoding: 'utf8' as const, maxBuffer: 4 * 1024 * 1024 };
-  // These are local configuration queries with no phone content and no model turn. Fail closed on older CLIs.
-  const inspect = async (command: string) => JSON.parse((await run(exe,
-    [...args, '--output-format', 'json', '-p', '/' + command], { ...options, timeout: 20_000 })).stdout);
-  const [hooks, agents, config] = await Promise.all([inspect('hooks'), inspect('agents'), inspect('config')])
-    .catch(() => { throw new Error('phone_model_runtime_unsupported'); });
-  if (!Array.isArray(hooks.command?.data?.hooks) || !hooks.command.data.hooks.some((hook: JsonObject) =>
-    hook.name === guardName && hook.enabled === true && Array.isArray(hook.actions) && hook.actions.some(action =>
-      action.event === 'PreToolUse' && action.matcher === '*' && action.type === 'command' && action.command === guard)) ||
-    !agents.response?.split(/\r?\n/).includes(agyRole) || !config.response?.split(/\r?\n/).includes('toolPermission\tstrict')) {
-    throw new Error('phone_model_runtime_unsupported');
-  }
+  await verifyPhoneModelIsolation(guardName, guard, async command =>
+    (await run(exe, [...args, '--output-format', 'json', '-p', '/' + command], { ...options, timeout: 32_000 })).stdout);
   const proc = run(exe, [...args, '--agent', agyRole, '--model', model, '--disable-slash-commands', '--print-timeout', '65s',
     '--input-format', 'stream-json', '--output-format', 'stream-json'], { ...options, timeout: 72_000 });
   proc.child.stdin?.on('error', () => {});

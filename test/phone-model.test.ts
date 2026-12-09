@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PhoneModel } from '../src/connector/phone-model.js';
+import { PhoneModel, verifyPhoneModelIsolation } from '../src/connector/phone-model.js';
 
 const models = async () => [{ id: 'local-model', label: 'Local model' }];
 const clock = { type: 'function', function: { name: 'read_clock', parameters: {
@@ -50,4 +50,24 @@ test('unlisted models and unsupported image messages never reach the runtime', a
 test('an unavailable agy cannot silently fall back to a desktop agent', async () => {
   const channel = new PhoneModel('antigravity', 'aia-missing-agy-' + process.pid, models);
   await assert.rejects(channel.complete(request), /phone_model_runtime_unsupported/);
+});
+
+test('agy distinguishes a timed-out inspection from missing safeguards and drains all inspectors', async () => {
+  const rows: Record<string, unknown> = {
+    hooks: { command: { data: { hooks: [{ name: 'test-guard', enabled: true, actions: [
+      { event: 'PreToolUse', matcher: '*', type: 'command', command: 'test-command' },
+    ] }] } } },
+    agents: { response: 'aia-phone-model' }, config: { response: 'toolPermission\tstrict' },
+  };
+  const verify = (read: (command: string) => Promise<string>) => verifyPhoneModelIsolation('test-guard', 'test-command', read);
+  await verify(async name => JSON.stringify(rows[name]));
+  let finished = false;
+  await assert.rejects(verify(async name => {
+    if (name === 'hooks') throw Object.assign(new Error('test timeout'), { killed: true });
+    if (name === 'config') { await new Promise(resolve => setTimeout(resolve, 5)); finished = true; }
+    return JSON.stringify(rows[name]);
+  }), /phone_model_timeout/);
+  assert.equal(finished, true);
+  rows.config = { response: 'toolPermission\talways-proceed' };
+  await assert.rejects(verify(async name => JSON.stringify(rows[name])), /phone_model_runtime_unsupported/);
 });
