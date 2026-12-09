@@ -79,10 +79,13 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 return menu;
             });
             String initialId = (String) field(chat, "sessionId");
-            sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
-            waitForIdleSync();
-            require(!actions.isShowing() && ((Dialog) field(chat, "dialog")).isShowing()
-                    && initialId.equals(field(chat, "sessionId")), "back dismisses only the menu and keeps the conversation");
+            Dialog conversation = (Dialog) field(chat, "dialog");
+            awaitUi(() -> actions.getWindow().getDecorView().hasWindowFocus(), "chat menu receives window focus before back");
+            require(getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK),
+                    "system accepts back with the chat menu focused");
+            awaitUi(() -> !actions.isShowing() && conversation.isShowing() && conversation.getWindow().getDecorView().hasWindowFocus(),
+                    "back dismisses the menu and returns focus to the conversation");
+            require(conversation == field(chat, "dialog") && initialId.equals(field(chat, "sessionId")), "back keeps the original conversation");
             ui(() -> {
                 Dialog menu = openChatActions(chat);
                 View newChat = find(menu.getWindow().getDecorView(), "新建");
@@ -738,6 +741,11 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         runOnMainSync(() -> { try { value[0] = action.call(); } catch (Exception failure) { error[0] = failure; } });
         if (error[0] != null) throw error[0];
         @SuppressWarnings("unchecked") T result = (T) value[0]; return result;
+    }
+    private void awaitUi(Callable<Boolean> condition, String description) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        while (!ui(condition) && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+        require(ui(condition), description);
     }
     private static View find(View view, String label) {
         if (view.getContentDescription() != null && label.contentEquals(view.getContentDescription())) return view;
