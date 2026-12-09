@@ -564,7 +564,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, nativeWorkspace, coordinatorRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');
@@ -660,12 +660,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               data = sharedFiles.handle(action, payload);
               changed = action !== 'collab.files.list';
             } else if (['collab.createProject', 'collab.createWorkspace', 'collab.saveBot', 'collab.removeBot', 'collab.configureMember', 'collab.configureReview', 'collab.configureCoordinator', 'collab.configureRoomResponders', 'collab.addTask', 'collab.addWorkflow', 'collab.addPlan', 'collab.retryTask', 'collab.decideApproval'].includes(action)) {
-              if (meta.account?.role !== 'owner' && (action === 'collab.saveBot' || action === 'collab.removeBot' || action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
+              const templatedProject = action === 'collab.createProject' && payload.roomTemplate !== undefined;
+              if (meta.account?.role !== 'owner' && (templatedProject || action === 'collab.saveBot' || action === 'collab.removeBot' || action === 'collab.configureCoordinator' || action === 'collab.configureRoomResponders' ||
                   (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
               data = board.edit(action, payload, approvedIdentityForRoute,
-                action === 'collab.createWorkspace' || action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog(payload.projectId) : [],
+                templatedProject || action === 'collab.createWorkspace' || action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog(payload.projectId) : [],
                 meta.account?.accountId ?? meta.device.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');

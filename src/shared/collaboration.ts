@@ -94,6 +94,9 @@ export type CollabTask = {
   roomProgress?: { claimedAt: number; events: Array<{ kind: RoomReplyMilestone; at: number }> };
   roomAgentName?: string;
   roomBotId?: string;
+  roomWorkerBotIds?: string[];
+  roomSummaryTaskIds?: string[];
+  roomDispatchIssue?: 'collab_room_busy' | 'collab_room_worker_unavailable' | 'collab_room_invalid_assignment';
   botModel?: string;
   botReasoningEffort?: string;
   roomParentTaskId?: string;
@@ -146,6 +149,7 @@ export type CollabProject = {
   members: CollabMember[];
   workspaces?: ProjectWorkspace[];
   bots?: ProjectBot[];
+  coordinatorRoom?: { leadBotId: string; workerBotIds: string[] };
   roomResponderIds?: string[];
   roomMessages?: CollabRoomMessage[];
   publications?: CollabPublication[];

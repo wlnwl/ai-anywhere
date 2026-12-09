@@ -1,22 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { historyItems } from './history-utils';
+import { historyItems, type CodexItemsView } from './history-utils';
 import type { HistoryPage, Session } from './app-types';
 import type { BridgeRequest } from './bridge-request-manager';
 import { t } from './i18n';
 
-export async function findInChat(request: BridgeRequest, id: string, query: string, signal: AbortSignal) {
+export async function findInChat(request: BridgeRequest, id: string, query: string, signal: AbortSignal, itemsView?: CodexItemsView) {
   signal.throwIfAborted();
   let cursor: string | null = null;
   const seen = new Set<string>();
   do {
     const page: HistoryPage = await request<HistoryPage>(
       'session.turns.list',
-      { threadId: id, mode: 'conversation', cursor, limit: 24 },
+      { threadId: id, mode: 'conversation', cursor, limit: 24, ...(itemsView && { itemsView }) },
       { signal, timeoutMs: 20000 },
     );
     signal.throwIfAborted();
     for (const item of historyItems(page.turns, page.source)) {
-      if (item.kind !== 'user' && item.kind !== 'assistant') continue;
+      if (item.kind !== 'user' && item.kind !== 'assistant' && !(itemsView === 'full' && item.kind === 'progress')) continue;
       const at = item.text.toLocaleLowerCase().indexOf(query);
       if (at >= 0) return item.text.slice(Math.max(0, at - 20), at + query.length + 54);
     }
@@ -31,11 +31,13 @@ export function SessionTextSearch({
   request,
   sessions,
   query,
+  itemsView,
   select,
 }: {
   request: BridgeRequest;
   sessions: Session[];
   query: string;
+  itemsView?: CodexItemsView;
   select(session: Session): void;
 }) {
   const [hits, setHits] = useState<{ session: Session; excerpt: string }[]>([]);
@@ -62,7 +64,7 @@ export function SessionTextSearch({
       for (const session of sessions) {
         if (controller.signal.aborted) break;
         try {
-          const excerpt = await findInChat(request, session.id, term, controller.signal);
+          const excerpt = await findInChat(request, session.id, term, controller.signal, itemsView);
           if (excerpt && !controller.signal.aborted) setHits((items) => [...items, { session, excerpt }]);
         } catch {
           if (!controller.signal.aborted) info.missing++;

@@ -86,6 +86,7 @@ import { RunDetailsSheet } from '../web/src/live-activity.js';
 import {
   appendUniqueTimelineError,
   appendStreamedMessageText,
+  StreamedMessageText,
   attachLatestAssistantFileChanges,
   historyFingerprint,
   historyItems,
@@ -2380,6 +2381,12 @@ test('live progress preserves app-server agent message boundaries', () => {
   assert.equal(appendStreamedMessageText('第一段', '第二段', true), '第一段\n\n第二段');
   assert.equal(appendStreamedMessageText('第一段\n', '\n第二段', true), '第一段\n\n第二段');
   assert.equal(appendStreamedMessageText('同一', '条消息', false), '同一条消息');
+  const stream = new StreamedMessageText();
+  stream.update('summary:0', 'Read', false);
+  stream.update('summary:1', 'Verify', false);
+  assert.equal(stream.update('summary:0', 'Reading files.', true), 'Reading files.\n\nVerify');
+  stream.update('message:c', 'Next', false);
+  assert.equal(stream.update('message:c', 'Next step.', true), 'Reading files.\n\nVerify\n\nNext step.');
 });
 
 test('app-server progress deltas expose their item identity', async () => {

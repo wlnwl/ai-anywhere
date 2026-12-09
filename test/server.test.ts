@@ -8,6 +8,7 @@ import test from 'node:test';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
 import { AgentChannels } from '../src/server/agent-channels.js';
+import type { CollabProject } from '../src/shared/collaboration.js';
 import { createBridgeServer, internals as serverInternals } from '../src/server/server.js';
 import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof } from '../src/shared/auth.js';
 import { createDeviceAuthProof, createDeviceIdentity, type DeviceIdentity } from '../src/shared/device-auth.js';
@@ -183,6 +184,60 @@ function rpc(socket: WebSocket, action: string, payload = {}) {
     socket.send(JSON.stringify({ type: 'relay.request', requestId, action, payload }));
   });
 }
+
+test('a member gives the coordinator a goal and receives a single summary through one shared API channel', { timeout: 15_000 }, async t => {
+  const goal = '根据周五发布、周四冻结代码这两条信息，整理发布清单。';
+  const replies = ['@[执行 Bot] 整理冻结和发布的顺序。', '周四冻结代码，周五发布。', '发布清单：周四冻结代码，周五发布。'];
+  const prompts: string[] = [];
+  const channels = new AgentChannels(null, { fetch: async (_url, init) => {
+    const prompt = JSON.parse(String(init?.body)).messages.at(-1).content;
+    const content = replies[prompts.length];
+    prompts.push(prompt);
+    assert.ok(content, 'one coordinator turn, one delegated turn and one summary');
+    return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+  } });
+  const relay = createBridgeServer({ connectorToken: TOKEN, requireAccount: true, agentChannels: channels });
+  t.after(() => relay.close());
+  const { port } = await relay.listen(0, '127.0.0.1');
+  const connect = (identity = createDeviceIdentity(), preapprove = true) => authenticateSocket({
+    url: 'ws://127.0.0.1:' + port + '/ws', role: 'client', registry: relay.deviceRegistry, identity, preapprove,
+  });
+  const setup = await connect();
+  assert.equal((await rpc(setup.socket, 'team.bootstrap', { username: 'owner', password: 'example owner password' })).ok, true);
+  const owner = (await connect(setup.identity)).socket;
+  assert.equal((await rpc(owner, 'team.createMember', { username: 'member', password: 'example member password' })).ok, true);
+  const login = await connect(undefined, false);
+  assert.equal((await rpc(login.socket, 'team.login', { username: 'member', password: 'example member password' })).ok, true);
+  const member = (await connect(login.identity, false)).socket;
+  const channel = (await rpc(owner, 'agent.save', { name: 'Demo model', provider: 'deepseek', model: 'demo', apiKey: 'fixture-only' })).data.channel;
+  const config = { name: '发布讨论', context: '', roomTemplate: 'coordinator', coordinatorRouteId: channel.id, workerRouteIds: [channel.id] };
+  assert.equal((await rpc(owner, 'collab.list')).data.coordinatorRoomTemplate, true);
+  assert.equal((await rpc(member, 'collab.createProject', config)).error, 'account_forbidden');
+  const created = await rpc(owner, 'collab.createProject', config);
+  assert.equal(created.ok, true, created.error);
+  const projectId = created.data.project.id;
+  const post = { projectId, messageId: crypto.randomUUID(), text: goal };
+  const sent = await rpc(member, 'collab.room.send', post);
+  assert.equal(sent.ok, true, sent.error);
+  const { leadBotId, workerBotIds } = created.data.project.coordinatorRoom;
+  assert.deepEqual(sent.data.project.roomMessages[0].targetDeviceIds, [leadBotId]);
+  assert.equal((await rpc(member, 'collab.room.send', post)).ok, true);
+  let project: CollabProject;
+  do {
+    project = (await rpc(member, 'collab.list', { projectId })).data.projects[0];
+    assert.ok(project.tasks.every(task => task.status !== 'failed'), JSON.stringify(project.tasks.map(task => task.result)));
+    if (project.tasks.at(-1)?.result === replies[2]) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } while (!t.signal.aborted);
+  assert.equal(project.roomMessages?.length, 1);
+  assert.deepEqual(project.tasks.map(task => [task.roomBotId, task.roomMessageId, task.result]), [
+    [leadBotId, post.messageId, replies[0]], [workerBotIds[0], post.messageId, replies[1]], [leadBotId, post.messageId, replies[2]],
+  ]);
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts[0].includes(goal) && prompts[0].includes('@[执行 Bot]'));
+  assert.ok(prompts[1].includes(goal) && prompts[1].includes('整理冻结和发布的顺序'));
+  assert.ok(prompts[2].includes(goal) && prompts[2].includes(replies[1]));
+});
 
 test(
   'account-scoped BotArk direct chats use only bound channels, survive reconnects and keep receipts out of project broadcasts',

@@ -205,6 +205,7 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
   initializeAppearance();
   const root = createRoot(env.document.getElementById('root')!);
   let quotaCalls = 0;
+  const selectedViews: string[] = [];
   try {
     await act(async () => {
       root.render(createElement(ContextTelemetryControl, {
@@ -218,6 +219,7 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
         modelLabel: 'gpt-5.4',
         effortLabel: 'medium',
         permissionLabel: 'Ask',
+        codexReplies: { view: 'full', change: view => selectedViews.push(view) },
         canLoadQuota: true,
         loadQuota: async () => {
           quotaCalls += 1;
@@ -250,6 +252,13 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
     assert.match(dialog.textContent ?? '', /2\/5/);
     assert.match(dialog.textContent ?? '', /\+42/);
     assert.match(dialog.textContent ?? '', /-7/);
+
+    const replies = dialog.querySelector('[aria-label="Codex 回复显示"]')!;
+    const [resultsOnly, full] = replies.querySelectorAll('button');
+    assert.equal(full.getAttribute('aria-pressed'), 'true');
+    assert.equal(resultsOnly.getAttribute('aria-pressed'), 'false');
+    await act(async () => { resultsOnly.dispatchEvent(new env.window.Event('click', { bubbles: true })); });
+    assert.deepEqual(selectedViews, ['summary']);
 
     const chips = [...dialog.querySelectorAll('button')];
     const warmChip = chips.find(btn => (btn.textContent ?? '').includes('暖炭柔暗'))!;

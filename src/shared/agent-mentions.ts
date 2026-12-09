@@ -185,21 +185,26 @@ export function resolveRoomMentions(text: string, agents: readonly AgentMentionT
 }
 
 /** A model requests one peer per line. Unknown or quoted examples do not start tasks. */
-export function roomAgentCalls(text: string, agents: readonly AgentMentionTarget[]): { target: string; request: string }[] {
+export function parseRoomAgentCalls(text: string, agents: readonly AgentMentionTarget[]) {
   const resolve = roomSelector(agents);
   const calls: { target: string; request: string }[] = [];
+  let invalid = false;
   for (const { source, visible } of roomLines(text)) {
     const at = /^ {0,3}@(?=\[|[\p{L}\p{N}_])/u.exec(visible);
     if (!at) continue;
     try {
       const { target, length } = resolve(visible.slice(at[0].length));
       const tail = source.slice(at[0].length + length);
-      if (!/^[\s:：,，]/u.test(tail)) continue;
       const request = tail.trim().replace(/^[:：,，]\s*/u, '');
-      if (/[\p{L}\p{N}]/u.test(request)) calls.push({ target, request });
+      if (/^[\s:：,，]/u.test(tail) && /[\p{L}\p{N}]/u.test(request)) calls.push({ target, request });
+      else invalid = true;
     } catch {
-      // An unavailable or ambiguous addressee in a reply cannot invalidate the reply itself.
+      invalid = true;
     }
   }
-  return calls;
+  return { calls, invalid };
+}
+
+export function roomAgentCalls(text: string, agents: readonly AgentMentionTarget[]) {
+  return parseRoomAgentCalls(text, agents).calls;
 }

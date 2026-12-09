@@ -252,7 +252,11 @@ export class AgentChannels {
     if (task.roomMessageId && this.get(id)?.provider === 'dot') {
       // The bridge accepts 8k characters. Keep the current message intact, with the most recent discussion that fits.
       const current = 'Project: ' + projectName + '\nLatest message:\n' + task.instructions;
-      const history = previousResults.join('\n').slice(-Math.max(1, DOT_MAX_TEXT_LENGTH - 300 - current.length));
+      const budget = Math.max(1, DOT_MAX_TEXT_LENGTH - 300 - current.length);
+      // For a team summary every entry is one worker's receipt; keep evidence from each.
+      const perWorker = Math.max(1, Math.floor(budget / Math.max(1, previousResults.length)) - 1);
+      const history = task.roomSummaryTaskIds ? previousResults.map(receipt =>
+        receipt.length > perWorker ? receipt.slice(0, perWorker - 1) + '…' : receipt).join('\n') : previousResults.join('\n').slice(-budget);
       return this.complete(id, (history ? 'Previous discussion:\n' + history + '\n\n' : '') + current, 'task', signal, task);
     }
     const prompt = JSON.stringify({ projectName, context, title: task.title, instructions: task.instructions,

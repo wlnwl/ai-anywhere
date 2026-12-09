@@ -174,6 +174,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     return [id, style as CSSProperties];
   })), [paletteSlots, appearance, palette, theme]);
   const coordinatorId = project.coordinatorId;
+  const coordinatorRoom = !space && !researchPanel && project.roomResponderIds?.length === 1 &&
+    project.roomResponderIds[0] === project.coordinatorRoom?.leadBotId && project.coordinatorRoom;
   let mentions: string[] = [];
   let problem = '';
   try {
@@ -190,10 +192,16 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const targets = agents.filter(agent => invited.includes(agent.id));
   const filesOnly = attachments.length > 0 && !text.trim();
   const defaults = space?.agentId ? agents.filter(agent => agent.id === space.agentId) : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, project.roomResponderIds);
+  if (coordinatorRoom && !defaults.length && !invited.length && !filesOnly && !problem) {
+    problem = t('总指挥的运行节点不可用，请检查项目成员配置。', 'The coordinator’s runtime is unavailable. Check the project members.');
+  }
   const autoTargets = invited.length || filesOnly || problem ? [] : defaults;
   const recipients = invited.length ? targets : autoTargets;
   const autoNames = autoTargets.map(agent => agent.name).join(t('、', ', '));
-  const usesApi = recipients.some(agent => (agent.bot?.routeId ?? agent.id).startsWith('api:') && !agent.runtime.startsWith('botark-'));
+  const modelApiRoutes = new Set(agents.filter(agent => agent.id.startsWith('api:') && !agent.runtime.startsWith('botark-')).map(agent => agent.id));
+  const usesApi = recipients.some(agent => modelApiRoutes.has(agent.bot?.routeId ?? agent.id));
+  const mayDelegateToApi = coordinatorRoom && autoTargets.length > 0 && agents.some(agent =>
+    coordinatorRoom.workerBotIds.includes(agent.id) && agent.bot && modelApiRoutes.has(agent.bot.routeId));
   const devices = agents.filter(agent => !agent.bot && !agent.id.startsWith('api:'));
   const channels = agents.filter(agent => agent.id.startsWith('api:'));
   const rosterGroups = [
@@ -394,9 +402,9 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
       assign={assign ? () => assign(messageMenu.excerpt, messageMenu.deviceId) : undefined} />}
     <div className={'room-conversation' + (browsingFiles ? ' room-browsing-files' : '')}>
       <header className="room-heading"><div><span className="room-hash" aria-hidden="true">#</span>
-        <h3>{space?.name ?? (isResearchProject(project) ? project.name : t('共同聊天室', 'Shared chat'))}</h3></div>
-        <div className="room-header-actions"><button type="button" ref={publishButton} disabled={publishing || busy || sending || uploading}
-          aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>
+        <h3>{space?.name ?? (coordinatorRoom ? t('总指挥聊天室', 'Coordinator room') : isResearchProject(project) ? project.name : t('共同聊天室', 'Shared chat'))}</h3></div>
+        <div className="room-header-actions">{!coordinatorRoom && <button type="button" ref={publishButton} disabled={publishing || busy || sending || uploading}
+          aria-expanded={publishing && !browsingFiles} onClick={() => { setBrowsingFiles(false); setPublishing(true); }}>{t('发布任务', 'Publish task')}</button>}
           <button type="button" ref={historyButton} aria-expanded={browsingFiles} aria-controls={browsingFiles ? historyId : undefined}
             onClick={() => browsingFiles ? closeHistory() : setBrowsingFiles(true)}>{t('附件历史', 'Attachment history')}</button>
           <button type="button" className="room-show-people" aria-expanded={showPeople} aria-controls={peopleId} onClick={() => setShowPeople(!showPeople)}>
@@ -419,13 +427,14 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
         {start > 0 && <button className="room-load-older" type="button" onClick={loadOlder}>
           {t('加载较早消息', 'Load earlier messages')}</button>}
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
-          <h4>{t('开始项目讨论', 'Start the discussion')}</h4>
-          <p>{t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p>
-          {!!agents.length && <div className="room-empty-overview">
+          <h4>{coordinatorRoom ? t('把第一项任务交给总指挥', 'Give the coordinator your first task') : t('开始项目讨论', 'Start the discussion')}</h4>
+          <p>{coordinatorRoom ? t('写下目标和要求，执行 Bot 的回报和总指挥的汇总都会出现在这条消息下。', 'Describe your goal and requirements. Worker replies and the coordinator’s summary appear under your message.')
+            : t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p>
+          {!coordinatorRoom && !!agents.length && <div className="room-empty-overview">
             {!!devices.length && <span>{t('在线设备', 'Devices online')} {devices.filter(agent => agent.online).length}/{devices.length}</span>}
             {!!channels.length && <span>{t('连接通道', 'Connected channels')} {channels.length}</span>}
           </div>}
-          {!publishing && <button type="button" className="room-empty-shortcuts" disabled={sending} onClick={() => {
+          {!coordinatorRoom && !publishing && <button type="button" className="room-empty-shortcuts" disabled={sending} onClick={() => {
             setShowShortcuts(true);
             requestAnimationFrame(() => shortcutButton.current?.focus());
           }}>{t('打开快捷指令', 'Open shortcuts')}</button>}
@@ -448,7 +457,9 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             </div>
           </div>
           <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={replies.get(message.id) ?? []} />
-          {replies.get(message.id)?.map(reply => {
+          {replies.get(message.id)?.map((reply, _, thread) => {
+            const waitingForWorkers = reply.status === 'queued' && reply.roomSummaryTaskIds?.some(id =>
+              thread.some(task => task.id === id && (task.status === 'queued' || task.status === 'running')));
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
@@ -457,6 +468,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
               onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
+                {reply.roomSummaryTaskIds && <span className="room-role">{t('汇总', 'Summary')}</span>}
                 <time dateTime={new Date(reply.updatedAt).toISOString()}>{timeFormat.format(reply.updatedAt)}</time>
                 {reply.result && <button type="button" className="room-reply-more" aria-label={t(`${name} 的消息操作`, `Actions for ${name}'s reply`)}
                   aria-haspopup="menu" aria-expanded={messageMenu?.element.dataset.replyMenu === reply.id}
@@ -468,7 +480,13 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
                 {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
                   : null}
-                <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />
+                {reply.roomDispatchIssue && <p className="collab-error">{{
+                  collab_room_busy: t('当前分工队列已满，请稍后重新发送任务。', 'The room queue is full. Send your task again in a moment.'),
+                  collab_room_worker_unavailable: t('指定的执行 Bot 当前不可用，任务尚未派出。', 'An assigned worker is unavailable. The task has not been dispatched.'),
+                  collab_room_invalid_assignment: t('总指挥的派单格式有误，本轮任务尚未派出。可以请总指挥重新分配。', 'The coordinator’s assignment was invalid. Ask it to assign the work again.'),
+                }[reply.roomDispatchIssue]}</p>}
+                {waitingForWorkers ? <p className="collab-meta">{t('等待执行 Bot 回报', 'Waiting for worker results')}</p>
+                  : <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />}
                 {approval && <div className="collab-result"><pre>{approval.summary}</pre><div className="collab-approval-actions">{(['allow','deny'] as const).map(decision =>
                   <button type="button" key={decision} disabled={busy} onClick={() => void commit('collab.decideApproval', { projectId: project.id, taskId: reply.id, approvalId: approval.id, decision })}>{decision === 'allow' ? t('允许一次', 'Allow once') : t('拒绝', 'Deny')}</button>)}</div></div>}
               </div>
@@ -491,7 +509,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
       }} /> : <form className="room-composer" onSubmit={send}>
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
-          placeholder={t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={1}
+          placeholder={coordinatorRoom ? t('把任务要求告诉总指挥…', 'Give the coordinator your task…')
+            : t('发消息，输入 @成员名 邀请成员回复…', 'Message the project. Use @name to invite a member…')} rows={1}
           value={text} maxLength={COLLAB_ROOM_MAX_TEXT} readOnly={sending} onChange={event => {
             setText(event.currentTarget.value);
             if (!composing.current) updateDraft(event.currentTarget);
@@ -572,6 +591,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>
             {t('附带近期讨论发送到模型 API', 'Send recent discussion to model API')}
           </span>}
+          {!usesApi && mayDelegateToApi && <span className="room-api-notice">{t('分工时可能向模型 API 发送近期讨论', 'Delegated work may send recent discussion to a model API')}</span>}
         </div>
           <button className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} <span aria-hidden="true">↑</span></button>
         </div>

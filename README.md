@@ -16,6 +16,8 @@ English | [简体中文](README.zh-CN.md)
 
 ## What you can do
 
+- **Delegate through a coordinator.** In the web workbench, a team owner can create a project with the **Coordinator room** template and choose a lead and one to three worker bots. Post a goal in the room. The coordinator can delegate to the workers and summarize their results under your original message.
+- **Choose how much Codex shows.** Open the panel at the top right of a web chat and look for **Codex reply display**. Full shows public summaries, progress updates, and final replies. Summary folds away the progress messages. The browser remembers your choice.
 - **Continue real coding sessions.** Open a Codex or Antigravity session, send a follow-up while it runs, and handle supported approval requests. Android's **Tasks (任务)** view lists running sessions and requests awaiting approval on the selected connector.
 - **Collaborate in a project room.** Mention up to four enabled agents in one message. Their replies stay under the original post. Web and Android give each agent a consistent reply background and adjust text colors for the selected light or dark theme.
 - **Plan, run, and review work.** Publish a goal, constraints, and acceptance criteria from the project room. Review the proposed tasks before dispatching them to separate Git worktrees. Compare candidate diffs and open a draft pull request for the changes you select.

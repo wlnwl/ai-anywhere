@@ -224,6 +224,11 @@ test('Dot waits for the bridge reply and uses the selected event channel for bot
   assert.equal(await store.run(row.id, room), 'Finished');
   assert.ok(submissions.at(-1)!.length <= 8000);
   assert.match(submissions.at(-1)!, /recent reply.*latest message/s);
+  const summary = { ...room, task: { ...room.task, roomSummaryTaskIds: ['one', 'two'] },
+    previousResults: ['worker one completed: ' + 'x'.repeat(14000), 'worker two failed: timed out'] };
+  assert.equal(await store.run(row.id, summary), 'Finished');
+  assert.ok(submissions.at(-1)!.length <= 8000);
+  assert.match(submissions.at(-1)!, /worker one completed.*worker two failed.*latest message/s);
   store.save({ id: row.id, directChat: true });
   assert.equal(await store.runDirect(row.id, 'Private Dot question', 'unique-direct-attempt', new AbortController().signal), 'Finished');
   assert.equal(submissions.at(-1), 'Private Dot question');
