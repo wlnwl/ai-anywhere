@@ -57,6 +57,31 @@ final class LocalAgentMikaUi {
         }
     }
 
+    void openQuery(String text, BooleanSupplier current, Predicate<String> save) {
+        close(); this.current = current; this.save = save;
+        if (!current.getAsBoolean() || !activity.foreground) return;
+        MikaTaskQuery.Kind query = MikaTaskQuery.match(text);
+        if (query == MikaTaskQuery.Kind.RECENT) showList(true);
+        else close();
+    }
+
+    static MikaTaskHistory.Task newest(MikaTaskHistory.Listing listing) {
+        MikaTaskHistory.Task latest = null;
+        for (MikaTaskHistory.Task task : listing.tasks) if (latest == null || task.startedAtMillis > latest.startedAtMillis) latest = task;
+        return latest;
+    }
+    static String readLatestAnswer(MikaTaskHistory history) throws java.io.IOException {
+        MikaTaskHistory.Listing listing = history.list(MikaTaskHistory.MAX_LIMIT);
+        if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("本机任务查询已取消");
+        MikaTaskHistory.Task latest = newest(listing);
+        if (latest == null) return "Mika 本机查询\n" + listing.notice() + "\n"
+                + (listing.skipped > 0 ? "没有可安全显示的有效记录，请到 Mika 核对。" : "目前没有公开任务；没有创建或修改任务。");
+        String scope = listing.skipped > 0 ? "这是已返回的有效记录中创建时间最新的一项；部分记录无效，不能确认它是全部任务中的最新一项。\n" : "";
+        String detail = history.get(latest.id).format();
+        if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("本机任务查询已取消");
+        return "Mika 最近任务 · 仅本机查询\n" + scope + detail;
+    }
+
     private void showClockPreview(String goal) {
         if (activity.mikaControl.localReadOnly()) { activity.mikaControl.showReadOnlyTaskInfo(); return; }
         DialogUi.Sheet owner = page("交给 Mika 前确认", "这是将交给 Mika 的完整目标。只有点“交给 Mika”才提交一次任务；后续确认或接管仍在 Mika 内处理。AI Anywhere 的模型和待办队列不会收到它，当前草稿会保留。");
@@ -229,7 +254,7 @@ final class LocalAgentMikaUi {
     }
     void pause() { if (taskOwner == null && !activity.mikaControl.localAuthorizationPending()) close(); }
 
-    private static String readError(Exception error) {
+    static String readError(Exception error) {
         if (error instanceof MikaTaskApi.ApiException) return error.getMessage();
         if (error instanceof MikaLocalRead.ReadException) return error.getMessage();
         if (error instanceof java.net.SocketTimeoutException) return "Mika 本机读取超时，请检查连接后重试。没有提交或修改任务。";

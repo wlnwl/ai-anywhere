@@ -403,6 +403,7 @@ final class LocalAgentRunner {
             throw fail(Code.CONFIG, "本地会话为空或过长，请新建会话后重试。");
         }
         JSONArray history = new JSONArray(snapshot);
+        final int priorHistoryLength = history.length();
         if (history.length() == 0 || history.length() > LocalAgentContext.MAX_LOCAL_MESSAGES) throw fail(Code.CONFIG, "本地会话为空或超过 2000 条消息，请新建会话；原记录没有删除。");
         int imageBytesInJson = 0;
         for (int i = 0; i < history.length(); i++) {
@@ -474,7 +475,8 @@ final class LocalAgentRunner {
             call.rounds = round;
             call.checkpoint(history, "READY", "", "", "");
             call.status("正在请求模型（第 " + round + "/" + mode.rounds + " 轮）…");
-            LocalAgentContext.View view = context.prepare(history, overhead, false);
+            JSONArray requestHistory = MikaTaskScope.requestHistory(history, priorHistoryLength);
+            LocalAgentContext.View view = context.prepare(requestHistory, overhead, false);
             if (!view.fits()) throw fail(Code.LIMIT, "较早上下文已尽量压缩，但用户原话、系统资料、图片或完整工具记录仍超过本机请求容量。请减少所选资料或新建会话；原记录没有删除。");
             if (view.compressed) call.status("已压缩较早上下文，保留当前问题与完整工具对应关系；本机记录不变。");
             JSONObject payload = modelRequest(view.messages, definitions);
@@ -483,7 +485,7 @@ final class LocalAgentRunner {
             catch (AgentException rejected) {
                 if (!rejected.contextTooLong || contextRetried || mode == Mode.MODEL_TEST) throw rejected;
                 contextRetried = true;
-                LocalAgentContext.View tighter = context.prepare(history, overhead, true);
+                LocalAgentContext.View tighter = context.prepare(requestHistory, overhead, true);
                 JSONObject retry = modelRequest(tighter.messages, definitions);
                 if (!tighter.compressed || !tighter.fits()
                         || retry.toString().getBytes(StandardCharsets.UTF_8).length >= payload.toString().getBytes(StandardCharsets.UTF_8).length) throw rejected;
@@ -565,6 +567,7 @@ final class LocalAgentRunner {
                 if (output.length() > MAX_TOOL_TEXT) output = output.substring(0, MAX_TOOL_TEXT) + "\n[工具结果已截断]";
                 JSONObject receipt = new JSONObject().put("role", "tool").put("tool_call_id", item.getString("id")).put("content", output);
                 if ("history_read".equals(name)) receipt.put("_localHistoryReceipt", true);
+                if (MikaTaskScope.tool(name)) receipt.put("_localMikaReceipt", true);
                 history.put(receipt);
                 ++call.completed;
                 call.checkpoint(history, "TOOL_DONE", "", "", "");

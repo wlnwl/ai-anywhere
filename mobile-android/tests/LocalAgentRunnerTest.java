@@ -89,7 +89,55 @@ public final class LocalAgentRunnerTest {
         usageReceipts();
         profileIsolation();
         geminiCompletedHistory();
+        mikaTaskScope();
         System.out.println("LocalAgentRunnerTest: " + assertions + " assertions passed (actual loopback HTTP, no device or external model)");
+    }
+
+    private static void mikaTaskScope() throws Exception {
+        final String raw = "MIKA_PRIVATE_RAW_35", derived = "MIKA_PRIVATE_DERIVED_35";
+        LocalAgentRunner.Config[] providers = {CONFIG, ANTHROPIC, GEMINI, RESPONSES};
+        for (LocalAgentRunner.Config origin : providers) {
+            Tools restricted = new Tools() {
+                @Override public JSONArray definitions() { return LocalAgentToolCatalog.mikaTasks(); }
+                @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
+                    cancellation.throwIfCancelled(); names.add(name); return raw;
+                }
+            };
+            Capture completed = new Capture();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                if (index == 0) {
+                    check(!request.toString().contains(raw), "Mika first request has no implicit private input");
+                    reply(exchange, providerTool(origin, "mika_read", "", "read_mika_task"));
+                } else {
+                    check(request.toString().contains(raw), "authorized active Mika result reaches its own provider");
+                    reply(exchange, providerFinal(origin, derived));
+                }
+            })) {
+                server.runner(origin, restricted, 2000, 10000).run(user("Mika最新任务结果是什么"), completed);
+                completed.await(); server.checkErrors();
+                check(completed.result != null && completed.result.text.equals(derived) && restricted.names.size() == 1, "Mika read completed once");
+                check(completed.result.messages.toString().contains(raw), "full Mika receipt retained locally");
+            }
+            for (LocalAgentRunner.Config destination : providers) {
+                JSONArray next = new JSONArray(completed.result.messages.toString());
+                next.put(new JSONObject().put("role", "user").put("content", "普通后续提问"));
+                String intact = next.toString(); Tools ordinary = new Tools(); Capture follow = new Capture();
+                try (Fixture server = new Fixture((exchange, request, index) -> {
+                    check(!request.toString().contains(raw) && !request.toString().contains(derived), "all adapters exclude prior raw and derived Mika data");
+                    check(!request.toString().contains("mika_read"), "old Mika tool ID and native state removed together");
+                    reply(exchange, providerFinal(destination, "普通答复"));
+                })) {
+                    server.runner(destination, ordinary, 2000, 10000).run(next, follow); follow.await(); server.checkErrors();
+                    check(follow.result != null && ordinary.names.isEmpty(), "later provider gets no replay");
+                    check(next.toString().equals(intact), "projection does not mutate caller history");
+                }
+            }
+            Tools blocked = new Tools() { @Override public JSONArray definitions() { return LocalAgentToolCatalog.mikaTasks(); } };
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, providerTool(origin, "injected-write", "", "open_phone_screen")))) {
+                Capture failure = new Capture(); server.runner(origin, blocked, 2000, 10000).run(user("Mika最近任务"), failure); failure.await();
+                check(failure.error != null && failure.error.code == LocalAgentRunner.Code.PROTOCOL && blocked.names.isEmpty(), "Mika text cannot grant a non-read device operation");
+            }
+        }
     }
 
     private static void usageReceipts() throws Exception {

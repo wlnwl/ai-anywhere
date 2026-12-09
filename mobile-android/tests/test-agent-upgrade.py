@@ -13,6 +13,10 @@ def main():
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
     parser.add_argument("--mika-apk", type=Path, help="Real signed Mika Dev APK for the dedicated emulator's local-read consent tests")
+    parser.add_argument("--suite", choices=("full", "mika-chat"), default="full",
+                        help="Run all release checks or the focused Mika/chat/history/queue upgrade regression")
+    parser.add_argument("--mika-history-fixture-apk", type=Path,
+                        help="Separately signed test-only Mika persisted-history seed/cleanup instrumentation")
     parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
     args = parser.parse_args()
 
@@ -25,6 +29,11 @@ def main():
     if (not args.serial.startswith("emulator-")
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"):
         raise SystemExit("Use an isolated Android emulator")
+    dedicated = (args.serial == "emulator-5588"
+                 and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31")
+    if args.suite == "mika-chat" and (not dedicated or not args.mika_apk
+                                     or not args.mika_history_fixture_apk):
+        raise SystemExit("Mika chat checks require the dedicated AVD and both signed Mika APKs")
 
     def install(apk, previous=False):
         if not apk.is_file():
@@ -46,19 +55,62 @@ def main():
 
     install(args.qa_apk)
     if args.mika_apk:
-        if args.serial != "emulator-5588" or adb("emu", "avd", "name").splitlines()[0] != "mika-ui-api31":
+        if not dedicated:
             raise SystemExit("Real Mika authorization fixtures require dedicated emulator-5588 / mika-ui-api31")
         install(args.mika_apk)
+    mika_upgrade_mode = "legacy"
     if args.previous_apk:
         install(args.previous_apk, previous=True)
         if args.mika_apk:
-            run("LocalAgentMikaLocalReadSmoke", "legacy_seed", "localRead")
+            baseline = re.search(r"\bversionName=(\d+)\.(\d+)\.(\d+)",
+                                 adb("shell", "dumpsys", "package", "local.ai.anywhere"))
+            if not baseline:
+                raise RuntimeError("Cannot identify installed baseline version")
+            mika_upgrade_mode = "local" if tuple(map(int, baseline.groups())) >= (0, 8, 34) else "legacy"
+            run("LocalAgentMikaLocalReadSmoke",
+                "seed" if mika_upgrade_mode == "local" else "legacy_seed", "localRead")
         run("LocalAgentUiSmoke", "seed", "profileUpgrade")
     install(args.apk)
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
         if args.mika_apk:
-            run("LocalAgentMikaLocalReadSmoke", "legacy_verify", "localRead")
+            run("LocalAgentMikaLocalReadSmoke",
+                "verify" if mika_upgrade_mode == "local" else "legacy_verify", "localRead")
+    if args.suite == "mika-chat":
+        run("LocalAgentShortcutSmoke")
+        run("LocalAgentMikaHistorySmoke")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentMikaHistorySmoke", "verify_clear", "credentials")
+        fixture_package = "com.wangzan101.mika.localread.fixture"
+
+        def mika_fixture(mode):
+            print(f"Running MikaLocalReadHistoryFixture {mode}", flush=True)
+            result = adb("shell", "am", "instrument", "-w", "-e", "mode", mode,
+                         fixture_package + "/" + fixture_package + ".LocalReadHistoryFixture")
+            print(result, flush=True)
+            if "INSTRUMENTATION_RESULT: completed=true" not in result.splitlines():
+                raise RuntimeError(f"Mika persisted fixture {mode} failed")
+
+        install(args.mika_history_fixture_apk)
+        try:
+            mika_fixture("seed")
+            adb("shell", "am", "force-stop", "com.wangzan101.mika.dev")
+            run("LocalAgentMikaModelSmoke")
+            mika_fixture("verify")
+        finally:
+            # Cleanup checks the exact synthetic record before touching the real store.
+            mika_fixture("cleanup")
+            adb("shell", "am", "force-stop", "com.wangzan101.mika.dev")
+            adb("uninstall", fixture_package)
+        run("LocalAgentMikaLocalReadSmoke", "empty", "localRead")
+        run("LocalAgentHistoryRecallSmoke")
+        run("LocalAgentQueueSmoke")
+        run("LocalAgentQueueSmoke", "seed", "queue")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentQueueSmoke", "verify", "queue")
+        adb("shell", "am", "force-stop", "local.ai.anywhere")
+        run("LocalAgentMikaHistorySmoke", "verify_clear", "credentials")
+        return
     run("LocalAgentUiSmoke")
     run("LocalAgentModelDiscoverySmoke")
     run("LocalAgentModelRolesSmoke")

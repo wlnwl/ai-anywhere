@@ -42,8 +42,14 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     /** The caller supplies only prior history authorized for this chat and selected model profile. */
     LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history) {
+        return beginTurn(userMessage, history, null, "当前模型");
+    }
+    LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history,
+                                             LocalAgentRunner.Config config, String modelLabel) {
         beginTurn(userMessage);
-        turnTools = new TurnTools(this, history);
+        MikaTaskQuery.Kind kind = MikaTaskQuery.match(userMessage);
+        MikaAccess mika = kind == MikaTaskQuery.Kind.NONE ? null : new MikaAccess(kind, config, modelLabel);
+        turnTools = new TurnTools(this, history, mika);
         return turnTools;
     }
     public JSONArray definitions() {
@@ -373,12 +379,12 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (pending != null && pending.networkReturned) finish(pending, true);
     }
     void onPause() {
-        if (pending != null && pending.choosingAppEntry) finish(pending, false);
+        if (pending != null && (pending.choosingAppEntry || pending.mika != null)) finish(pending, false);
     }
     void endTurn() {
         if (turnTools != null) { turnTools.close(); turnTools = null; }
         calendarUi.close(); appTurn = null;
-        if (pending != null && pending.networkBefore != null) finish(pending, false);
+        if (pending != null && (pending.networkBefore != null || pending.mika != null)) finish(pending, false);
     }
 
     /** A runner keeps this object, never a replaceable history field on the Activity's tools. */
@@ -386,19 +392,24 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         private final LocalAgentRunner.ToolDispatcher delegate;
         private final LocalAgentHistoryRead history;
         private final String definitions;
+        private final MikaAccess mika;
         private volatile boolean closed;
 
         TurnTools(LocalAgentRunner.ToolDispatcher delegate, LocalAgentHistoryRead history) {
+            this(delegate, history, null);
+        }
+        TurnTools(LocalAgentRunner.ToolDispatcher delegate, LocalAgentHistoryRead history, MikaAccess mika) {
             this.delegate = delegate;
             this.history = history;
+            this.mika = mika;
             try {
-                JSONArray tools = new JSONArray(delegate.definitions().toString());
-                if (history != null && history.available()) tools.put(LocalAgentToolCatalog.historyRead());
+                JSONArray tools = mika != null ? LocalAgentToolCatalog.mikaTasks() : new JSONArray(delegate.definitions().toString());
+                if (mika == null && history != null && history.available()) tools.put(LocalAgentToolCatalog.historyRead());
                 definitions = tools.toString();
             } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
         }
 
-        void close() { closed = true; }
+        void close() { closed = true; if (mika != null) mika.turn.close(); }
 
         public JSONArray definitions() {
             if (closed) return new JSONArray();
@@ -408,6 +419,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
 
         public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
             checkCurrent(cancellation);
+            if (mika != null) {
+                if (!MikaTaskScope.tool(name)) throw new IllegalArgumentException("本轮 Mika 查询仅允许两个只读任务工具。");
+                String result = ((LocalAgentTools) delegate).readMika(mika, name, args, cancellation);
+                checkCurrent(cancellation);
+                return result;
+            }
+            if (MikaTaskScope.tool(name)) throw new IllegalArgumentException("用户尚未在本轮请求读取 Mika 任务。");
             // Existing tools own their cancellation and may return a known side-effect receipt after
             // cancellation. Preserve that receipt for the runner's checkpoint; do not erase it here.
             if (!"history_read".equals(name)) return delegate.execute(name, args, cancellation);
@@ -460,6 +478,17 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             return;
         }
         pending = request;
+        if (request.mika != null) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle("手机 Agent").setMessage(request.detail)
+                    .setNegativeButton("取消", (d, which) -> finish(request, false))
+                    .setPositiveButton("仅这一次", (d, which) -> allowMika(request, false));
+            if (request.mika.config != null && !request.mika.config.profileId.isEmpty())
+                builder.setNeutralButton("始终允许此模型", (d, which) -> allowMika(request, true));
+            request.dialog = builder.create();
+            request.dialog.setOnCancelListener(d -> finish(request, false));
+            request.dialog.show();
+            return;
+        }
         if (request.query != null && (!request.query.root || activity.remembersDiagnosticRoot())) {
             launch(request);
             return;
@@ -638,6 +667,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (pending == request) pending = null;
         if (!keepResult) { request.message = "已取消，操作未完成。"; request.uri = null; }
         if (!keepResult && request.turn != null) request.turn.stopped = true;
+        if (!keepResult && request.mika != null) request.mika.turn.decline();
         if (request.dialog != null) request.dialog.dismiss();
         request.done.countDown();
     }
@@ -705,6 +735,76 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         AppTurn(MainActivity activity) { apps = new LocalAgentApps(activity); }
     }
 
+    private final class MikaAccess {
+        final MikaTaskTurn turn;
+        final LocalAgentRunner.Config config;
+        final String label;
+        final MikaTaskConsent consent = new MikaTaskConsent(activity);
+        boolean once, remembered;
+        MikaAccess(MikaTaskQuery.Kind kind, LocalAgentRunner.Config config, String label) {
+            this.config = config; this.label = label == null ? "当前模型" : label;
+            turn = new MikaTaskTurn(kind, new MikaTaskTurn.Source() {
+                private MikaTaskHistory history;
+                private MikaTaskHistory history() throws Exception {
+                    if (history == null) history = activity.mikaControl.readConnection().history;
+                    return history;
+                }
+                public MikaTaskHistory.Listing list(int limit) throws Exception { return history().list(limit); }
+                public MikaTaskHistory.Task get(String id) throws Exception { return history().get(id); }
+            });
+        }
+    }
+
+    private void allowMika(Pending request, boolean remember) {
+        if (request.finished || request.cancel.isCancelled() || pending != request || !activity.foreground
+                || turnTools == null || turnTools.mika != request.mika || request.mika.turn.closed()) { finish(request, false); return; }
+        try {
+            if (remember) request.mika.consent.remember(request.mika.config, request.mika.label);
+            request.mika.once = !remember; request.mika.remembered = remember;
+            request.mika.turn.allow(); request.authorized = true;
+            finish(request, true);
+        } catch (IOException error) {
+            request.message = MikaTaskTurn.error("consent_save_failed", "模型授权未能保存，没有读取 Mika 任务。请重新发起查询。");
+            request.mika.turn.decline(); finish(request, true);
+        }
+    }
+
+    private String readMika(MikaAccess owner, String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
+        MikaTaskTurn.parameter(name, args);
+        cancellation.throwIfCancelled();
+        if (!activity.foreground || turnTools == null || turnTools.mika != owner || owner.turn.closed())
+            throw new java.io.InterruptedIOException("原 Mika 查询已结束。");
+        if (!owner.turn.declined() && !owner.once) {
+            if (owner.consent.allows(owner.config)) { owner.remembered = true; owner.turn.allow(); }
+            else if (owner.remembered) owner.turn.decline();
+        }
+        if (!owner.turn.allowed() && !owner.turn.declined()) {
+            Pending request = new Pending("mika_read_consent", cancellation); request.mika = owner;
+            request.detail = "允许本轮 Agent 读取 Mika 公开任务并发送给「" + owner.label + "」？\n\n"
+                    + (owner.config == null ? "" : owner.config.provider.name() + " · " + owner.config.model + "\n" + owner.config.endpoint + "\n\n")
+                    + (owner.turn.kind == MikaTaskQuery.Kind.LATEST ? "只向模型提供最新任务的目标、状态与选读答复。" : "最多50项任务的目标、状态与选读答复会发给本轮模型。")
+                    + "只读取当前已选择的 Mika 连接，不提交、回答、取消或修改任务；本轮结束后不会自动携带这些资料到后续模型请求。\n\n"
+                    + "始终允许只适用于这个命名模型配置，仍须由你主动查询 Mika 任务；可在连接设置中管理发送给模型的授权。";
+            cancellation.onCancel(() -> activity.runOnUiThread(() -> finish(request, false)));
+            activity.runOnUiThread(() -> present(request));
+            try { request.done.await(); cancellation.throwIfCancelled(); }
+            finally { cancellation.onCancel(null); }
+            if (request.message != null && request.message.startsWith("{")) return request.message;
+        }
+        if (!activity.foreground || turnTools == null || turnTools.mika != owner) throw new java.io.InterruptedIOException("原 Mika 查询已结束。");
+        try {
+            String result = owner.turn.execute(name, args, cancellation);
+            cancellation.throwIfCancelled();
+            if (!activity.foreground || turnTools == null || turnTools.mika != owner) throw new java.io.InterruptedIOException("原 Mika 查询已结束。");
+            if (owner.remembered && !owner.consent.allows(owner.config)) { owner.turn.decline(); return MikaTaskTurn.error("revoked", "此模型的 Mika 读取授权已撤销，未发送读取结果。"); }
+            return result;
+        } catch (java.io.InterruptedIOException cancelled) { throw cancelled; }
+        catch (Exception unavailable) {
+            cancellation.throwIfCancelled();
+            return MikaTaskTurn.error("unavailable", "当前 Mika 连接读取失败或授权已撤销；请在连接设置核验。没有切换连接、重试或修改任务。");
+        }
+    }
+
     private static final class Pending {
         final String name;
         final LocalAgentRunner.Cancellation cancel;
@@ -712,6 +812,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         int id = -1;
         LocalAgentMedia.Command media;
         AppTurn appTurn;
+        MikaAccess mika;
         LocalAgentApps.Prepared appAction;
         java.util.List<LocalAgentApps.Target> appChoices;
         boolean choosingAppEntry;

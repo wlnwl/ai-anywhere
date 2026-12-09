@@ -321,10 +321,11 @@ public class MainActivity extends Activity {
 
    initializeRelayEngine();
    if (!server.isEmpty()) loadRelayEngine(null);
-   if (b == null) openSharedAgentDraft(getIntent());
+   if (b == null) openAgentIntent(getIntent());
  }
 
- private void openSharedAgentDraft(Intent intent) {
+ private void openAgentIntent(Intent intent) {
+   if(intent != null && PhoneAgentShortcut.OPEN.equals(intent.getAction())) { localAgentUi.open(); return; }
    if(intent!=null && LocalAgentReminders.OPEN.equals(intent.getAction())){new LocalAgentReminderUi(this).open();return;}
    String shared = LocalAgentInputs.sharedText(intent);
    if (shared != null) {
@@ -1451,7 +1452,7 @@ public class MainActivity extends Activity {
 
  @Override protected void onNewIntent(Intent intent){
    super.onNewIntent(intent);setIntent(intent);
-   openSharedAgentDraft(intent);
+   openAgentIntent(intent);
    TaskNotifications.Target target=notifications.readTarget(intent);
    if(target!=null){notificationTarget=target;tryNotificationTarget();}
  }

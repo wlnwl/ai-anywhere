@@ -52,6 +52,9 @@ final class MikaAppControl {
         DialogUi.Sheet sheet = activity.popupUi.create("手机应用操作", "连接 Mika",
                 "可由 Mika Dev 在本机授权读取任务，无需复制令牌或启用局域网。需要创建、停止任务时，可明确配置下方原有令牌连接，或到 Mika 亲自操作。");
         TextView mode = activity.popupUi.label(modeLabel()); mode.setContentDescription("Mika 连接方式"); sheet.content.addView(mode);
+        sheet.content.addView(activity.popupUi.actionLink("管理发送给模型的授权", "查看或撤销允许接收 Mika 任务资料的具体模型配置；不改变本机连接或访问令牌。", () -> {
+            new MikaTaskConsentUi(activity).open();
+        }));
         TextView connectionStatus = activity.popupUi.label("");
         sheet.content.addView(activity.popupUi.actionLink("授权 Mika Dev 本机读取", "核验包名和签名后，由 Mika Dev 显示本机只读授权。只读取接口版本和公开任务。", () -> authorize(sheet, mode, connectionStatus)));
         sheet.content.addView(activity.popupUi.actionLink("管理或撤销本机授权", "到 Mika Dev 的授权页查看或撤销；此处不会取得访问令牌。", () -> authorize(sheet, mode, connectionStatus)));

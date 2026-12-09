@@ -7,6 +7,7 @@ public final class LocalAgentUiHistoryTest {
     private static int checks;
     private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); checks++; }
     public static void main(String[] args) throws Exception {
+        mikaNaturalRoutes();
         check(LocalAgentAppQuery.keyword("/应用").equals(""), "bare offline command lists the first page");
         check(LocalAgentAppQuery.keyword("我手机装了哪些应用？").equals("")
                 && LocalAgentAppQuery.keyword("我手机装了哪些应用？帮我打开时钟") == null,
@@ -80,6 +81,18 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
         recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+    private static void mikaNaturalRoutes() {
+        for (String query : new String[]{"Mika 最近有哪些任务？", "Mika 最后一个任务怎么样？"}) {
+            check(LocalAgentUi.useNativeMikaQuery(query, false, false), "unconfigured phone chat directly previews explicit Mika task query");
+            check(!LocalAgentUi.useNativeMikaQuery(query, true, false), "configured chat uses actual model tools instead of silent local substitution");
+            check(!LocalAgentUi.useNativeMikaQuery(query, false, true), "an attached image is not silently ignored by offline task lookup");
+            check(LocalAgentUi.nativeKind(query) == null, "task query is not a connection metadata fast path");
+        }
+        for (String ordinary : new String[]{"Mika 连上了吗？", "取消 Mika 的任务", "帮我用 Mika 截图", "/Mika 查看闹钟", "最近怎么样？"})
+            check(!LocalAgentUi.useNativeMikaQuery(ordinary, false, false), "connection, mutation, command and unrelated text preserve original route");
+        check(LocalAgentUi.nativeKind("Mika 连上了吗？") == PhoneChatDiagnostics.Kind.MIKA, "explicit connection check keeps offline metadata path");
+        check(LocalAgentUi.nativeKind("Mika 某个任务还在运行吗？") == null, "unrecognized task wording is not answered with unrelated connection metadata");
     }
 
     private static void recallScope() throws Exception {

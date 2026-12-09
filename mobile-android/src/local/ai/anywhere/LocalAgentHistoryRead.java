@@ -178,6 +178,8 @@ final class LocalAgentHistoryRead {
 
         void assistant(JSONObject row) {
             if (invalid) return;
+            // A Mika reply may quote or summarize task-private text; omit the whole derived turn.
+            if (MikaTaskScope.hasCall(row)) { invalid = true; return; }
             if (finished || !waiting.isEmpty()) { invalid = true; return; }
             String content = string(row, "content");
             if (row.has("content") && !row.isNull("content") && content == null) { invalid = true; return; }
@@ -205,6 +207,7 @@ final class LocalAgentHistoryRead {
 
         void tool(JSONObject row) {
             if (invalid) return;
+            if (MikaTaskScope.hasCall(row)) { invalid = true; return; }
             String id = string(row, "tool_call_id"), content = string(row, "content");
             String name = id == null ? null : waiting.remove(id);
             if (finished || name == null || content == null) { invalid = true; return; }

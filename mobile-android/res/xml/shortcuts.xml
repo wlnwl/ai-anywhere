@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="phone_agent"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/phone_agent_shortcut">
+        <intent android:action="local.ai.anywhere.OPEN_PHONE_AGENT"
+            android:targetPackage="local.ai.anywhere"
+            android:targetClass="local.ai.anywhere.PhoneAgentShortcut"/>
+    </shortcut>
+</shortcuts>

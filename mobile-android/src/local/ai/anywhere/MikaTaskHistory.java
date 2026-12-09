@@ -46,13 +46,17 @@ final class MikaTaskHistory {
         final String id, conversation, status, goal;
         final long startedAtMillis;
         final boolean truncated;
-        private final String detail;
-        private Task(String id, String conversation, String status, String goal, long startedAtMillis, boolean truncated, String detail) {
+        private final String detail, structured;
+        private Task(String id, String conversation, String status, String goal, long startedAtMillis, boolean truncated, String detail, String structured) {
             this.id = id; this.conversation = conversation; this.status = status; this.goal = goal;
-            this.startedAtMillis = startedAtMillis; this.truncated = truncated; this.detail = detail;
+            this.startedAtMillis = startedAtMillis; this.truncated = truncated; this.detail = detail; this.structured = structured;
         }
         String summary() { return MikaTaskApi.statusLabel(status) + " · " + clip(goal.replace('\n', ' '), 160); }
         String format() { return detail; }
+        JSONObject structured() {
+            try { return new JSONObject(structured); }
+            catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
         boolean canOpenConversation() { return validConversation(conversation); }
     }
 
@@ -161,7 +165,31 @@ final class MikaTaskHistory {
         if (conversation.isEmpty()) out.append("\n接口未提供可打开的对应会话。");
         if (f.truncated) out.append("\n部分长文本或条目已截断；完整内容请到 Mika 查看。");
         if (out.length() > MAX_FORMAT_CHARS) throw invalid();
-        return new Task(id, conversation, status, goal, started, f.truncated, out.toString());
+        String structured = structured(f, id, status, goal, started).toString();
+        return new Task(id, conversation, status, goal, started, f.truncated, out.toString(), structured);
+    }
+
+    /** Only parsed public fields, never arbitrary provider extras, URLs or mutation parameters. */
+    private static JSONObject structured(Fields f, String id, String status, String goal, long started) throws IOException {
+        try {
+            JSONObject data = new JSONObject().put("task_id", id).put("status", status).put("goal", goal).put("started_at_ms", started);
+            if (status.equals("done")) {
+                Boolean verified = f.bool("verified");
+                data.put("answer", f.requiredAllowEmpty("answer", 6000)).put("verified", verified == null ? JSONObject.NULL : verified)
+                        .put("verification_note", f.optional("verification_note", 1000)).put("unconfirmed", new JSONArray(f.items("unconfirmed")));
+            } else if (status.equals("failed")) {
+                data.put("reason", f.required("reason", 3000)).put("failure_kind", f.optional("failure_kind", 80));
+            } else if (status.equals("running")) {
+                long step = f.number("step", false);
+                data.put("step", step < 0 ? JSONObject.NULL : step).put("progress", f.optional("progress", 3000));
+            } else if (status.equals("waiting_for_answer")) {
+                data.put("question", f.required("question", 3000)).put("options", new JSONArray(f.items("options")));
+            } else if (status.equals("waiting_on_phone") || status.equals("queued") || status.equals("paused")) {
+                for (String key : new String[]{"waiting_for", "app", "progress", "reason", "message"})
+                    data.put(key, f.optional(key, key.equals("app") ? 160 : key.equals("waiting_for") ? 100 : 2000));
+            }
+            return data;
+        } catch (JSONException impossible) { throw new IOException("无法整理 Mika 公开记录。", impossible); }
     }
 
     private static final class Fields {

@@ -42,8 +42,46 @@ public final class LocalAgentMikaUiTest {
         check(rows.getJSONObject(1).getString("text").equals(preview), "only the exact reviewed text is imported");
         JSONObject empty = LocalAgentMikaUi.withReceipt(new JSONObject().put("id", "empty"), preview);
         check(empty.getJSONArray("transcript").length() == 1 && !empty.has("history"), "an empty chat gains no fabricated model messages");
-        localReadContract(); connectionModes();
+        localReadContract(); connectionModes(); latestSelection();
         System.out.println("LocalAgentMikaUiTest: " + checks + " checks passed (no device or task operations)");
+    }
+    private static void latestSelection() throws Exception {
+        JSONObject older = task("older", 1000, "旧答复");
+        JSONObject newest = task("newest", 9000, "最新答复");
+        JSONObject middle = task("middle", 4000, "中间答复");
+        JSONObject source = new JSONObject().put("tasks", new JSONArray().put(older).put(newest).put(middle));
+        String before = source.toString();
+        MikaTaskHistory.Listing listing = MikaTaskHistory.parseList(before, 50);
+        MikaTaskHistory.Task selected = LocalAgentMikaUi.newest(listing);
+        check(selected.id.equals("newest") && selected.startedAtMillis == 9000, "latest query chooses creation time, not first/last array position");
+        check(selected.format().contains("最新答复"), "selected latest id refers to its own real parsed answer");
+        check(source.toString().equals(before) && listing.tasks.get(0).id.equals("older"), "selection does not reorder or mutate the received list");
+        MikaTaskHistory.Listing tied = MikaTaskHistory.parseList(new JSONObject().put("tasks", new JSONArray().put(newest).put(task("same-time", 9000, "另一项"))).toString(), 50);
+        check(LocalAgentMikaUi.newest(tied).id.equals("newest"), "same-time records keep stable server order");
+        check(LocalAgentMikaUi.newest(MikaTaskHistory.parseList("{\"tasks\":[]}", 50)) == null, "no tasks has no fabricated latest id");
+        JSONObject invalid = task("malformed", 99999, "不可采用").put("started_at_ms", "wrong-type");
+        MikaTaskHistory.Listing partial = MikaTaskHistory.parseList(new JSONObject().put("tasks", new JSONArray().put(invalid).put(older)).toString(), 50);
+        check(partial.skipped == 1 && LocalAgentMikaUi.newest(partial).id.equals("older"), "malformed newest row is excluded and partial coverage remains visible");
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        String[] response = {before}; boolean[] cancel = {false};
+        MikaTaskHistory reader = new MikaTaskHistory(new MikaTaskApi(new MikaTaskApi.ReadOnly() {
+            public String metadata() { throw new AssertionError("metadata not requested by latest lookup"); }
+            public String history(int limit) { calls.add("list:" + limit); if (cancel[0]) Thread.currentThread().interrupt(); return response[0]; }
+            public String historyStatus(String id) { calls.add("get:" + id); return newest.toString(); }
+        }));
+        String answer = LocalAgentMikaUi.readLatestAnswer(reader);
+        check(calls.equals(java.util.Arrays.asList("list:50", "get:newest")), "offline latest reads only the selected id after a bounded list");
+        check(answer.contains("最新答复") && answer.contains("接口未提供核验结果"), "actual latest detail and unconfirmed verification remain visible");
+        calls.clear(); response[0] = "{\"tasks\":[]}";
+        check(LocalAgentMikaUi.readLatestAnswer(reader).contains("目前没有公开任务") && calls.equals(java.util.Arrays.asList("list:50")), "empty history answers in chat without an invented detail request");
+        calls.clear(); response[0] = before; cancel[0] = true;
+        try { LocalAgentMikaUi.readLatestAnswer(reader); throw new AssertionError("cancelled query continued"); }
+        catch (java.io.InterruptedIOException expected) { check(calls.equals(java.util.Arrays.asList("list:50")), "leaving during list prevents the later detail read"); }
+        finally { Thread.interrupted(); }
+    }
+    private static JSONObject task(String id, long created, String answer) throws Exception {
+        return new JSONObject().put("task_id", id).put("status", "done").put("goal", "查看闹钟状态")
+                .put("started_at_ms", created).put("answerable", false).put("answer", answer);
     }
     private interface Checked { void run() throws Exception; }
     private static void rejected(Checked operation) throws Exception {
