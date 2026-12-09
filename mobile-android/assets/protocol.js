@@ -4,6 +4,15 @@
   var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
   var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
+  // mobile-android/engine/webview-compat.ts
+  if (typeof Object.hasOwn !== "function") {
+    Object.defineProperty(Object, "hasOwn", {
+      value: (object, key) => Object.prototype.hasOwnProperty.call(object, key),
+      writable: true,
+      configurable: true
+    });
+  }
+
   // node_modules/@noble/ed25519/index.js
   var freeze = Object.freeze;
   var P = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffedn;

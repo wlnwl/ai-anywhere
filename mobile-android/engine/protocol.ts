@@ -1,3 +1,4 @@
+import './webview-compat';
 import { createDeviceIdentity, createDeviceAuthProof } from '../../src/shared/device-auth';
 import { definitelyNotSubmitted } from '../../src/shared/turn-delivery';
 import {
