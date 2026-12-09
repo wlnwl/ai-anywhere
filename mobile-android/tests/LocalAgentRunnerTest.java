@@ -29,10 +29,10 @@ import java.util.Random;
 public final class LocalAgentRunnerTest {
     private static int assertions;
     private static final String KEY = "fixture-key-never-real";
-    private static final LocalAgentRunner.Config CONFIG = new LocalAgentRunner.Config("https://mock.invalid/v1", "test-model", KEY);
-    private static final LocalAgentRunner.Config ANTHROPIC = new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://anthropic.invalid", "test-claude", KEY);
-    private static final LocalAgentRunner.Config GEMINI = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://gemini.invalid", "gemini-fixture", KEY);
-    private static final LocalAgentRunner.Config RESPONSES = new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, "https://responses.invalid", "responses-model", KEY);
+    static final LocalAgentRunner.Config CONFIG = new LocalAgentRunner.Config("https://mock.invalid/v1", "test-model", KEY);
+    static final LocalAgentRunner.Config ANTHROPIC = new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC, "https://anthropic.invalid", "test-claude", KEY);
+    static final LocalAgentRunner.Config GEMINI = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://gemini.invalid", "gemini-fixture", KEY);
+    static final LocalAgentRunner.Config RESPONSES = new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, "https://responses.invalid", "responses-model", KEY);
     interface Checked { void run() throws Exception; }
     interface Response { void send(HttpExchange exchange, JSONObject request, int index) throws Exception; }
 
@@ -344,7 +344,7 @@ public final class LocalAgentRunnerTest {
         }
     }
 
-    private static JSONObject providerTool(LocalAgentRunner.Config config, String id, String text, String name) throws Exception {
+    static JSONObject providerTool(LocalAgentRunner.Config config, String id, String text, String name) throws Exception {
         if (config == ANTHROPIC) {
             JSONArray parts = new JSONArray(); if (!text.isEmpty()) parts.put(new JSONObject().put("type", "text").put("text", text));
             parts.put(new JSONObject().put("type", "tool_use").put("id", id).put("name", name).put("input", new JSONObject()));
@@ -363,7 +363,7 @@ public final class LocalAgentRunnerTest {
         result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").put("content", text);
         return result;
     }
-    private static JSONObject providerFinal(LocalAgentRunner.Config config, String text) throws Exception {
+    static JSONObject providerFinal(LocalAgentRunner.Config config, String text) throws Exception {
         if (config == ANTHROPIC) return nativeReply(new JSONArray().put(new JSONObject().put("type", "text").put("text", text)), "end_turn");
         if (config == GEMINI) return geminiReply(new JSONArray().put(new JSONObject().put("text", text)), "STOP");
         if (config == RESPONSES) return responsesReply(new JSONArray().put(responseText(text)));
@@ -653,6 +653,10 @@ public final class LocalAgentRunnerTest {
             expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(bad, "model", KEY));
         }
         expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "", KEY));
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://v1beta", "qa", KEY).endpoint
+                .equals("https://v1beta/v1beta/models/qa:generateContent"), "version-like hostname is independent of the Gemini path");
+        check(new LocalAgentRunner.Config(LocalAgentRunner.Provider.OPENAI_RESPONSES, "https://responses/custom%2Fproxy/", "qa", KEY).endpoint
+                .equals("https://responses/custom%2Fproxy/responses"), "encoded custom route survives model selection and validation");
         expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "model", ""));
         expect(IllegalArgumentException.class, () -> new LocalAgentRunner.Config(CONFIG.endpoint, "model", "key\r\nInjected: header"));
         expect(IllegalArgumentException.class, () -> new LocalAgentRunner(null, new Tools()));
@@ -1255,7 +1259,7 @@ public final class LocalAgentRunnerTest {
         void await() throws Exception { check(done.await(6, TimeUnit.SECONDS), "runner completed within test deadline"); }
     }
 
-    private static final class Fixture implements AutoCloseable {
+    static final class Fixture implements AutoCloseable {
         final HttpServer server;
         final ExecutorService executor = Executors.newCachedThreadPool(runnable -> { Thread thread = new Thread(runnable, "local-agent-mock"); thread.setDaemon(true); return thread; });
         final List<String> auth = Collections.synchronizedList(new ArrayList<>()), paths = Collections.synchronizedList(new ArrayList<>());
@@ -1288,10 +1292,13 @@ public final class LocalAgentRunnerTest {
             return runner(CONFIG, tools, requestTimeout, turnTimeout);
         }
         LocalAgentRunner runner(LocalAgentRunner.Config config, Tools tools, int requestTimeout, int turnTimeout) {
-            return new LocalAgentRunner(config, tools, url -> {
+            return new LocalAgentRunner(config, tools, connections(config), requestTimeout, turnTimeout);
+        }
+        LocalAgentRunner.Connections connections(LocalAgentRunner.Config config) {
+            return url -> {
                 check(url.toString().equals(config.endpoint), "transport seam receives validated HTTPS endpoint");
                 return (HttpURLConnection) new URL("http://127.0.0.1:" + server.getAddress().getPort() + url.getFile()).openConnection(Proxy.NO_PROXY);
-            }, requestTimeout, turnTimeout);
+            };
         }
         void checkErrors() { if (error.get() != null) throw new AssertionError("Mock server assertion", error.get()); }
         @Override public void close() { server.stop(0); executor.shutdownNow(); checkErrors(); }
@@ -1310,8 +1317,8 @@ public final class LocalAgentRunnerTest {
     private static JSONObject responsesReply(JSONArray output) throws Exception { return new JSONObject().put("status", "completed").put("output", output); }
     private static JSONObject responseCall(String id, String name, String args) throws Exception { return new JSONObject().put("type", "function_call").put("call_id", id).put("name", name).put("arguments", args); }
     private static JSONObject responseText(String text) throws Exception { return new JSONObject().put("type", "message").put("role", "assistant").put("content", new JSONArray().put(new JSONObject().put("type", "output_text").put("text", text))); }
-    private static void reply(HttpExchange exchange, JSONObject body) throws Exception { send(exchange, 200, "application/json; charset=utf-8", body.toString()); }
-    private static void send(HttpExchange exchange, int status, String type, String body) throws IOException {
+    static void reply(HttpExchange exchange, JSONObject body) throws Exception { send(exchange, 200, "application/json; charset=utf-8", body.toString()); }
+    static void send(HttpExchange exchange, int status, String type, String body) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", type); byte[] data = body.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, data.length); exchange.getResponseBody().write(data); exchange.close();
     }

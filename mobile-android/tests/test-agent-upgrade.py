@@ -12,7 +12,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
-    parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on 0.8.24 before upgrading a fresh AVD")
+    parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
     args = parser.parse_args()
 
     def adb(*words, timeout=120):
@@ -49,6 +49,7 @@ def main():
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
     run("LocalAgentUiSmoke")
+    run("LocalAgentModelDiscoverySmoke")
     run("LocalAgentDeviceSmoke")
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")

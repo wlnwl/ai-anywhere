@@ -11,6 +11,7 @@ New-Item -ItemType Directory -Force $output | Out-Null
 $zxing=Join-Path $PSScriptRoot 'libs/zxing-core-3.5.3.jar'
 $sources=@(Get-ChildItem (Join-Path $PSScriptRoot 'src/local/ai/anywhere/*.java') | ForEach-Object {$_.FullName})
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentUiHistoryTest.java'
+$sources+=Join-Path $PSScriptRoot 'tests/LocalAgentModelEditorTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentLifecycleTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentFolderSearchTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentUsageLedgerTest.java'
@@ -18,7 +19,7 @@ $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentCalendarTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentAppsTest.java'
 & "$JavaHome/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$JsonJar;$AndroidJar;$zxing" -d $output @sources
 if($LASTEXITCODE -ne 0){throw 'Local Agent UI compilation failed.'}
-foreach($test in @('LocalAgentUiHistoryTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest','LocalAgentCalendarTest','LocalAgentAppsTest')) {
+foreach($test in @('LocalAgentUiHistoryTest','LocalAgentModelEditorTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest','LocalAgentCalendarTest','LocalAgentAppsTest')) {
     & "$JavaHome/bin/java.exe" -cp "$output;$JsonJar;$AndroidJar;$zxing" "local.ai.anywhere.$test"
     if($LASTEXITCODE -ne 0){throw "$test failed."}
 }

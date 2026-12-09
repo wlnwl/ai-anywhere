@@ -1,16 +1,25 @@
 package local.ai.anywhere;
 
 import android.content.res.ColorStateList;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.TextView;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.Supplier;
 
 /** Named model configurations; saving and selecting are local operations, never a test request. */
 final class LocalAgentModelProfilesUi {
@@ -20,12 +29,14 @@ final class LocalAgentModelProfilesUi {
     private final Runnable changed, openUsage;
     private final SheetFactory factory;
     private final List<DialogUi.Sheet> owned = new ArrayList<>();
+    private final List<EditorRequests> editors = new ArrayList<>();
+    private final Handler handler = new Handler(Looper.getMainLooper());
 
     LocalAgentModelProfilesUi(MainActivity activity, Runnable changed, SheetFactory factory, Runnable openUsage) {
         this.activity = activity; this.credentials = new LocalAgentCredentials(activity);
         this.changed = changed; this.factory = factory; this.openUsage = openUsage;
     }
-    void close() { for (DialogUi.Sheet sheet : new ArrayList<>(owned)) sheet.dismiss(); owned.clear(); }
+    void close() { for (EditorRequests editor : new ArrayList<>(editors)) editor.dispose(); for (DialogUi.Sheet sheet : new ArrayList<>(owned)) sheet.dismiss(); owned.clear(); }
     void open() { close(); manager(); }
     void openActiveEditor() {
         close();
@@ -99,12 +110,36 @@ final class LocalAgentModelProfilesUi {
         EditText endpoint = activity.popupUi.field(hint(existing == null ? providers[0] : existing.provider), existing == null ? "" : existing.endpoint, false);
         EditText model = activity.popupUi.field("模型 ID", existing == null ? "" : existing.model, false);
         EditText key = activity.popupUi.field(existing == null ? "API Key" : "留空保留已保存的 API Key", "", false);
+        endpoint.setContentDescription("模型服务地址"); model.setContentDescription("模型 ID"); key.setContentDescription("模型 API Key");
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         sheet.content.addView(activity.popupUi.label("服务地址")); sheet.content.addView(endpoint);
         sheet.content.addView(activity.popupUi.label("模型")); sheet.content.addView(model);
         sheet.content.addView(activity.popupUi.label("API Key")); sheet.content.addView(key);
-        protocols.setOnCheckedChangeListener((group, id) -> { for (int i=0;i<choices.length;i++) if (choices[i].getId()==id) endpoint.setHint(hint(providers[i])); });
+        Supplier<LocalAgentRunner.Provider> selectedProvider = () -> {
+            for (int i=0;i<choices.length;i++) if (choices[i].getId()==protocols.getCheckedRadioButtonId()) return providers[i];
+            return providers[0];
+        };
+        EditorRequests requests = new EditorRequests(sheet, existing, selectedProvider, endpoint, model, key);
+        editors.add(requests);
+        protocols.setOnCheckedChangeListener((group, id) -> { endpoint.setHint(hint(selectedProvider.get())); requests.changed(); });
+        sheet.content.addView(activity.popupUi.actionLink("从服务获取模型", "用当前协议、地址和密钥查询目录。选中只回填模型 ID，仍需保存；也可以继续手填自定义名称。", requests::openCatalog));
+        sheet.content.addView(activity.popupUi.label("测试模型会向当前服务发送独立测试消息，最多 2 次请求，可能计费；不会携带聊天、调用设备工具或自动保存配置。"));
+        requests.testButton = activity.popupUi.actionLink("测试模型", "检查当前模型实际返回的文字和工具往返结果", requests::test);
+        sheet.content.addView(requests.testButton);
+        requests.testStatus = activity.popupUi.label(""); requests.testStatus.setVisibility(View.GONE); sheet.content.addView(requests.testStatus);
+        requests.cancelTestButton = activity.popupUi.actionLink("取消模型测试", "保留编辑内容，不继续请求", requests::cancelTest);
+        requests.cancelTestButton.setVisibility(View.GONE); sheet.content.addView(requests.cancelTestButton);
+        TextWatcher invalidate = new TextWatcher() {
+            public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            public void onTextChanged(CharSequence text, int start, int before, int count) { requests.changed(); }
+            public void afterTextChanged(Editable text) {}
+        };
+        endpoint.addTextChangedListener(invalidate); model.addTextChangedListener(invalidate); key.addTextChangedListener(invalidate);
+        sheet.content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View view) {}
+            public void onViewDetachedFromWindow(View view) { requests.dispose(); key.setText(""); }
+        });
         CheckBox use = new CheckBox(activity); use.setText("保存后使用这个配置"); use.setContentDescription("保存后使用这个配置");
         use.setTextColor(AppPalette.read(activity).text); use.setButtonTintList(ColorStateList.valueOf(activity.popupUi.accentColor()));
         use.setChecked(profile == null || editingActive);
@@ -114,19 +149,183 @@ final class LocalAgentModelProfilesUi {
         if (profile != null) sheet.content.addView(activity.popupUi.actionLink("清除模型凭据", "只删除这项配置，其他模型与聊天记录保留", () -> confirmDelete(profile, sheet, fromManager ? this::manager : null)));
         sheet.setPrimary("保存模型", () -> {
             try {
-                LocalAgentRunner.Provider selected = providers[0];
-                for (int i=0;i<choices.length;i++) if (choices[i].getId()==protocols.getCheckedRadioButtonId()) selected=providers[i];
-                String entered = key.getText().toString().trim(), secret = entered.isEmpty() && existing != null ? existing.apiKey : entered;
-                LocalAgentRunner.Config config = new LocalAgentRunner.Config(selected, endpoint.getText().toString().trim(), model.getText().toString().trim(), secret);
-                if (entered.isEmpty() && existing != null && (selected != existing.provider || !URI.create(config.endpoint).getAuthority().equalsIgnoreCase(URI.create(existing.endpoint).getAuthority()))) {
-                    sheet.setError("更换服务或协议后，请填写对应服务的 API Key。"); return;
-                }
+                requests.changed();
+                LocalAgentRunner.Config config = requests.config();
                 credentials.saveProfile(profile == null ? null : profile.id, name.getText().toString(), config, use.isChecked());
                 key.setText(""); sheet.dismiss(); changed.run(); if (fromManager) manager();
             } catch (IllegalArgumentException invalid) { sheet.setError(invalid.getMessage()); }
             catch (Exception error) { sheet.setError("无法加密保存模型配置，请重试。"); }
         });
         sheet.setSecondary("取消", () -> { key.setText(""); sheet.dismiss(); if (fromManager) manager(); }); sheet.show();
+    }
+
+    /** A blank key may reuse only the same saved provider and authority, before any network request. */
+    static String editorKey(LocalAgentRunner.Provider provider, String endpoint, String entered, LocalAgentRunner.Config existing) {
+        String secret = entered.trim();
+        if (!secret.isEmpty() || existing == null) return secret;
+        final URI address;
+        try { address = URI.create(endpoint.trim()); }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("模型地址格式无效。"); }
+        if (provider != existing.provider || address.getAuthority() == null
+                || !address.getAuthority().equalsIgnoreCase(URI.create(existing.endpoint).getAuthority()))
+            throw new IllegalArgumentException("更换服务或协议后，请填写对应服务的 API Key。");
+        return existing.apiKey;
+    }
+
+    static String selectedModelEndpoint(LocalAgentRunner.Provider provider, String endpoint, String model) {
+        String address = endpoint.trim();
+        if (provider != LocalAgentRunner.Provider.GEMINI || !address.endsWith(":generateContent")) return address;
+        int boundary = address.lastIndexOf("/models/");
+        if (boundary < 0) return address;
+        String id = model.startsWith("models/") ? model.substring(7) : model;
+        if (!id.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) throw new IllegalArgumentException("Gemini 模型名称无效。");
+        return address.substring(0, boundary) + "/models/" + id + ":generateContent";
+    }
+
+    private final class EditorRequests {
+        final DialogUi.Sheet editor;
+        final LocalAgentRunner.Config existing;
+        final Supplier<LocalAgentRunner.Provider> provider;
+        final EditText endpoint, model, key;
+        View testButton, cancelTestButton;
+        TextView testStatus;
+        CatalogPicker picker;
+        LocalAgentRunner.Call probe;
+        long revision;
+        boolean disposed;
+
+        EditorRequests(DialogUi.Sheet editor, LocalAgentRunner.Config existing, Supplier<LocalAgentRunner.Provider> provider,
+                       EditText endpoint, EditText model, EditText key) {
+            this.editor = editor; this.existing = existing; this.provider = provider;
+            this.endpoint = endpoint; this.model = model; this.key = key;
+        }
+        boolean live() { return !disposed && editor.dialog.isShowing() && !activity.isFinishing() && !activity.isDestroyed(); }
+        String secret() { return editorKey(provider.get(), endpoint.getText().toString(), key.getText().toString(), existing); }
+        LocalAgentRunner.Config config() {
+            return new LocalAgentRunner.Config(provider.get(), endpoint.getText().toString(), model.getText().toString(), secret());
+        }
+        void changed() {
+            revision++;
+            if (picker != null) picker.close();
+            if (probe != null) { probe.cancel(); probe = null; }
+            if (testStatus != null) { testStatus.setText(""); testStatus.setVisibility(View.GONE); }
+            testBusy(false);
+        }
+        void dispose() { if (disposed) return; disposed = true; changed(); editors.remove(this); }
+        void testBusy(boolean busy) {
+            if (testButton != null) testButton.setEnabled(!busy);
+            if (cancelTestButton != null) cancelTestButton.setVisibility(busy ? View.VISIBLE : View.GONE);
+        }
+        void cancelTest() {
+            if (probe == null) return;
+            changed(); testStatus.setText("已取消模型测试，编辑内容已保留。"); testStatus.setVisibility(View.VISIBLE);
+        }
+        void test() {
+            if (!live() || probe != null) return;
+            try {
+                LocalAgentRunner.Config config = config(); changed(); long request = revision;
+                editor.setError(null); testBusy(true); testStatus.setVisibility(View.VISIBLE); testStatus.setText("正在测试当前模型…");
+                probe = new LocalAgentModelProbe(activity).start(config, message -> handler.post(() -> {
+                    if (!live() || revision != request) return;
+                    probe = null; testBusy(false); testStatus.setText(message);
+                }));
+            } catch (IllegalArgumentException invalid) { testBusy(false); editor.setError(invalid.getMessage()); }
+        }
+        void openCatalog() {
+            if (!live() || picker != null) return;
+            try {
+                LocalAgentModelCatalog client = new LocalAgentModelCatalog(provider.get(), endpoint.getText().toString(), secret());
+                changed(); editor.setError(null); picker = new CatalogPicker(this, client); picker.open();
+            } catch (IllegalArgumentException invalid) { editor.setError(invalid.getMessage()); }
+        }
+    }
+
+    private final class CatalogPicker {
+        static final int DISPLAY_BATCH = 50;
+        final EditorRequests owner;
+        final LocalAgentModelCatalog client;
+        final LinkedHashMap<String, LocalAgentModelCatalog.Model> models = new LinkedHashMap<>();
+        DialogUi.Sheet view;
+        EditText search;
+        LinearLayout rows;
+        TextView status;
+        View showMore;
+        LocalAgentModelCatalog.Call call;
+        String next = "", notice = "";
+        long generation;
+        int displayLimit = DISPLAY_BATCH;
+        boolean closed;
+
+        CatalogPicker(EditorRequests owner, LocalAgentModelCatalog client) { this.owner = owner; this.client = client; }
+        boolean live() { return !closed && owner.live() && owner.picker == this && view.dialog.isShowing(); }
+        void open() {
+            view = sheet("选择模型", "目录来自当前编辑的服务和密钥。只搜索已加载的条目，未列出不代表不能手填；选中后还需点“保存模型”。");
+            search = activity.popupUi.field("搜索已加载模型", "", false); search.setContentDescription("搜索已加载模型"); view.content.addView(search);
+            status = activity.popupUi.label("正在获取模型…"); view.content.addView(status);
+            showMore = activity.popupUi.actionLink("显示更多已加载模型", "每次展开 50 项，不再次请求服务", () -> {
+                if (!live()) return;
+                displayLimit += DISPLAY_BATCH; render();
+            });
+            showMore.setVisibility(View.GONE); view.content.addView(showMore);
+            rows = new LinearLayout(activity); rows.setOrientation(LinearLayout.VERTICAL); view.content.addView(rows);
+            search.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) { displayLimit = DISPLAY_BATCH; render(); }
+                public void afterTextChanged(Editable s) {}
+            });
+            view.content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                public void onViewAttachedToWindow(View v) {}
+                public void onViewDetachedFromWindow(View v) { close(); }
+            });
+            view.setPrimary("加载下一页", () -> load(next)); view.setPrimaryEnabled(false);
+            view.setSecondary("关闭", this::close); view.show(); load("");
+        }
+        void load(String cursor) {
+            if (!live() || call != null) return;
+            long request = ++generation; view.setError(null); view.setBusy(true, "正在获取模型…");
+            call = client.load(cursor, new LocalAgentModelCatalog.Listener() {
+                public void onComplete(LocalAgentModelCatalog.Page page) { handler.post(() -> {
+                    if (!live() || generation != request) return;
+                    call = null; next = page.nextCursor; notice = page.notice;
+                    for (LocalAgentModelCatalog.Model model : page.models) models.put(model.id, model);
+                    view.setBusy(false, null); view.setPrimary("加载下一页", () -> load(next)); view.setPrimaryEnabled(!next.isEmpty()); render();
+                }); }
+                public void onError(LocalAgentRunner.Failure failure) { handler.post(() -> {
+                    if (!live() || generation != request) return;
+                    call = null; view.setBusy(false, null); view.setPrimary("重试获取模型", () -> load(cursor)); view.setPrimaryEnabled(true);
+                    view.setError(failure.message); render();
+                }); }
+            });
+        }
+        void render() {
+            if (closed || rows == null) return;
+            String query = search.getText().toString().trim().toLowerCase(Locale.ROOT); int matched = 0, shown = 0; rows.removeAllViews();
+            for (LocalAgentModelCatalog.Model model : models.values()) {
+                if (!model.id.toLowerCase(Locale.ROOT).contains(query) && !model.label.toLowerCase(Locale.ROOT).contains(query)) continue;
+                matched++;
+                if (shown >= displayLimit) continue;
+                shown++;
+                View row = activity.popupUi.actionLink(model.id, model.label.equals(model.id) ? null : model.label, () -> {
+                    if (!live()) return;
+                    try {
+                        String address = selectedModelEndpoint(owner.provider.get(), owner.endpoint.getText().toString(), model.id);
+                        close(); owner.endpoint.setText(address); owner.model.setText(model.id); owner.model.setSelection(owner.model.length());
+                        owner.editor.setError(null);
+                    } catch (IllegalArgumentException invalid) { view.setError(invalid.getMessage()); }
+                });
+                row.setContentDescription("选择模型：" + model.id); rows.addView(row);
+            }
+            showMore.setVisibility(matched > shown ? View.VISIBLE : View.GONE);
+            status.setText("已加载 " + models.size() + " 个模型 · 当前匹配 " + matched + " · 已显示 " + shown + (next.isEmpty() ? "" : " · 还有下一页")
+                    + (notice.isEmpty() ? "" : "\n" + notice));
+            if (shown == 0) rows.addView(activity.popupUi.label(models.isEmpty() ? "尚无可选条目。目录不可用时仍可返回手填模型 ID。" : "已加载条目中没有匹配模型。可以清空搜索或加载下一页。"));
+        }
+        void close() {
+            if (closed) return; closed = true; generation++;
+            if (call != null) { call.cancel(); call = null; }
+            if (owner.picker == this) owner.picker = null;
+            if (view != null) view.dismiss();
+        }
     }
     private static String protocol(LocalAgentRunner.Provider provider) {
         switch (provider) {

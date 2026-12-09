@@ -68,7 +68,7 @@ final class LocalAgentToolCatalog {
         return definition;
     }
 
-    private static JSONObject tool(String name, String description, String fields, String[] options) throws JSONException {
+    static JSONObject tool(String name, String description, String fields, String[] options) throws JSONException {
         JSONObject properties = new JSONObject();
         JSONArray required = new JSONArray();
         if (fields != null) for (String field : fields.split(",")) {

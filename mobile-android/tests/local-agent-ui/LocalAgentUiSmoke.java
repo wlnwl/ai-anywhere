@@ -51,6 +51,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 stage = "in_place_model_profile_upgrade_" + profileUpgrade;
                 verifyProfileUpgrade(activity, local, credentials);
                 report.putString("profileUpgrade", profileUpgrade);
+                report.putString("installed_version",activity.getPackageManager().getPackageInfo(activity.getPackageName(),0).versionName);
                 report.putBoolean("ok", true); report.putInt("assertions", assertions);
                 finish(Activity.RESULT_OK, report); return;
             }
@@ -192,29 +193,35 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         Class<?> type = activity.getClassLoader().loadClass("local.ai.anywhere.LocalAgentRunner$Config");
         Object queue = field(local, "queue");
         SharedPreferences prefs = activity.getSharedPreferences("local_agent_model", 0);
+        SharedPreferences upgrade = activity.getSharedPreferences("qa_model_upgrade", 0);
         if ("seed".equals(profileUpgrade)) {
-            require("0.8.24".equals(activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName), "legacy fixture uses real 0.8.24 APK");
             require(method(credentials, "load").invoke(credentials) == null, "fresh emulator credential slot");
             Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, String.class);
             constructor.setAccessible(true);
             Object config = constructor.newInstance("https://profile-fixture.invalid", model, secret);
             method(credentials, "save", type).invoke(credentials, config);
-            require(prefs.contains("configuration"), "old application created its original encrypted configuration");
+            boolean legacy = prefs.contains("configuration");
+            Object saved = method(credentials,"load").invoke(credentials);
+            require(legacy || prefs.contains("profiles"), "previous application persisted encrypted configuration in its own format");
+            require(upgrade.edit().putString("sourceVersion", activity.getPackageManager().getPackageInfo(activity.getPackageName(),0).versionName)
+                    .putBoolean("legacy",legacy).putString("profileId",legacy?"legacy-model":(String)field(saved,"profileId")).commit(),"upgrade fixture identity recorded without credentials");
             method(queue, "enqueue", String.class, String.class, type, java.util.List.class, java.util.List.class)
-                    .invoke(queue, chat, "QA queued before upgrade", config, java.util.Collections.emptyList(), java.util.Collections.emptyList());
+                    .invoke(queue, chat, "QA queued before upgrade", legacy?config:saved, java.util.Collections.emptyList(), java.util.Collections.emptyList());
             return;
         }
         require("verify".equals(profileUpgrade), "recognized upgrade operation");
         Object saved = method(credentials, "load").invoke(credentials);
-        require(saved != null && model.equals(field(saved, "model")) && secret.equals(field(saved, "apiKey")), "upgrade reads legacy Android Keystore credentials");
-        require("legacy-model".equals(field(saved, "profileId")) && !prefs.contains("configuration"), "migrated profile active after in-place install");
+        require(saved != null && model.equals(field(saved, "model")) && secret.equals(field(saved, "apiKey")), "upgrade reads existing Android Keystore credentials");
+        require(!upgrade.getString("sourceVersion","").isEmpty(),"actual previous installed version recorded");
+        require(upgrade.getString("profileId","").equals(field(saved,"profileId")) && !prefs.contains("configuration"), "same migrated or named profile active after in-place install");
         Object item = ((java.util.List<?>) method(queue, "list", String.class).invoke(queue, chat)).get(0);
-        require((Boolean)method(item, "matches", type).invoke(item, saved), "queue written by 0.8.24 recognizes the migrated active profile");
+        require((Boolean)method(item, "matches", type).invoke(item, saved), "queue written by previous APK recognizes the active profile after upgrade");
         Object other = method(saved, "withProfile", String.class).invoke(saved, "other-fixture");
         require(!(Boolean)method(item, "matches", type).invoke(item, other), "same route in another profile cannot claim the legacy message");
         require(!prefs.getAll().toString().contains(secret) && !prefs.getAll().toString().contains(model), "private Android preferences retain ciphertext only");
         method(queue, "remove", item.getClass()).invoke(queue, item);
         method(credentials, "clear").invoke(credentials);
+        require(upgrade.edit().clear().commit(),"removed upgrade identity fixture");
         require(method(credentials, "load").invoke(credentials) == null, "removed owned upgrade fixture");
     }
 

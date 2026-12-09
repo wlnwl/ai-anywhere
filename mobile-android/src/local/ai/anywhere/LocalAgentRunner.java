@@ -50,6 +50,16 @@ final class LocalAgentRunner {
 
     enum Provider { OPENAI_COMPATIBLE, ANTHROPIC, GEMINI, OPENAI_RESPONSES }
 
+    enum Mode {
+        CHAT(RULES, MAX_ROUNDS, MAX_TOOLS, 4096),
+        MODEL_TEST("请按当前测试消息调用所列工具，随后只回复工具给出的标记。", 2, 1, 512);
+        final String instructions;
+        final int rounds, tools, outputTokens;
+        Mode(String instructions, int rounds, int tools, int outputTokens) {
+            this.instructions = instructions; this.rounds = rounds; this.tools = tools; this.outputTokens = outputTokens;
+        }
+    }
+
     static final class Config {
         static final String LEGACY_PROFILE_ID = "legacy-model";
         final Provider provider;
@@ -83,23 +93,24 @@ final class LocalAgentRunner {
                         || uri.getPort() == 0 || uri.getPort() > 65535) {
                     throw new IllegalArgumentException("模型地址须为不含账号、查询参数或片段的 HTTPS 地址。");
                 }
-                while (address.endsWith("/")) address = address.substring(0, address.length() - 1);
-                String path = uri.getPath();
+                String path = uri.getRawPath();
+                while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
                 if (provider == Provider.GEMINI) {
                     if (modelName.startsWith("models/")) modelName = modelName.substring(7);
                     if (!modelName.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,199}")) throw new IllegalArgumentException("Gemini 模型名称无效。");
                     String suffix = "/models/" + modelName + ":generateContent";
-                    if (address.endsWith(":generateContent")) {
-                        if (!address.endsWith(suffix)) throw new IllegalArgumentException("Gemini 地址中的模型须与所选模型一致。");
+                    if (path.endsWith(":generateContent")) {
+                        if (!path.endsWith(suffix)) throw new IllegalArgumentException("Gemini 地址中的模型须与所选模型一致。");
                     } else {
-                        if (!address.endsWith("/v1beta") && !address.endsWith("/v1")) address += "/v1beta";
-                        address += suffix;
+                        if (!path.endsWith("/v1beta") && !path.endsWith("/v1")) path += "/v1beta";
+                        path += suffix;
                     }
                 } else {
-                    if (path == null || path.isEmpty() || "/".equals(path)) address += "/v1";
+                    if (path.isEmpty()) path = "/v1";
                     String suffix = provider == Provider.ANTHROPIC ? "/messages" : provider == Provider.OPENAI_RESPONSES ? "/responses" : "/chat/completions";
-                    if (!address.endsWith(suffix)) address += suffix;
+                    if (!path.endsWith(suffix)) path += suffix;
                 }
+                address = uri.getScheme() + "://" + uri.getRawAuthority() + path;
             } catch (URISyntaxException invalid) {
                 throw new IllegalArgumentException("模型地址格式无效。");
             }
@@ -169,6 +180,7 @@ final class LocalAgentRunner {
     private final Connections connections;
     private final int requestTimeoutMs;
     private final int turnTimeoutMs;
+    private final Mode mode;
 
     LocalAgentRunner(Config config, ToolDispatcher tools) {
         this(config, tools, url -> (HttpURLConnection) url.openConnection(), 45000, 180000);
@@ -176,11 +188,15 @@ final class LocalAgentRunner {
 
     /** Package-private transport seam for actual loopback HTTP tests; production always validates HTTPS. */
     LocalAgentRunner(Config config, ToolDispatcher tools, Connections connections, int requestTimeoutMs, int turnTimeoutMs) {
+        this(config, tools, connections, requestTimeoutMs, turnTimeoutMs, Mode.CHAT);
+    }
+
+    LocalAgentRunner(Config config, ToolDispatcher tools, Connections connections, int requestTimeoutMs, int turnTimeoutMs, Mode mode) {
         if (config == null || tools == null || connections == null || requestTimeoutMs <= 0 || turnTimeoutMs <= 0) {
             throw new IllegalArgumentException("请先配置模型和本机工具。");
         }
         this.config = config; this.tools = tools; this.connections = connections;
-        this.requestTimeoutMs = requestTimeoutMs; this.turnTimeoutMs = turnTimeoutMs;
+        this.requestTimeoutMs = requestTimeoutMs; this.turnTimeoutMs = turnTimeoutMs; this.mode = mode;
     }
 
     /** The caller owns conversation persistence and marshals listener callbacks to its UI thread. */
@@ -423,13 +439,13 @@ final class LocalAgentRunner {
         String nativeKey = config.provider == Provider.ANTHROPIC ? "_localAnthropic"
                 : config.provider == Provider.GEMINI ? "_localGemini" : config.provider == Provider.OPENAI_RESPONSES ? "_localResponses" : "";
         LocalAgentContext context = new LocalAgentContext(nativeKey);
-        int overhead = LocalAgentContext.estimateText(RULES) + LocalAgentContext.estimateText(definitions.toString()) + 512;
+        int overhead = LocalAgentContext.estimateText(mode.instructions) + LocalAgentContext.estimateText(definitions.toString()) + 512;
         boolean contextRetried = false;
-        for (int round = call.rounds + 1; round <= MAX_ROUNDS; round++) {
+        for (int round = call.rounds + 1; round <= mode.rounds; round++) {
             call.throwIfCancelled();
             call.rounds = round;
             call.checkpoint(history, "READY", "", "", "");
-            call.status("正在请求模型（第 " + round + "/" + MAX_ROUNDS + " 轮）…");
+            call.status("正在请求模型（第 " + round + "/" + mode.rounds + " 轮）…");
             LocalAgentContext.View view = context.prepare(history, overhead, false);
             if (!view.fits()) throw fail(Code.LIMIT, "较早上下文已尽量压缩，但用户原话、系统资料、图片或完整工具记录仍超过本机请求容量。请减少所选资料或新建会话；原记录没有删除。");
             if (view.compressed) call.status("已压缩较早上下文，保留当前问题与完整工具对应关系；本机记录不变。");
@@ -437,7 +453,7 @@ final class LocalAgentRunner {
             JSONObject responseBody;
             try { responseBody = request(call, payload); }
             catch (AgentException rejected) {
-                if (!rejected.contextTooLong || contextRetried) throw rejected;
+                if (!rejected.contextTooLong || contextRetried || mode == Mode.MODEL_TEST) throw rejected;
                 contextRetried = true;
                 LocalAgentContext.View tighter = context.prepare(history, overhead, true);
                 JSONObject retry = modelRequest(tighter.messages, definitions);
@@ -468,7 +484,7 @@ final class LocalAgentRunner {
                 call.checkpoint(history, "COMPLETE", "", "", text);
                 return new Result(text, history);
             }
-            if (round == MAX_ROUNDS || calls.length() > 4 || call.executed + calls.length() > MAX_TOOLS) {
+            if (round == mode.rounds || calls.length() > 4 || call.executed + calls.length() > mode.tools) {
                 throw fail(Code.LIMIT, "本轮达到工具调用上限，已停止；请根据已有结果缩小问题后重试。");
             }
             JSONObject[] arguments = new JSONObject[calls.length()];
@@ -510,7 +526,7 @@ final class LocalAgentRunner {
                 call.checkpoint(history, "TOOL_RUNNING", name, item.getString("id"), "");
                 call.throwIfCancelled();
                 if (!LocalAgentCheckpoint.readOnly(name, arguments[i])) call.completedOperations.add(operation);
-                call.status("执行工具 " + call.executed + "/" + MAX_TOOLS + "：" + name);
+                call.status("执行工具 " + call.executed + "/" + mode.tools + "：" + name);
                 String output;
                 try { output = tools.execute(name, arguments[i], call); }
                 catch (Exception error) {
@@ -573,9 +589,9 @@ final class LocalAgentRunner {
     private JSONObject modelRequest(JSONArray history, JSONArray definitions) throws JSONException, AgentException {
         if (config.provider == Provider.GEMINI) return geminiRequest(history, definitions);
         if (config.provider == Provider.OPENAI_RESPONSES) return responsesRequest(history, definitions);
-        JSONObject request = new JSONObject().put("model", config.model).put("stream", false).put("max_tokens", 4096);
+        JSONObject request = new JSONObject().put("model", config.model).put("stream", false).put("max_tokens", mode.outputTokens);
         if (config.provider == Provider.OPENAI_COMPATIBLE) {
-            JSONArray wire = new JSONArray().put(new JSONObject().put("role", "system").put("content", RULES));
+            JSONArray wire = new JSONArray().put(new JSONObject().put("role", "system").put("content", mode.instructions));
             for (int i = 0; i < history.length(); i++) {
                 JSONObject original = history.getJSONObject(i), clean = new JSONObject();
                 for (String key : new String[]{"role", "content", "tool_calls", "tool_call_id"}) if (original.has(key)) clean.put(key, original.get(key));
@@ -597,7 +613,7 @@ final class LocalAgentRunner {
             if (definitions.length() > 0) request.put("tools", definitions).put("tool_choice", "auto").put("parallel_tool_calls", false);
             return request;
         }
-        StringBuilder system = new StringBuilder(RULES);
+        StringBuilder system = new StringBuilder(mode.instructions);
         JSONArray wire = new JSONArray();
         for (int i = 0; i < history.length(); i++) {
             JSONObject message = history.getJSONObject(i);
@@ -651,7 +667,7 @@ final class LocalAgentRunner {
     }
 
     private JSONObject geminiRequest(JSONArray history, JSONArray definitions) throws JSONException, AgentException {
-        StringBuilder system = new StringBuilder(RULES);
+        StringBuilder system = new StringBuilder(mode.instructions);
         JSONArray contents = new JSONArray();
         Map<String, String> names = new HashMap<>();
         Set<String> nativeIds = new HashSet<>();
@@ -708,7 +724,7 @@ final class LocalAgentRunner {
             for (int p = 0; p < parts.length(); p++) target.put(parts.get(p));
         }
         JSONObject request = new JSONObject().put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", system.toString()))))
-                .put("contents", contents).put("generationConfig", new JSONObject().put("maxOutputTokens", 4096));
+                .put("contents", contents).put("generationConfig", new JSONObject().put("maxOutputTokens", mode.outputTokens));
         if (definitions.length() > 0) {
             JSONArray declarations = new JSONArray();
             for (int i = 0; i < definitions.length(); i++) {
@@ -779,7 +795,7 @@ final class LocalAgentRunner {
     }
 
     private JSONObject responsesRequest(JSONArray history, JSONArray definitions) throws JSONException {
-        StringBuilder instructions = new StringBuilder(RULES);
+        StringBuilder instructions = new StringBuilder(mode.instructions);
         JSONArray input = new JSONArray();
         for (int i = 0; i < history.length(); i++) {
             JSONObject message = history.getJSONObject(i);
@@ -814,7 +830,7 @@ final class LocalAgentRunner {
             }
         }
         JSONObject request = new JSONObject().put("model", config.model).put("instructions", instructions.toString()).put("input", input)
-                .put("store", false).put("stream", false).put("max_output_tokens", 4096).put("include", new JSONArray().put("reasoning.encrypted_content"));
+                .put("store", false).put("stream", false).put("max_output_tokens", mode.outputTokens).put("include", new JSONArray().put("reasoning.encrypted_content"));
         if (definitions.length() > 0) {
             JSONArray flat = new JSONArray();
             for (int i = 0; i < definitions.length(); i++) {
