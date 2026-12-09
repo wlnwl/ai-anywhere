@@ -101,7 +101,7 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
                     !(Boolean) field(activity, "ready")
                             && ((String) field(activity, "server")).isEmpty()
                             && method(modelCredentials, "load").invoke(modelCredentials) == null
-                            && activity.getSharedPreferences("mika_app_control", 0).getAll().isEmpty(),
+                            && clearedCredentials(activity.getSharedPreferences("mika_app_control", 0).getAll()),
                     "isolated target has no account, model or actual Mika token");
             fixture = new Fixture();
             fixture.start();
@@ -261,7 +261,7 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
                                     && prefs.getInt("port", -1) == fixture.server.getLocalPort(),
                             "cleanup still owns the exact synthetic credential record");
                     method(mikaCredentials, "clear").invoke(mikaCredentials);
-                    check(prefs.getAll().isEmpty(), "production clear removes all credential fields");
+                    check(clearedCredentials(prefs.getAll()), "production clear removes credentials and leaves only explicit disconnected mode");
                     report.putBoolean(
                             "fixture_credentials_cleared",
                             "".equals(method(mikaCredentials, "token").invoke(mikaCredentials)));
@@ -298,7 +298,7 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
         boolean alias = keys.containsAlias("ai-anywhere.mika-token.v1");
         report.putString("credential_keys", new java.util.TreeSet<>(stored.keySet()).toString());
         report.putBoolean("credential_alias_present", alias);
-        check(stored.isEmpty(), "production clear persists across force-stop and fresh process");
+        check(clearedCredentials(stored), "production clear persists across force-stop and fresh process");
         check(!alias, "production clear removes only its dedicated token key");
     }
 
@@ -487,6 +487,10 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
                 () -> field(mikaUi, "reader") == null && field(mikaUi, "sheet") != null,
                 "Mika read completed");
         fixture.healthy();
+    }
+
+    private static boolean clearedCredentials(Map<String, ?> stored) {
+        return stored.isEmpty() || stored.size() == 1 && "disconnected".equals(stored.get("connection_mode"));
     }
 
     private void select(String id) throws Exception {

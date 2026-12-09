@@ -2347,6 +2347,7 @@ public class MainActivity extends Activity {
  }
 
  protected void onActivityResult(int req,int result,Intent data) {
+   if (mikaControl != null && mikaControl.onActivityResult(req, result, data)) return;
    if (localAgentUi != null && localAgentUi.onActivityResult(req, result, data)) return;
    super.onActivityResult(req,result,data);
    if(agentInputs.result(req,result,data))return;

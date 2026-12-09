@@ -19,6 +19,8 @@ final class MikaAppControl {
     private final MikaCredentials credentials;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Job active;
+    private Authorization authorizing;
+    private static int nextAuthorization = 0x6b00;
 
     MikaAppControl(MainActivity activity) {
         this.activity = activity;
@@ -27,14 +29,15 @@ final class MikaAppControl {
 
     static boolean matches(String text) { return MikaTaskApi.isUserCommand(text); }
 
-    /** Runs off the UI thread. Checks only API metadata at the saved loopback address. */
+    /** Runs off the UI thread; the selected connection never falls back to another transport. */
     String connectionStatus() {
         try {
-            String saved = credentials.token();
-            if (saved.isEmpty()) return "请先在「设备工具 → 连接 Mika」保存连接令牌。";
-            JSONObject metadata = new JSONObject(new MikaTaskApi(credentials.port(), saved).metadata());
+            MikaCredentials.Mode selected = credentials.mode();
+            boolean local = selected == MikaCredentials.Mode.LOCAL_READ;
+            JSONObject metadata = new JSONObject(selectedReadApi(selected).metadata());
             return metadata.optInt("api_version") == 1 && metadata.optJSONArray("capabilities") != null
-                    ? "已连接 Mika · 接口 v1" : "已收到响应，Mika 接口版本不兼容。";
+                    ? (local ? "已连接 Mika Dev · 本机只读 · 接口 v1" : "已连接 Mika · 令牌连接 · 接口 v1") : "已收到响应，Mika 接口版本不兼容。";
+        } catch (MikaLocalRead.ReadException | NoReadConnection error) { return error.getMessage();
         } catch (MikaTaskApi.ApiException error) { return error.getMessage(); }
         catch (java.net.SocketTimeoutException timeout) { return "Mika 本机接口响应超时，尚未确认连接。请打开 Mika Dev 检查本机连接，再回来复验。"; }
         catch (java.net.ConnectException unavailable) { return "Mika 本机端口未接受连接，请核对端口并在 Mika 中开启本机连接。"; }
@@ -47,7 +50,22 @@ final class MikaAppControl {
 
     private DialogUi.Sheet openSettings(boolean phoneHistory) {
         DialogUi.Sheet sheet = activity.popupUi.create("手机应用操作", "连接 Mika",
-                "在 Mika 的「电脑连接」中启用本机连接，把访问令牌粘贴到这里。AI Anywhere 使用这部手机的 127.0.0.1 连接 Mika。");
+                "可由 Mika Dev 在本机授权读取任务，无需复制令牌或启用局域网。需要创建、停止任务时，可明确配置下方原有令牌连接，或到 Mika 亲自操作。");
+        TextView mode = activity.popupUi.label(modeLabel()); mode.setContentDescription("Mika 连接方式"); sheet.content.addView(mode);
+        TextView connectionStatus = activity.popupUi.label("");
+        sheet.content.addView(activity.popupUi.actionLink("授权 Mika Dev 本机读取", "核验包名和签名后，由 Mika Dev 显示本机只读授权。只读取接口版本和公开任务。", () -> authorize(sheet, mode, connectionStatus)));
+        sheet.content.addView(activity.popupUi.actionLink("管理或撤销本机授权", "到 Mika Dev 的授权页查看或撤销；此处不会取得访问令牌。", () -> authorize(sheet, mode, connectionStatus)));
+        sheet.content.addView(activity.popupUi.actionLink("断开本机只读连接", "停止在 AI Anywhere 使用本机授权。撤销授权请使用上一项；不会自动改用已存令牌。", () -> {
+            if (authorizing != null) return;
+            if (!localReadOnly()) { connectionStatus.setText("当前未使用本机只读连接，连接方式未改变。"); return; }
+            try { credentials.select(MikaCredentials.Mode.DISCONNECTED); mode.setText(modeLabel()); connectionStatus.setText("已断开；Mika 内的授权未被撤销，旧令牌仍保留但不会使用。"); }
+            catch (IOException error) { sheet.setError(error.getMessage()); }
+        }));
+        if (credentials.hasToken()) sheet.content.addView(activity.popupUi.actionLink("使用已保存的令牌连接", "明确切回原有本机 HTTP 连接，允许按原流程创建和停止任务。", () -> {
+            if (authorizing != null) return;
+            try { credentials.select(MikaCredentials.Mode.LEGACY); mode.setText(modeLabel()); connectionStatus.setText("已选择原有令牌连接。"); }
+            catch (IOException error) { sheet.setError(error.getMessage()); }
+        }));
         sheet.content.addView(activity.popupUi.label("访问令牌使用 Android 密钥库加密保存。它允许创建和管理 Mika 任务；可随时在这里清除，或在 Mika 中重新生成。"));
         EditText port = activity.popupUi.field("端口", String.valueOf(credentials.port()), false);
         port.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -61,17 +79,17 @@ final class MikaAppControl {
         sheet.content.addView(port);
         sheet.content.addView(token);
         sheet.content.addView(development);
-        TextView connectionStatus = activity.popupUi.label("");
         boolean[] checking = {false};
-        sheet.content.addView(activity.popupUi.actionLink("验证已保存的连接", "用保存的令牌查询本机接口版本", () -> {
+        sheet.content.addView(activity.popupUi.actionLink("验证已保存的连接", "仅通过当前选择的连接查询接口版本；失败不切换通道。", () -> {
             if (checking[0]) return;
             checking[0] = true;
+            MikaCredentials.Mode checkedMode = credentials.mode();
             connectionStatus.setText("正在验证已保存的连接…");
             new Thread(() -> {
                 String status = connectionStatus();
                 handler.post(() -> {
                     checking[0] = false;
-                    if (sheet.dialog.isShowing()) connectionStatus.setText(status);
+                    if (sheet.dialog.isShowing() && credentials.mode() == checkedMode) connectionStatus.setText(status);
                 });
             }, "mika-connection-check").start();
         }));
@@ -86,6 +104,7 @@ final class MikaAppControl {
             catch (Exception error) { sheet.setError("清除密钥未完成，请重试"); }
         }));
         sheet.setPrimary("保存连接", () -> {
+            if (authorizing != null) return;
             try {
                 String value = token.getText().toString().trim();
                 if (value.isEmpty()) value = credentials.token();
@@ -103,9 +122,15 @@ final class MikaAppControl {
 
     /** Read-only client plus the selected package, captured together for a local preview. */
     ReadConnection readConnection() throws Exception {
+        MikaCredentials.Mode mode = credentials.mode();
+        return new ReadConnection(new MikaTaskHistory(selectedReadApi(mode)), mode == MikaCredentials.Mode.LOCAL_READ || credentials.packageName().endsWith(".dev"));
+    }
+    private MikaTaskApi selectedReadApi(MikaCredentials.Mode mode) throws Exception {
+        if (mode == MikaCredentials.Mode.LOCAL_READ) return new MikaTaskApi(new MikaLocalRead(activity));
+        if (mode != MikaCredentials.Mode.LEGACY) throw new NoReadConnection();
         String token = credentials.token();
         if (token.isEmpty()) throw new NoReadConnection();
-        return new ReadConnection(new MikaTaskHistory(new MikaTaskApi(credentials.port(), token)), credentials.packageName().endsWith(".dev"));
+        return new MikaTaskApi(credentials.port(), token);
     }
     static final class ReadConnection {
         final MikaTaskHistory history;
@@ -113,9 +138,90 @@ final class MikaAppControl {
         ReadConnection(MikaTaskHistory history, boolean development) { this.history = history; this.development = development; }
     }
     static final class NoReadConnection extends IOException {
-        NoReadConnection() { super("尚未配置 Mika 连接。请点“连接设置”保存本机访问令牌；不会因此提交任务。"); }
+        NoReadConnection() { super("尚未选择 Mika 连接。请点“连接设置”授权本机只读，或明确保存令牌连接；不会因此提交任务。"); }
     }
-    void openSavedMika() { openMika(credentials.packageName().endsWith(".dev"), ""); }
+    void openSavedMika() { openMika(localReadOnly() || credentials.packageName().endsWith(".dev"), ""); }
+    boolean localReadOnly() { return credentials.mode() == MikaCredentials.Mode.LOCAL_READ; }
+    boolean localAuthorizationPending() { return authorizing != null; }
+
+    private String modeLabel() {
+        switch (credentials.mode()) {
+            case LOCAL_READ: return "当前连接：Mika Dev 本机只读授权。可读版本、任务列表和详情；不能创建或停止任务。";
+            case LEGACY: return "当前连接：已保存的令牌连接（本机 HTTP）。原有任务操作仍需明确发起。";
+            default: return "当前连接：未连接。保存的旧令牌不会自动使用。";
+        }
+    }
+
+    private void authorize(DialogUi.Sheet owner, TextView mode, TextView status) {
+        if (authorizing != null || !owner.dialog.isShowing() || !activity.foreground) return;
+        String nonce = UUID.randomUUID().toString();
+        try {
+            Intent intent = new MikaLocalRead(activity).authorization(nonce);
+            if (nextAuthorization > 0x6bff) { owner.setError("本次授权请求过多，请关闭并重新打开应用。"); return; }
+            Authorization request = new Authorization(nextAuthorization++, nonce, owner, mode, status);
+            authorizing = request;
+            status.setText("请在 Mika Dev 核对并选择是否授权本机读取；取消不会更改当前连接。");
+            activity.startActivityForResult(intent, request.code);
+        } catch (MikaLocalRead.ReadException error) { authorizing = null; owner.setError(error.getMessage()); }
+        catch (IOException | android.content.ActivityNotFoundException | SecurityException error) {
+            authorizing = null; owner.setError("无法打开受支持的 Mika Dev 授权页面，连接方式未改变。");
+        }
+    }
+
+    boolean onActivityResult(int code, int result, Intent data) {
+        if (code < 0x6b00 || code > 0x6bff) return false;
+        Authorization request = authorizing;
+        if (request == null || request.code != code) return true;
+        if (!live(request)) { authorizing = null; return true; }
+        if (result != android.app.Activity.RESULT_OK) {
+            authorizing = null; request.status.setText("已返回，连接方式未改变。若已在 Mika 撤销，可验证当前连接查看状态。"); return true;
+        }
+        try {
+            if (data == null || !MikaLocalRead.validGrant(request.nonce, data.getStringExtra("nonce"),
+                    data.getIntExtra("api_version", -1), data.getStringExtra("authority"), data.getBooleanExtra("granted", false)))
+                throw new IOException("授权结果不匹配");
+        } catch (RuntimeException | IOException invalid) {
+            authorizing = null; request.owner.setError("授权结果不匹配，连接方式未改变。"); return true;
+        }
+        request.status.setText("正在核验 Mika Dev 本机读取授权…");
+        new Thread(() -> {
+            Exception failure = null;
+            try {
+                JSONObject metadata = new JSONObject(new MikaLocalRead(activity).metadata());
+                if (metadata.optInt("api_version") != 1 || metadata.optJSONArray("capabilities") == null) throw new IOException("接口不匹配");
+            } catch (Exception error) { failure = error; }
+            Exception error = failure;
+            handler.post(() -> {
+                if (!live(request)) { if (authorizing == request) authorizing = null; return; }
+                authorizing = null;
+                if (error != null) { request.owner.setError(error instanceof MikaLocalRead.ReadException ? error.getMessage() : "未能验证本机授权，连接方式未改变。"); return; }
+                try {
+                    credentials.select(MikaCredentials.Mode.LOCAL_READ);
+                    request.mode.setText(modeLabel()); request.owner.setError(null);
+                    request.status.setText("已连接 Mika Dev · 本机只读 · 接口 v1。没有复制令牌，未提交或修改任务。");
+                } catch (IOException failed) { request.owner.setError(failed.getMessage()); }
+            });
+        }, "mika-local-authorization-check").start();
+        return true;
+    }
+
+    private boolean live(Authorization request) {
+        return authorizing == request && request.owner.dialog.isShowing() && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    void showReadOnlyTaskInfo() {
+        DialogUi.Sheet sheet = activity.popupUi.create("手机 Agent · Mika", "本机连接仅允许读取",
+                "当前本机授权只能查看接口版本、公开任务和答复，不能创建或停止任务。没有使用保留的旧令牌，也没有提交操作；请到 Mika 亲自创建或处理任务。");
+        sheet.setPrimary("打开 Mika Dev", () -> { sheet.dismiss(); openMika(true, ""); });
+        sheet.setSecondary("返回对话", sheet::dismiss); sheet.show();
+    }
+
+    private static final class Authorization {
+        final int code; final String nonce; final DialogUi.Sheet owner; final TextView mode, status;
+        Authorization(int code, String nonce, DialogUi.Sheet owner, TextView mode, TextView status) {
+            this.code = code; this.nonce = nonce; this.owner = owner; this.mode = mode; this.status = status;
+        }
+    }
     void openReadConversation(boolean development, String conversation) {
         if (!MikaTaskHistory.validConversation(conversation)) { activity.notice("此任务没有可打开的 Mika 对话编号"); return; }
         openMika(development, conversation);
@@ -131,6 +237,8 @@ final class MikaAppControl {
 
     void prepare(String text, BooleanSupplier current, Consumer<String> send, String resultAction, Consumer<String> inspectTask) {
         if (!current.getAsBoolean() || !activity.foreground) return;
+        if (localReadOnly()) { showReadOnlyTaskInfo(); return; }
+        if (credentials.mode() != MikaCredentials.Mode.LEGACY) { openSettings(); return; }
         if (active != null) { activity.notice("已有 Mika 任务，请先处理或停止当前任务"); return; }
         String goal = text.trim().substring(5).trim();
         if (goal.isEmpty()) { openSettings(); return; }
@@ -289,7 +397,7 @@ final class MikaAppControl {
         catch (android.content.ActivityNotFoundException error) { activity.notice("无法打开 Mika，请从桌面打开"); }
     }
 
-    void close() { if (active != null) abandon(active); }
+    void close() { authorizing = null; if (active != null) abandon(active); }
     void closeOwned(BooleanSupplier owner) { if (active != null && active.current == owner) abandon(active); }
 
     private final class Job {

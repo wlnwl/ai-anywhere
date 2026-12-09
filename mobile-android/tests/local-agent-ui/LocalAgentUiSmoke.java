@@ -281,7 +281,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
     }
     private void verifyMikaStatus(Activity activity, Object chat) throws Exception {
         Object saved = field(field(activity, "mikaControl"), "credentials");
-        require(activity.getSharedPreferences("mika_app_control",0).getAll().isEmpty(), "only install fake credentials in empty QA settings");
+        java.util.Map<String, ?> mikaSettings = activity.getSharedPreferences("mika_app_control",0).getAll();
+        require(mikaSettings.isEmpty() || mikaSettings.size() == 1 && "disconnected".equals(mikaSettings.get("connection_mode")), "only install fake credentials in empty or explicitly disconnected QA settings");
         String fake = "local_agent_mika_metadata_fixture_token_12345";
         try (java.net.ServerSocket server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             method(saved, "save", int.class, String.class, boolean.class).invoke(saved, server.getLocalPort(), fake, true);
@@ -307,7 +308,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             while (ui(() -> (Boolean) field(chat,"running")) && SystemClock.uptimeMillis()<until) SystemClock.sleep(40);
             waitForIdleSync();
             JSONArray rows=(JSONArray) field(chat,"transcript");
-            require("已连接 Mika · 接口 v1".equals(rows.getJSONObject(rows.length()-1).getString("text")), "authenticated connection result delivered to same chat");
+            String mikaStatus = rows.getJSONObject(rows.length()-1).getString("text");
+            require("已连接 Mika · 接口 v1".equals(mikaStatus) || "已连接 Mika · 令牌连接 · 接口 v1".equals(mikaStatus), "authenticated legacy connection result delivered to same chat");
             require(!rows.toString().contains(fake), "connection token absent from chat");
             server.setSoTimeout(300);
             try(java.net.Socket extra=server.accept()){throw new IllegalStateException("unexpected follow-up to Mika");}

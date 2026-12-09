@@ -75,6 +75,9 @@ public final class MikaTaskApiTest {
         });
         try {
             MikaTaskApi api = new MikaTaskApi(server.getAddress().getPort(), TOKEN);
+            int beforeReadOnly = requests.size();
+            readOnlyRoute();
+            check(requests.size() == beforeReadOnly, "local read success/failure/mutation refusal never falls back to saved HTTP");
             String goal = "打开时钟 \"闹钟\"\\查看\n第二行\t结束";
             String response = api.start(goal, ID);
             check(response.contains("\"task_id\":\"" + ID), "real response received");
@@ -119,6 +122,31 @@ public final class MikaTaskApiTest {
             check(new MikaTaskApi.ApiException(410).getMessage().contains("已删除"), "removed history has an explicit unavailable reason");
         } finally { ProxySelector.setDefault(previous); server.stop(0); }
         System.out.println("MikaTaskApiTest: " + assertions + " assertions passed (actual local HTTP, no device)");
+    }
+
+    private static void readOnlyRoute() throws Exception {
+        final List<String> localCalls = new ArrayList<>();
+        final IOException denied = new IOException("local grant revoked");
+        final boolean[] fail = {false};
+        MikaTaskApi local = new MikaTaskApi(new MikaTaskApi.ReadOnly() {
+            private String call(String method) throws IOException { localCalls.add(method); if (fail[0]) throw denied; return method; }
+            public String metadata() throws IOException { return call("metadata"); }
+            public String history(int limit) throws IOException { return call("list:" + limit); }
+            public String historyStatus(String id) throws IOException { return call("get:" + id); }
+        });
+        check(local.metadata().equals("metadata"), "metadata selected local reader");
+        check(local.history(20).equals("list:20"), "history selected local reader");
+        check(local.historyStatus("remote-task_7").equals("get:remote-task_7"), "history id reaches local reader without URL construction");
+        check(local.status(ID).equals("get:" + ID), "explicit status read also stays local");
+        int reads = localCalls.size();
+        expect(IOException.class, () -> local.start("查看闹钟", ID));
+        expect(IOException.class, () -> local.cancel(ID));
+        expect(IllegalArgumentException.class, () -> local.history(51));
+        expect(IllegalArgumentException.class, () -> local.historyStatus("../other"));
+        check(localCalls.size() == reads, "read-only mutation and invalid arguments never call any transport");
+        fail[0] = true;
+        try { local.metadata(); throw new AssertionError("local denial lost"); }
+        catch (IOException failure) { check(failure == denied, "local transport failure is propagated without another route"); }
     }
 
     private static void check(boolean success, String message) { if (!success) throw new AssertionError(message); assertions++; }

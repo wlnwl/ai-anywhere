@@ -58,6 +58,7 @@ final class LocalAgentMikaUi {
     }
 
     private void showClockPreview(String goal) {
+        if (activity.mikaControl.localReadOnly()) { activity.mikaControl.showReadOnlyTaskInfo(); return; }
         DialogUi.Sheet owner = page("交给 Mika 前确认", "这是将交给 Mika 的完整目标。只有点“交给 Mika”才提交一次任务；后续确认或接管仍在 Mika 内处理。AI Anywhere 的模型和待办队列不会收到它，当前草稿会保留。");
         TextView goalView = activity.popupUi.label(goal); goalView.setTextIsSelectable(true);
         goalView.setContentDescription("Mika 固定任务目标"); owner.content.addView(goalView);
@@ -226,10 +227,11 @@ final class LocalAgentMikaUi {
         if (old != null) { old.dialog.setOnDismissListener(null); old.dismiss(); }
         if (owned != null) activity.mikaControl.closeOwned(owned);
     }
-    void pause() { if (taskOwner == null) close(); }
+    void pause() { if (taskOwner == null && !activity.mikaControl.localAuthorizationPending()) close(); }
 
     private static String readError(Exception error) {
         if (error instanceof MikaTaskApi.ApiException) return error.getMessage();
+        if (error instanceof MikaLocalRead.ReadException) return error.getMessage();
         if (error instanceof java.net.SocketTimeoutException) return "Mika 本机读取超时，请检查连接后重试。没有提交或修改任务。";
         if (error instanceof java.net.ConnectException) return "Mika 本机服务尚未接受连接。请打开 Mika 检查连接设置。";
         if (error instanceof MikaAppControl.NoReadConnection) return error.getMessage();

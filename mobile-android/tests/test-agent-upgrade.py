@@ -12,6 +12,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--qa-apk", type=Path, required=True)
+    parser.add_argument("--mika-apk", type=Path, help="Real signed Mika Dev APK for the dedicated emulator's local-read consent tests")
     parser.add_argument("--previous-apk", type=Path, help="Seed a model profile and queue on the supplied previous APK before upgrading the isolated AVD")
     args = parser.parse_args()
 
@@ -44,12 +45,20 @@ def main():
             raise RuntimeError(f"{component} {mode or ''} failed")
 
     install(args.qa_apk)
+    if args.mika_apk:
+        if args.serial != "emulator-5588" or adb("emu", "avd", "name").splitlines()[0] != "mika-ui-api31":
+            raise SystemExit("Real Mika authorization fixtures require dedicated emulator-5588 / mika-ui-api31")
+        install(args.mika_apk)
     if args.previous_apk:
         install(args.previous_apk, previous=True)
+        if args.mika_apk:
+            run("LocalAgentMikaLocalReadSmoke", "legacy_seed", "localRead")
         run("LocalAgentUiSmoke", "seed", "profileUpgrade")
     install(args.apk)
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
+        if args.mika_apk:
+            run("LocalAgentMikaLocalReadSmoke", "legacy_verify", "localRead")
     run("LocalAgentUiSmoke")
     run("LocalAgentModelDiscoverySmoke")
     run("LocalAgentModelRolesSmoke")
@@ -68,6 +77,20 @@ def main():
     run("LocalAgentMikaHistorySmoke")
     adb("shell", "am", "force-stop", "local.ai.anywhere")
     run("LocalAgentMikaHistorySmoke", "verify_clear", "credentials")
+    if args.mika_apk:
+        run("LocalAgentMikaLocalReadSmoke", "seed", "localRead")
+        paired = True
+        try:
+            run("MikaLocalReadIdentitySmoke")
+            adb("shell", "am", "force-stop", "local.ai.anywhere")
+            adb("shell", "am", "force-stop", "com.wangzan101.mika.dev")
+            run("LocalAgentMikaLocalReadSmoke", "verify", "localRead")
+            paired = False
+        finally:
+            if paired:
+                run("LocalAgentMikaLocalReadSmoke", "cleanup", "localRead")
+    else:
+        print("Skipping real two-application Mika consent: supply --mika-apk on the dedicated AVD; legacy HTTP checks still ran.", flush=True)
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")

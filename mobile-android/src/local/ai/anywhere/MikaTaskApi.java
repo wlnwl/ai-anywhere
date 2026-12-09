@@ -14,28 +14,45 @@ final class MikaTaskApi {
     static final int DEFAULT_PORT = 8765;
     private final int port;
     private final String token;
+    private final ReadOnly local;
+
+    interface ReadOnly {
+        String metadata() throws IOException;
+        String history(int limit) throws IOException;
+        String historyStatus(String id) throws IOException;
+    }
+    MikaTaskApi(ReadOnly local) {
+        if (local == null) throw new IllegalArgumentException("缺少本机读取连接");
+        this.local = local; port = 0; token = "";
+    }
 
     MikaTaskApi(int port, String token) {
         if (port < 1024 || port > 65535) throw new IllegalArgumentException("端口应为 1024–65535");
         if (token == null || !token.matches("[A-Za-z0-9_-]{32,256}")) throw new IllegalArgumentException("请粘贴 Mika 提供的完整访问令牌");
         this.port = port;
         this.token = token;
+        local = null;
     }
 
     String start(String goal, String id) throws IOException {
+        requireTaskConnection();
         validateGoal(goal);
         return request("POST", "/tasks", "{\"goal\":" + quote(goal) + ",\"request_id\":" + quote(taskId(id)) + "}");
     }
 
-    String status(String id) throws IOException { return request("GET", "/tasks/" + taskId(id), null); }
+    String status(String id) throws IOException { return local != null ? local.historyStatus(taskId(id)) : request("GET", "/tasks/" + taskId(id), null); }
     /** Read-only history accepts Mika's route IDs, independently of our UUID-only mutation IDs. */
     String history(int limit) throws IOException {
         if (limit < 1 || limit > 50) throw new IllegalArgumentException("任务条数应为 1–50");
+        if (local != null) return local.history(limit);
         return request("GET", "/tasks?limit=" + limit, null);
     }
-    String historyStatus(String id) throws IOException { return request("GET", "/tasks/" + historyId(id), null); }
-    String metadata() throws IOException { return request("GET", "", null); }
-    String cancel(String id) throws IOException { return request("POST", "/tasks/" + taskId(id) + "/cancel", "{}"); }
+    String historyStatus(String id) throws IOException { return local != null ? local.historyStatus(historyId(id)) : request("GET", "/tasks/" + historyId(id), null); }
+    String metadata() throws IOException { return local != null ? local.metadata() : request("GET", "", null); }
+    String cancel(String id) throws IOException { requireTaskConnection(); return request("POST", "/tasks/" + taskId(id) + "/cancel", "{}"); }
+    private void requireTaskConnection() throws IOException {
+        if (local != null) throw new IOException("本机授权仅允许读取；请到 Mika 创建或停止任务。");
+    }
 
     static void validateGoal(String goal) {
         if (goal == null || goal.trim().isEmpty() || goal.length() > 4000) throw new IllegalArgumentException("请输入 1–4000 字的应用操作目标");
