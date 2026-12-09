@@ -125,6 +125,14 @@ final class LocalAgentRunner {
             this.profileId = profileId;
         }
 
+        String historyOwner() {
+            String identity = new JSONArray().put(provider.name()).put(profileId).put(endpoint).put(model).toString();
+            try {
+                return java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(identity.getBytes(StandardCharsets.UTF_8)));
+            } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        }
+
         Config withProfile(String id) {
             if (id == null || !id.isEmpty() && !id.matches("[A-Za-z0-9_-]{1,100}")) throw new IllegalArgumentException("模型配置编号无效。");
             return new Config(provider, endpoint, model, apiKey, id);
@@ -330,7 +338,15 @@ final class LocalAgentRunner {
                             if (checkpoint.stage.equals("COMPLETE")) result = new Result(checkpoint.finalText(), checkpoint.messages());
                             else {
                                 if (checkpoint.stage.equals("TOOL_RUNNING")) uncertainTools.add(checkpoint.toolName);
-                                snapshot = LocalAgentCheckpoint.resumeMessages(checkpoint).toString();
+                                JSONArray resumed = LocalAgentCheckpoint.resumeMessages(checkpoint);
+                                String owner = config.historyOwner();
+                                JSONObject original = resumed.optJSONObject(checkpoint.baseMessages() - 1);
+                                if (original != null && "user".equals(original.optString("role"))
+                                        && !original.has("_localHistoryOwner") && checkpoint.userText.equals(original.optString("content")))
+                                    original.put("_localHistoryOwner", owner);
+                                resumed.getJSONObject(resumed.length() - 1)
+                                        .put("_localHistoryOwner", owner).put("_localHistoryContinuation", true);
+                                snapshot = resumed.toString();
                             }
                         }
                     } catch (IOException failureToLoad) { throw fail(Code.CHECKPOINT, "恢复点无法安全读取或已有任务未处理，请先刷新或放弃恢复点；没有执行工具。"); }
@@ -547,7 +563,9 @@ final class LocalAgentRunner {
                 } finally { call.onCancel(null); }
                 if (output == null) output = "工具未返回数据，不能据此判断操作成功。";
                 if (output.length() > MAX_TOOL_TEXT) output = output.substring(0, MAX_TOOL_TEXT) + "\n[工具结果已截断]";
-                history.put(new JSONObject().put("role", "tool").put("tool_call_id", item.getString("id")).put("content", output));
+                JSONObject receipt = new JSONObject().put("role", "tool").put("tool_call_id", item.getString("id")).put("content", output);
+                if ("history_read".equals(name)) receipt.put("_localHistoryReceipt", true);
+                history.put(receipt);
                 ++call.completed;
                 call.checkpoint(history, "TOOL_DONE", "", "", "");
                 call.throwIfCancelled();

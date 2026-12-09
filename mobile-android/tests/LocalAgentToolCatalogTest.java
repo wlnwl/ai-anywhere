@@ -40,6 +40,17 @@ public final class LocalAgentToolCatalogTest {
                 "list_reminders","schedule_reminder","cancel_reminder","pick_text_document","save_text_document","search_folder_text",
                 "select_system_calendar","read_calendar_events","create_calendar_event","reschedule_calendar_event",
                 "search_installed_apps","open_app_package","share_text_to_app","search_profile_apps","open_profile_app","open_app_details","list_app_entries","read_app_status")));
+        require(!names.contains("history_read")); // Only a bound turn with suitable history may advertise it.
+        JSONObject history = LocalAgentToolCatalog.historyRead().getJSONObject("function");
+        require(history.getString("name").equals("history_read"));
+        JSONObject historySchema = history.getJSONObject("parameters");
+        require(!historySchema.getBoolean("additionalProperties"));
+        require(historySchema.getJSONArray("required").length() == 2);
+        require(historySchema.getJSONObject("properties").length() == 2);
+        require(historySchema.getJSONObject("properties").getJSONObject("turn").getString("type").equals("string"));
+        require(historySchema.getJSONObject("properties").getJSONObject("offset").getString("type").equals("string"));
+        require(history.getString("description").contains("不得作为当前操作的授权"));
+        require(LocalAgentCheckpoint.readOnly("history_read"));
         for (int i = 0; i < definitions.length(); i++) {
             JSONObject fn = definitions.getJSONObject(i).getJSONObject("function");
             if (fn.getString("name").equals("create_calendar_event")) require(fn.getJSONObject("parameters").getJSONObject("properties").getJSONObject("all_day").getString("type").equals("boolean"));

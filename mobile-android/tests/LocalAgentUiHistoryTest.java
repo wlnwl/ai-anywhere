@@ -78,6 +78,46 @@ public final class LocalAgentUiHistoryTest {
         check(stored.getJSONObject(1).getString("content").contains("图片未保存在会话文件中"), "persisted image gets explicit placeholder");
         check(prepared.getJSONObject(1).has("_localImage"), "saving a copy keeps active model image context");
         check(stored.getJSONObject(0).getJSONObject("_localGemini").getString("thoughtSignature").equals("opaque-gemini-signature"), "storage filtering preserves provider signature");
+        recallScope();
         System.out.println("LocalAgentUiHistoryTest: " + checks + " checks passed");
+    }
+
+    private static void recallScope() throws Exception {
+        LocalAgentRunner.Config model = new LocalAgentRunner.Config(LocalAgentRunner.Provider.ANTHROPIC,
+                "https://model.example", "model-a", "private-key").withProfile("account_a");
+        LocalAgentRunner.Config other = model.withProfile("account_b");
+        JSONObject provenance = new JSONObject().put("profileId", model.profileId)
+                .put("endpoint", model.endpoint).put("model", model.model);
+        JSONObject question = new JSONObject().put("role", "user").put("content", "question");
+        JSONObject answer = new JSONObject().put("role", "assistant").put("content", "original answer");
+        JSONArray rows = new JSONArray().put(question).put(answer);
+        check(!LocalAgentUi.priorTurns(rows, model).available(), "unattributed legacy turns are not assigned to a new profile");
+        answer.put("_localAnthropic", provenance);
+        check(LocalAgentUi.priorTurns(rows, model).read("1","0").contains("original answer"), "matching provider-owned legacy turn readable");
+        check(!LocalAgentUi.priorTurns(rows, other).available(), "other profile cannot claim legacy turn");
+        question.put("_localHistoryOwner", other.historyOwner());
+        check(!LocalAgentUi.priorTurns(rows, model).available(), "explicit modern owner takes precedence over native metadata");
+        check(LocalAgentUi.priorTurns(rows, other).available(), "modern owner is recognized even when profile name is shared");
+        check(!LocalAgentUi.priorTurns(rows, null).available(), "offline local queries do not inherit model permissions");
+        JSONObject continuation = new JSONObject().put("role", "user").put("content", "synthetic continuation")
+                .put("_localHistoryContinuation", true).put("_localHistoryOwner", other.historyOwner());
+        JSONArray resumed = new JSONArray().put(question).put(continuation).put(answer);
+        check(LocalAgentUi.priorTurns(resumed, other).read("1","0").contains("question")
+                && !LocalAgentUi.priorTurns(resumed, other).read("1","0").contains("synthetic continuation"),
+                "resumed answer is part of the original question, excluding the synthetic prompt");
+        continuation.put("_localHistoryOwner", model.historyOwner());
+        check(!LocalAgentUi.priorTurns(resumed, model).available() && !LocalAgentUi.priorTurns(resumed, other).available(),
+                "an inconsistent continuation owner cannot join another profile's archived turn");
+        check(!LocalAgentUi.priorTurns(new JSONArray().put(continuation).put(answer), model).available(),
+                "an orphan continuation does not become a model-owned historical question");
+        LocalAgentRunner.Config rotated = new LocalAgentRunner.Config(model.provider, model.endpoint, model.model, "rotated-key").withProfile(model.profileId);
+        check(model.historyOwner().equals(rotated.historyOwner()), "credential rotation within the same profile retains its history scope");
+        check(!model.historyOwner().equals(new LocalAgentRunner.Config(model.provider, "https://other.example", model.model, "private-key").withProfile(model.profileId).historyOwner()),
+                "endpoint change creates a distinct full-text scope");
+        JSONObject page = new JSONObject().put("role", "tool").put("content", "private historical page").put("_localHistoryReceipt", true);
+        JSONObject clock = new JSONObject().put("role", "tool").put("content", "actual clock receipt");
+        LocalAgentUi.omitRecalledText(new JSONArray().put(page).put(clock));
+        check(!page.getString("content").contains("private historical page") && clock.getString("content").equals("actual clock receipt"),
+                "recalled page is omitted from later model turns while ordinary results are retained");
     }
 }

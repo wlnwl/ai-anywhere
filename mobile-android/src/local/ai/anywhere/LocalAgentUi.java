@@ -307,6 +307,7 @@ final class LocalAgentUi {
                 if (!context.trim().isEmpty()) request.put(message("system", MEMORY_MARKER + context));
             }
             JSONObject user = message("user", text);
+            if (config != null) user.put("_localHistoryOwner", config.historyOwner());
             if (attachment != null) attachment.attach(user);
             if(claim!=null)claim.attach(user);
             if (localApp) user.put("content", "用户在本机查询了应用。");
@@ -317,7 +318,7 @@ final class LocalAgentUi {
         final LocalAgentTaskCenter.Running sampleRun;
         try { sampleRun = localRead ? center.startSampling(sessionId, text) : null; }
         catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return false; }
-        tools.beginTurn(text);
+        LocalAgentRunner.ToolDispatcher turnTools = tools.beginTurn(text, priorTurns(history, config));
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
@@ -353,7 +354,7 @@ final class LocalAgentUi {
             }, "local-agent-sample");
             sampling.start();
         } else {
-            call = new LocalAgentRunner(config, tools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision,claim,""), checkpoints, activeSession, text);
+            call = new LocalAgentRunner(config, turnTools).run(request, listener(activeRun, activeSession, draft, attachment, submittedRevision,claim,""), checkpoints, activeSession, text);
         }
         return true;
     }
@@ -395,6 +396,7 @@ final class LocalAgentUi {
         JSONObject original=object(store.getString("chat:"+activeSession,"{}"));
         if(!activeSession.equals(original.optString("id"))){if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);return;}
         JSONArray updated=LocalAgentImage.forStorage(withoutKnowledge(messages));
+        omitRecalledText(updated);
         JSONArray previous=original.optJSONArray("history"), log=original.optJSONArray("transcript");
         if(previous==null)previous=new JSONArray();if(log==null)log=new JSONArray();
         if(!previous.toString().equals(updated.toString())) {
@@ -413,13 +415,14 @@ final class LocalAgentUi {
         tools.endTurn();
         running = false; call = null; sampling = null;
         JSONArray updated = LocalAgentImage.forStorage(withoutKnowledge(messages));
-        boolean alreadySaved = history.toString().equals(updated.toString());
         Set<String> visibleNetwork = currentNetworkReceipts(transcript);
         for (int i = history.length(); i < updated.length(); i++) {
             JSONObject item = updated.optJSONObject(i);
             if (item != null && "tool".equals(item.optString("role")) && !visibleNetwork.contains(item.optString("content")))
                 addRow("tool", "工具返回结果\n" + item.optString("content"));
         }
+        omitRecalledText(updated);
+        boolean alreadySaved = history.toString().equals(updated.toString());
         history = updated;
         if (!alreadySaved) {
             JSONObject result = row("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
@@ -486,11 +489,11 @@ final class LocalAgentUi {
         catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); return; }
         if (config == null) { banner("请配置原任务使用的模型后继续。", false); openModelSettings(); return; }
         if (!recovery.matches(config)) { banner("请在模型设置中切回原任务使用的配置，再继续任务。", true); return; }
-        tools.beginTurn(recovery.userText);
+        LocalAgentRunner.ToolDispatcher turnTools = tools.beginTurn(recovery.userText, priorTurns(history, config));
         running = true; long activeRun = ++runId; String activeSession = sessionId;
         put(session, "pending", true); addRow("status", "继续上次任务，使用已保存的实际结果。");
         save(); render(); updateControls(); banner("正在恢复上次任务…", false);
-        call = new LocalAgentRunner(config, tools).resume(recovery,
+        call = new LocalAgentRunner(config, turnTools).resume(recovery,
                 listener(activeRun, activeSession, "", null, -1,null,queueReceipt), checkpoints);
     }
     private void copyTask() {
@@ -985,6 +988,68 @@ final class LocalAgentUi {
         public void throwIfCancelled() throws java.io.InterruptedIOException { if (cancelled) throw new java.io.InterruptedIOException("Image read cancelled"); }
         public synchronized void onCancel(Runnable value) { hook = value; if (cancelled && hook != null) hook.run(); }
         synchronized void cancel() { cancelled = true; if (hook != null) hook.run(); if (thread != null) thread.interrupt(); }
+    }
+
+    // Scope full-text recall to completed turns from this conversation and this exact model configuration.
+    static LocalAgentHistoryRead priorTurns(JSONArray messages, LocalAgentRunner.Config config) {
+        JSONArray allowed = new JSONArray();
+        if (config != null) {
+            String owner = config.historyOwner();
+            for (int start = 0; start < messages.length();) {
+                JSONObject first = messages.optJSONObject(start);
+                int end = start + 1;
+                boolean sameContinuation = true;
+                while (end < messages.length()) {
+                    JSONObject row = messages.optJSONObject(end);
+                    if (isUserMessage(row)) {
+                        if (!Boolean.TRUE.equals(row.opt("_localHistoryContinuation"))) break;
+                        sameContinuation &= owner.equals(row.optString("_localHistoryOwner"));
+                    }
+                    end++;
+                }
+                if (isUserMessage(first) && !Boolean.TRUE.equals(first.opt("_localHistoryContinuation")) && sameContinuation && (first.has("_localHistoryOwner")
+                        ? owner.equals(first.optString("_localHistoryOwner"))
+                        : matchesLegacyTurn(messages, start + 1, end, config))) {
+                    for (int i = start; i < end; i++) allowed.put(messages.opt(i));
+                }
+                start = end;
+            }
+        }
+        return LocalAgentHistoryRead.capture(allowed);
+    }
+
+    private static boolean isUserMessage(JSONObject row) {
+        return row != null && "user".equals(row.optString("role"));
+    }
+
+    // Old chats carry provider attribution only on some adapters. Require evidence for every assistant reply.
+    private static boolean matchesLegacyTurn(JSONArray messages, int start, int end, LocalAgentRunner.Config config) {
+        String key;
+        switch (config.provider) {
+            case ANTHROPIC: key = "_localAnthropic"; break;
+            case GEMINI: key = "_localGemini"; break;
+            case OPENAI_RESPONSES: key = "_localResponses"; break;
+            default: return false;
+        }
+        boolean found = false;
+        for (int i = start; i < end; i++) {
+            JSONObject row = messages.optJSONObject(i);
+            if (row == null || !"assistant".equals(row.optString("role"))) continue;
+            JSONObject provenance = row.optJSONObject(key);
+            if (provenance == null || !config.matchesSavedProfile(provenance.optString("profileId"))
+                    || !config.endpoint.equals(provenance.optString("endpoint")) || !config.model.equals(provenance.optString("model"))) return false;
+            found = true;
+        }
+        return found;
+    }
+
+    // Keep the provider's call/result pairing, but a subsequent turn must request its own history page.
+    static void omitRecalledText(JSONArray messages) {
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject row = messages.optJSONObject(i);
+            if (row != null && "tool".equals(row.optString("role")) && row.optBoolean("_localHistoryReceipt"))
+                put(row, "content", "已回读本机历史。本页原文只用于当轮回答。");
+        }
     }
 
     static JSONArray withoutKnowledge(JSONArray messages) {

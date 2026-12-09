@@ -27,16 +27,24 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private volatile DiagnosticTurn diagnostic;
     private volatile FolderTurn folderTurn = new FolderTurn();
     private volatile AppTurn appTurn;
+    private TurnTools turnTools;
     private final LocalAgentCalendarUi calendarUi;
     // Give successive pickers distinct IDs so delayed responses cannot settle another request.
     private static int nextPickerId = 0x4000;
 
     LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); }
     void beginTurn(String userMessage) {
+        if (turnTools != null) { turnTools.close(); turnTools = null; }
         calendarUi.beginTurn();
         appTurn = new AppTurn(activity);
         folderTurn = new FolderTurn();
         diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;
+    }
+    /** The caller supplies only prior history authorized for this chat and selected model profile. */
+    LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history) {
+        beginTurn(userMessage);
+        turnTools = new TurnTools(this, history);
+        return turnTools;
     }
     public JSONArray definitions() {
         JSONArray tools = LocalAgentToolCatalog.definitions();
@@ -368,8 +376,53 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         if (pending != null && pending.choosingAppEntry) finish(pending, false);
     }
     void endTurn() {
+        if (turnTools != null) { turnTools.close(); turnTools = null; }
         calendarUi.close(); appTurn = null;
         if (pending != null && pending.networkBefore != null) finish(pending, false);
+    }
+
+    /** A runner keeps this object, never a replaceable history field on the Activity's tools. */
+    static final class TurnTools implements LocalAgentRunner.ToolDispatcher {
+        private final LocalAgentRunner.ToolDispatcher delegate;
+        private final LocalAgentHistoryRead history;
+        private final String definitions;
+        private volatile boolean closed;
+
+        TurnTools(LocalAgentRunner.ToolDispatcher delegate, LocalAgentHistoryRead history) {
+            this.delegate = delegate;
+            this.history = history;
+            try {
+                JSONArray tools = new JSONArray(delegate.definitions().toString());
+                if (history != null && history.available()) tools.put(LocalAgentToolCatalog.historyRead());
+                definitions = tools.toString();
+            } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+
+        void close() { closed = true; }
+
+        public JSONArray definitions() {
+            if (closed) return new JSONArray();
+            try { return new JSONArray(definitions); }
+            catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        }
+
+        public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
+            checkCurrent(cancellation);
+            // Existing tools own their cancellation and may return a known side-effect receipt after
+            // cancellation. Preserve that receipt for the runner's checkpoint; do not erase it here.
+            if (!"history_read".equals(name)) return delegate.execute(name, args, cancellation);
+            if (history == null || !history.available()) throw new IllegalArgumentException("本轮没有可回读的已完成历史。");
+            if (args == null || args.length() != 2 || !(args.opt("turn") instanceof String) || !(args.opt("offset") instanceof String))
+                throw new IllegalArgumentException("历史回读只接受 turn 和 offset 两个字符串参数。");
+            String result = history.read((String) args.opt("turn"), (String) args.opt("offset"));
+            checkCurrent(cancellation);
+            return result;
+        }
+
+        private void checkCurrent(LocalAgentRunner.Cancellation cancellation) throws java.io.InterruptedIOException {
+            cancellation.throwIfCancelled();
+            if (closed) throw new java.io.InterruptedIOException("原提问已结束，请在当前对话重新发起。");
+        }
     }
 
     private static int appPage(JSONObject args) {

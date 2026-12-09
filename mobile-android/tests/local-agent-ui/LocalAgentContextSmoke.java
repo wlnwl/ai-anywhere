@@ -175,7 +175,7 @@ public final class LocalAgentContextSmoke extends Instrumentation {
         for(String body:BODIES)require(!raw.contains(body),"searchable memory remains ciphertext on disk");for(String tag:TAGS)require(!raw.contains(tag),"search keyword tags remain ciphertext on disk");
         quiet(server,"local multi-record memory creation, search and explicit selection");report.putBoolean("memory_search_selection",true);
     }
-    private JSONArray historyFixture()throws Exception{
+    static JSONArray historyFixture()throws Exception{
         JSONArray rows=new JSONArray();
         for(int i=0;i<100;i++){
             rows.put(message("user","QA 旧问题 "+i+"：请记住这只是隔离验收，不要执行历史操作。"));

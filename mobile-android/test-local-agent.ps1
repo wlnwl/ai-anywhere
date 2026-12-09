@@ -27,6 +27,7 @@ $sources = @(
     'src/local/ai/anywhere/LocalAgentTaskCenter.java',
     'src/local/ai/anywhere/LocalAgentQueue.java',
     'src/local/ai/anywhere/LocalAgentContext.java',
+    'src/local/ai/anywhere/LocalAgentHistoryRead.java', 'tests/LocalAgentHistoryReadTest.java',
     'src/local/ai/anywhere/LocalAgentTokenUsage.java', 'tests/LocalAgentTokenUsageTest.java',
     'src/local/ai/anywhere/LocalAgentModelCatalog.java', 'tests/LocalAgentModelCatalogTest.java',
     'src/local/ai/anywhere/LocalAgentModelProbe.java', 'src/local/ai/anywhere/LocalAgentUsageLedger.java', 'tests/LocalAgentModelProbeTest.java',
@@ -35,7 +36,7 @@ $sources = @(
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & (Join-Path $JavaHome 'bin/javac.exe') -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jsonJar;$AndroidJar" -d $testOutput @sources
 if ($LASTEXITCODE -ne 0) { throw 'Local Agent test compilation failed.' }
-foreach ($test in @('MikaClockRequestTest', 'LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest', 'LocalAgentQueueTest', 'LocalAgentContextTest', 'LocalAgentTokenUsageTest', 'LocalAgentModelCatalogTest', 'LocalAgentModelProbeTest')) {
+foreach ($test in @('MikaClockRequestTest', 'LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest', 'LocalAgentQueueTest', 'LocalAgentContextTest', 'LocalAgentHistoryReadTest', 'LocalAgentTokenUsageTest', 'LocalAgentModelCatalogTest', 'LocalAgentModelProbeTest')) {
     & (Join-Path $JavaHome 'bin/java.exe') "-Djava.io.tmpdir=$temporary" -cp "$testOutput;$jsonJar;$AndroidJar" "local.ai.anywhere.$test"
     if ($LASTEXITCODE -ne 0) { throw "$test failed." }
 }

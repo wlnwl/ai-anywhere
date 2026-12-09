@@ -14,13 +14,92 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class LocalAgentLifecycleTest {
     private static int checks;
     private static void check(boolean value,String why) { if(!value)throw new AssertionError(why); checks++; }
     public static void main(String[] args) throws Exception {
-        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries();
+        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries(); historyTurnBoundaries();
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
+    }
+    private static void historyTurnBoundaries() throws Exception {
+        JSONArray source = new JSONArray()
+                .put(new JSONObject().put("role", "system").put("content", "SYSTEM_PRIVATE"))
+                .put(new JSONObject().put("role", "user").put("content", "chat A question"))
+                .put(new JSONObject().put("role", "assistant").put("content", "chat A answer")
+                        .put("_localGemini", new JSONObject().put("private", "OPAQUE_PRIVATE")));
+        FakeTools delegate = new FakeTools();
+        LocalAgentHistoryRead snapshot = LocalAgentHistoryRead.capture(source);
+        LocalAgentTools.TurnTools first = new LocalAgentTools.TurnTools(delegate, snapshot);
+        check(first.definitions().length() == 2, "only suitable bound history adds a tool");
+        check(first.definitions().getJSONObject(1).getJSONObject("function").getString("name").equals("history_read"), "exact history tool registered");
+        first.definitions().put(new JSONObject().put("unexpected", true));
+        delegate.catalog.put(new JSONObject().put("late", true));
+        check(first.definitions().length() == 2, "callers and later shared tool definitions cannot mutate this turn");
+        source.getJSONObject(1).put("content", "chat B changed source");
+        JSONObject read = new JSONObject().put("turn", "1").put("offset", "0");
+        String result = first.execute("history_read", read, new Cancel());
+        check(result.contains("chat A question") && result.contains("chat A answer"), "bound snapshot keeps original authorized text");
+        check(!result.contains("chat B") && !result.contains("SYSTEM_PRIVATE") && !result.contains("OPAQUE_PRIVATE"), "snapshot neither follows mutable JSON nor reads hidden fields");
+        check(new JSONObject(result).getBoolean("historical"), "tool result explicitly identifies historical text");
+        check(delegate.executions == 0, "history never delegates to device tools");
+        check(first.execute("read_clock", new JSONObject(), new Cancel()).equals("clock result") && delegate.executions == 1, "normal device tool path preserved");
+
+        for (JSONObject invalid : new JSONObject[]{new JSONObject(), new JSONObject().put("turn", 1).put("offset", "0"),
+                new JSONObject().put("turn", "").put("offset", 0), new JSONObject().put("turn", "").put("offset", "0").put("chat", "other")}) {
+            boolean rejected = false;
+            try { first.execute("history_read", invalid, new Cancel()); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "history arguments cannot supply another scope or use ambiguous types");
+        }
+        LocalAgentTools.TurnTools empty = new LocalAgentTools.TurnTools(new FakeTools(), LocalAgentHistoryRead.capture(new JSONArray()));
+        check(empty.definitions().length() == 1, "empty history is not advertised");
+        boolean denied = false;
+        try { empty.execute("history_read", read, new Cancel()); } catch (IllegalArgumentException expected) { denied = true; }
+        check(denied, "unadvertised history cannot be requested manually");
+        LocalAgentTools.TurnTools missing = new LocalAgentTools.TurnTools(new FakeTools(), null);
+        check(missing.definitions().length() == 1, "legacy or absent snapshot exposes no history");
+
+        first.close(); // beginTurn/endTurn close the previous runner's dispatcher.
+        LocalAgentTools.TurnTools second = new LocalAgentTools.TurnTools(new FakeTools(), LocalAgentHistoryRead.capture(source));
+        check(first.definitions().length() == 0, "closed turn advertises no tools");
+        for (String name : new String[]{"history_read", "read_clock"}) {
+            boolean closed = false;
+            try { first.execute(name, read, new Cancel()); } catch (InterruptedIOException expected) { closed = true; }
+            check(closed, "old dispatcher cannot read a new chat or execute a later tool");
+        }
+        check(second.execute("history_read", read, new Cancel()).contains("chat B changed source"), "new dispatcher independently binds its own permitted snapshot");
+        check(delegate.executions == 1, "old dispatcher rejection occurs before device delegation");
+
+        Cancel cancelled = new Cancel(); cancelled.cancel();
+        boolean stopped = false;
+        try { second.execute("history_read", read, cancelled); } catch (InterruptedIOException expected) { stopped = true; }
+        check(stopped, "cancelled runner cannot read its snapshot");
+        LocalAgentRunner.Cancellation during = new LocalAgentRunner.Cancellation() {
+            int checks;
+            public boolean isCancelled() { return checks >= 2; }
+            public void throwIfCancelled() throws InterruptedIOException { if (++checks == 2) throw new InterruptedIOException("cancelled after read"); }
+            public void onCancel(Runnable ignored) { }
+        };
+        stopped = false;
+        try { second.execute("history_read", read, during); } catch (InterruptedIOException expected) { stopped = true; }
+        check(stopped, "cancellation before delivery suppresses an already computed history result");
+
+        FakeTools closing = new FakeTools();
+        LocalAgentTools.TurnTools pending = new LocalAgentTools.TurnTools(closing, snapshot);
+        closing.during = pending::close;
+        check(pending.execute("read_clock", new JSONObject(), new Cancel()).equals("clock result") && closing.executions == 1,
+                "known receipt from an already executing device tool remains available for checkpoint recovery");
+        check(LocalAgentCheckpoint.readOnly("history_read"), "checkpoint never treats history lookup as a side effect");
+    }
+    private static final class FakeTools implements LocalAgentRunner.ToolDispatcher {
+        final JSONArray catalog = new JSONArray(); int executions; Runnable during;
+        FakeTools() throws Exception { catalog.put(LocalAgentToolCatalog.tool("read_clock", "clock", null, null)); }
+        public JSONArray definitions() { return catalog; }
+        public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancel) {
+            executions++; if (during != null) during.run(); return "clock result";
+        }
     }
     private static void calendarBoundaries() throws Exception {
         check(LocalAgentCalendarUi.allDay(new org.json.JSONObject().put("all_day", true)), "native JSON all-day boolean accepted");

@@ -71,6 +71,7 @@ def main():
     run("LocalAgentMediaSmoke")
     run("LocalAgentFolderSmoke")
     run("LocalAgentContextSmoke")
+    run("LocalAgentHistoryRecallSmoke")
     run("LocalAgentAppsSmoke")
     if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
         subprocess.run([sys.executable, str(Path(__file__).with_name("local-agent-ui") / "test-profile-apps.py"),

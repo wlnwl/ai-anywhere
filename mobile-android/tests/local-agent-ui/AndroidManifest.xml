@@ -36,4 +36,5 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentTaskCenterSmoke" android:targetPackage="local.ai.anywhere" android:label="Cross-chat task center isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentQueueSmoke" android:targetPackage="local.ai.anywhere" android:label="Local serial queue isolated QA"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentContextSmoke" android:targetPackage="local.ai.anywhere" android:label="Context compression and memory search isolated QA"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentHistoryRecallSmoke" android:targetPackage="local.ai.anywhere" android:label="Compressed historical source recall and conversation ownership isolated QA"/>
 </manifest>
