@@ -48,10 +48,17 @@ public final class LocalAgentImageTest {
                         .put(new JSONObject().put("type", "image").put("source", new JSONObject().put("data", secret)))
                         .put(new JSONObject().put("type", "thinking").put("signature", "normal-native-signature"))))
                 .put("_localGemini", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg").put("data", secret))))));
+        history.put(new JSONObject().put("role", "user").put("content", "新的文字问题"));
+        history.put(new JSONObject().put("role", "assistant").put("content", "文字答复")
+                .put("_localGemini", new JSONObject().put("parts", new JSONArray().put(
+                        new JSONObject().put("thoughtSignature", "text-only-signature")))));
         JSONArray saved = LocalAgentImage.forStorage(history);
         check(!saved.toString().contains(secret) && !saved.toString().contains(user.getJSONObject("_localImage").getString("data")), "native and local image bytes stripped from persistent copy");
         check(saved.getJSONObject(0).getString("content").contains("图片未保存在会话文件中"), "saved conversation has explicit omitted-image marker");
-        check(saved.toString().contains("normal-native-signature"), "nonimage native signature retained for valid tool history");
+        check(!saved.toString().contains("normal-native-signature"), "opaque state from an image turn stays in that model run");
+        check(saved.toString().contains("text-only-signature"), "text-only native tool history remains replayable to its owner");
+        check(!LocalAgentImage.forStorage(new JSONArray().put(saved.getJSONObject(0)).put(history.getJSONObject(1))).toString().contains("normal-native-signature"),
+                "older stored chats with an omitted image marker also shed image-derived opaque state");
         check(history.getJSONObject(0).has("_localImage") && history.toString().contains(secret), "storage sanitation never mutates active in-memory image context");
         check(LocalAgentImage.forStorage(saved).toString().equals(saved.toString()), "persistent sanitation is idempotent");
         java.util.Map<Integer, LocalAgentImage.Image> pages = new java.util.TreeMap<>();

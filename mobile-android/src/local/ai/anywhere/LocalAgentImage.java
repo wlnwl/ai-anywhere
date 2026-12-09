@@ -173,7 +173,7 @@ final class LocalAgentImage {
         }
     }
 
-    /** Persistence copy: image bytes stay only in the active in-memory draft/conversation. */
+    /** Drop image bytes before retaining a completed turn or persisting chat history. */
     static JSONArray forStorage(JSONArray messages) {
         try { return storageCopy(messages); }
         catch (JSONException invalid) { throw new IllegalArgumentException("本地会话格式无效，无法安全保存图片占位。", invalid); }
@@ -181,12 +181,21 @@ final class LocalAgentImage {
 
     private static JSONArray storageCopy(JSONArray messages) throws JSONException {
         JSONArray copy = new JSONArray(messages.toString());
+        boolean imageTurn = false;
         for (int i = 0; i < copy.length(); i++) {
             JSONObject message = copy.getJSONObject(i);
+            if ("user".equals(message.optString("role"))) {
+                imageTurn = message.has("_localImage") || message.optString("content").contains(OMITTED);
+            }
             if (message.has("_localImage")) {
                 message.remove("_localImage");
                 String text = message.optString("content", "");
                 message.put("content", text + (text.isEmpty() ? "" : "\n") + OMITTED);
+            }
+            if (imageTurn) {
+                message.remove("_localAnthropic");
+                message.remove("_localGemini");
+                message.remove("_localResponses");
             }
         }
         removeImagePayloads(copy);

@@ -32,6 +32,38 @@ public final class LocalAgentModelEditorTest {
         rejected(() -> LocalAgentModelProfilesUi.selectedModelEndpoint(gemini, old, "other/path"), "catalog model cannot inject endpoint path");
         rejected(() -> LocalAgentModelProfilesUi.selectedModelEndpoint(gemini, old, "new?key=private"), "catalog model cannot inject query credentials");
         check(original.model.equals("manual-model") && original.apiKey.equals("saved-test-key"), "helper operations do not mutate saved config");
+        LocalAgentCredentials.Profile text = new LocalAgentCredentials.Profile("text-profile", "主账户", original);
+        LocalAgentCredentials.Profile vision = new LocalAgentCredentials.Profile("vision-profile", "图片账户",
+                new LocalAgentRunner.Config(openai, original.endpoint, "vision-model", "separate-secret"));
+        java.util.List<LocalAgentCredentials.Profile> profiles = java.util.Arrays.asList(text, vision);
+        LocalAgentCredentials.Snapshot roles = new LocalAgentCredentials.Snapshot(profiles, text.id,
+                LocalAgentCredentials.VisionMode.PROFILE, vision.id);
+        LocalAgentModelRolesUi.Selection edit = new LocalAgentModelRolesUi.Selection(roles);
+        check(edit.mainId.equals(text.id) && edit.visionId.equals(vision.id), "role editor restores exact saved identities rather than matching model names");
+        edit.mainId = ""; edit.mode = LocalAgentCredentials.VisionMode.OFF;
+        check(roles.activeId.equals(text.id) && roles.visionMode == LocalAgentCredentials.VisionMode.PROFILE,
+                "editing or cancelling a role form cannot mutate the saved role snapshot");
+        check(edit.savedVisionId().isEmpty(), "OFF stores no dedicated configuration reference");
+        edit.mode = LocalAgentCredentials.VisionMode.FOLLOW_MAIN;
+        check(edit.savedVisionId().isEmpty(), "follow-main does not persist a stale dedicated reference");
+        edit.mode = LocalAgentCredentials.VisionMode.PROFILE;
+        check(edit.savedVisionId().equals(vision.id), "an explicitly selected dedicated role uses its original profile ID");
+        String mainLabel = LocalAgentModelRolesUi.mainLabel(roles, text.id);
+        check(mainLabel.contains("主账户") && mainLabel.contains("manual-model"), "main role identifies the account and model");
+        check(!mainLabel.contains("saved-test-key"), "main role never displays the stored secret");
+        String independent = LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.PROFILE, vision.id, "");
+        check(independent.contains("图片账户") && independent.contains("vision-model") && independent.contains("即使未设置主模型"),
+                "dedicated image configuration remains explicit and usable without a main model");
+        check(!independent.contains("separate-secret"), "image role never displays or duplicates the stored secret");
+        check(LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.FOLLOW_MAIN, "", text.id).contains("使用主模型 · 主账户"),
+                "follow-main names the configuration it will follow");
+        check(LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.FOLLOW_MAIN, "", "").contains("尚未设置主模型"),
+                "new installations do not claim a missing main model is configured");
+        check(LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.PROFILE, "", text.id).contains("尚未选择独立配置"),
+                "selecting dedicated mode never auto-picks the first saved account");
+        check(LocalAgentModelRolesUi.visionLabel(roles, LocalAgentCredentials.VisionMode.OFF, "", text.id).contains("已关闭"),
+                "disabled and deleted-dedicated configuration state is visible");
+        check(LocalAgentModelRolesUi.mainLabel(roles, "").contains("本机查询仍可使用"), "no main model does not imply offline features are disabled");
         System.out.println("LocalAgentModelEditorTest: " + checks + " checks passed");
     }
 }

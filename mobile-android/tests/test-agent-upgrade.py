@@ -25,10 +25,12 @@ def main():
             or adb("shell", "getprop", "ro.kernel.qemu") != "1"):
         raise SystemExit("Use an isolated Android emulator")
 
-    def install(apk):
+    def install(apk, previous=False):
         if not apk.is_file():
             raise SystemExit(f"Missing APK: {apk}")
-        output = adb("install", "-r", apk)
+        # Re-running a real upgrade on the guarded emulator may begin at the target version.
+        # Keep app data and the signing boundary while allowing only the explicit baseline rollback.
+        output = adb("install", "-r", *(("-d",) if previous else ()), apk)
         if "Success" not in output.splitlines():
             raise RuntimeError(output)
 
@@ -43,13 +45,17 @@ def main():
 
     install(args.qa_apk)
     if args.previous_apk:
-        install(args.previous_apk)
+        install(args.previous_apk, previous=True)
         run("LocalAgentUiSmoke", "seed", "profileUpgrade")
     install(args.apk)
     if args.previous_apk:
         run("LocalAgentUiSmoke", "verify", "profileUpgrade")
     run("LocalAgentUiSmoke")
     run("LocalAgentModelDiscoverySmoke")
+    run("LocalAgentModelRolesSmoke")
+    run("LocalAgentModelRolesSmoke", "seed", "roles")
+    adb("shell", "am", "force-stop", "local.ai.anywhere")
+    run("LocalAgentModelRolesSmoke", "verify", "roles")
     run("LocalAgentDeviceSmoke")
     if args.serial == "emulator-5588" and adb("emu", "avd", "name").splitlines()[0] == "mika-ui-api31":
         subprocess.run([sys.executable, str(Path(__file__).with_name("local-agent-ui") / "test-network-diagnostics.py"),

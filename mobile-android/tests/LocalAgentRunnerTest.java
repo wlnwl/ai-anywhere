@@ -88,6 +88,7 @@ public final class LocalAgentRunnerTest {
         contextOverflow();
         usageReceipts();
         profileIsolation();
+        geminiCompletedHistory();
         System.out.println("LocalAgentRunnerTest: " + assertions + " assertions passed (actual loopback HTTP, no device or external model)");
     }
 
@@ -190,8 +191,7 @@ public final class LocalAgentRunnerTest {
                 reply(exchange, providerFinal(base, "new account"));
             })) {
                 Capture capture = new Capture(); server.runner(second, new Tools(), 3000, 10000).run(completed, capture); capture.await();
-                if (base == GEMINI) check(capture.error.code == LocalAgentRunner.Code.CONFIG && server.requests.get() == 0, "Gemini signed chain cannot move accounts at same endpoint/model");
-                else check(capture.result != null && server.requests.get() == 1, "other protocols retain canonical history without foreign opaque metadata");
+                check(capture.result != null && server.requests.get() == 1, "completed turns retain visible context without foreign opaque metadata");
             }
             JSONArray legacy = new JSONArray(completed.toString());
             for (int i = 0; i < legacy.length(); i++) for (String key : new String[]{"_localAnthropic", "_localGemini", "_localResponses"}) {
@@ -203,6 +203,118 @@ public final class LocalAgentRunnerTest {
             })) {
                 Capture capture = new Capture(); server.runner(base.withProfile(LocalAgentRunner.Config.LEGACY_PROFILE_ID), new Tools(), 3000, 10000).run(legacy, capture); capture.await();
                 check(capture.result != null, "old native text task survives profile migration");
+            }
+        }
+    }
+
+    private static void geminiCompletedHistory() throws Exception {
+        BufferedImage pixel = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream(); ImageIO.write(pixel, "jpeg", encoded);
+        String jpeg = java.util.Base64.getEncoder().encodeToString(encoded.toByteArray());
+        for (LocalAgentRunner.Config base : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, RESPONSES, GEMINI}) {
+            LocalAgentRunner.Config source = base.withProfile("text_account");
+            JSONArray completed;
+            try (Fixture server = new Fixture((exchange, request, index) -> reply(exchange, index == 0
+                    ? providerTool(base, "old_tool", "old tool narration", "read_device_status")
+                    : providerFinal(base, "older visible final answer")))) {
+                Capture capture = new Capture(); server.runner(source, new Tools(), 3000, 10000).run(user("older user question"), capture); capture.await();
+                check(capture.result != null, "source provider completes a real tool turn before Gemini migration: " + base.provider);
+                completed = capture.result.messages;
+            }
+            String previous = completed.toString();
+            JSONArray input = new JSONArray(previous).put(new JSONObject().put("role", "user").put("content", "new image question")
+                    .put("_localImage", new JSONObject().put("mimeType", "image/jpeg").put("width", 1).put("height", 1).put("data", jpeg)));
+            String untouched = input.toString();
+            LocalAgentRunner.Config target = GEMINI.withProfile("image_account");
+            JSONArray afterImage;
+            Tools tools = new Tools() {
+                @Override public String execute(String name, JSONObject arguments, LocalAgentRunner.Cancellation cancellation) throws Exception {
+                    super.execute(name, arguments, cancellation); return "current-image-tool-receipt";
+                }
+            };
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                String contents = request.getJSONArray("contents").toString();
+                check(contents.contains("older user question") && contents.contains("older visible final answer") && contents.contains("new image question"),
+                        "Gemini retains ordinary questions and completed final answers across providers/accounts");
+                check(!contents.contains("old_tool") && !contents.contains("old tool narration") && !contents.contains("2048 MiB")
+                        && !contents.contains("new-signature"), "completed foreign calls, receipts and opaque parts never cross the adapter boundary");
+                check(contents.contains("inlineData") && contents.replace("\\/", "/").contains(jpeg), "newly selected image still reaches the chosen Gemini account");
+                if (index == 0) {
+                    check(!contents.contains("functionCall") && !contents.contains("functionResponse"), "no foreign function chain is fabricated in the new request");
+                    reply(exchange, geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject()
+                            .put("id", "current_image_tool").put("name", "read_device_status").put("args", new JSONObject()))
+                            .put("thoughtSignature", "current-image-signature")), "STOP"));
+                } else {
+                    check(index == 1 && contents.contains("current-image-signature") && contents.contains("current-image-tool-receipt")
+                            && contents.contains("functionResponse"), "current Gemini native signature and actual tool response survive the second HTTP request");
+                    reply(exchange, providerFinal(GEMINI, "image visible final answer"));
+                }
+            })) {
+                Capture capture = new Capture(); server.runner(target, tools, 3000, 10000).run(input, capture); capture.await();
+                check(capture.result != null && server.requests.get() == 2 && tools.names.size() == 1, "only this new image task executes one requested tool");
+                check(input.toString().equals(untouched) && completed.toString().equals(previous), "request normalization never modifies caller history");
+                for (int i = 0; i < completed.length(); i++) check(capture.result.messages.getJSONObject(i).toString().equals(completed.getJSONObject(i).toString()),
+                        "result history retains the original tool records for local storage and other protocols");
+                afterImage = capture.result.messages;
+            }
+            if (base != GEMINI) continue;
+            JSONArray backToText = LocalAgentImage.forStorage(afterImage).put(new JSONObject().put("role", "user").put("content", "back to text question"));
+            String backOriginal = backToText.toString();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                String contents = request.getJSONArray("contents").toString();
+                check(contents.contains("new-signature") && contents.contains("old_tool"), "returning to the original Gemini account retains its own signed completed chain");
+                check(!contents.contains("current-image-signature") && !contents.contains("current_image_tool") && !contents.contains("current-image-tool-receipt"),
+                        "image account's completed tool chain is reduced before returning to text account");
+                check(contents.contains("image visible final answer") && contents.contains("back to text question") && !contents.contains("inlineData"),
+                        "next text question keeps the image answer but not stored image payloads");
+                reply(exchange, providerFinal(GEMINI, "text continuation completed"));
+            })) {
+                Capture capture = new Capture(); Tools noNewTools = new Tools(); server.runner(source, noNewTools, 3000, 10000).run(backToText, capture); capture.await();
+                check(capture.result != null && noNewTools.names.isEmpty() && backToText.toString().equals(backOriginal), "A to B to A remains usable without replay or local mutation");
+            }
+            for (int variant = 0; variant < 4; variant++) {
+                JSONArray unfinished = new JSONArray();
+                for (int i = 0; i < completed.length(); i++) {
+                    if (variant == 0 && i == completed.length() - 1 || variant == 1 && i == 2) continue;
+                    JSONObject row = new JSONObject(completed.getJSONObject(i).toString());
+                    if (variant == 2 && i == 2) row.put("tool_call_id", "different_call");
+                    if (variant == 3 && i == completed.length() - 1) row.put("content", "   ");
+                    unfinished.put(row);
+                }
+                unfinished.put(new JSONObject().put("role", "user").put("content", "new question cannot complete an unfinished foreign task"));
+                try (Fixture server = new Fixture((exchange, request, index) -> { throw new AssertionError("unfinished foreign chain must not reach HTTP"); })) {
+                    Capture capture = new Capture(); Tools noTools = new Tools(); server.runner(target, noTools, 3000, 10000).run(unfinished, capture); capture.await();
+                    check(capture.error != null && capture.error.code == LocalAgentRunner.Code.CONFIG && server.requests.get() == 0 && noTools.names.isEmpty(),
+                            "unfinished/missing/mismatched receipt or empty final answer remains blocked before HTTP");
+                }
+            }
+            JSONArray stripped = new JSONArray(previous);
+            stripped.getJSONObject(0).put("_localImage", new JSONObject().put("mimeType", "image/jpeg").put("data", jpeg));
+            stripped = LocalAgentImage.forStorage(stripped);
+            stripped.put(new JSONObject().put("role", "user").put("content", "after image storage"));
+            LocalAgentRunner.Config changedModel = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI,
+                    "https://gemini.invalid", "different-model", KEY).withProfile(source.profileId);
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                String contents = request.getJSONArray("contents").toString();
+                check(contents.contains("older visible final answer") && !contents.contains("new-signature") && !contents.contains("functionCall")
+                        && !contents.contains("functionResponse"), "a changed Gemini model strips completed signed tool state even with the same saved account");
+                reply(exchange, providerFinal(GEMINI, "new model accepted"));
+            })) {
+                Capture capture = new Capture(); JSONArray newModelInput = new JSONArray(previous)
+                        .put(new JSONObject().put("role", "user").put("content", "different model question"));
+                server.runner(changedModel, new Tools(), 3000, 10000).run(newModelInput, capture); capture.await();
+                check(capture.result != null && server.requests.get() == 1, "completed signed history can move to a different Gemini model");
+            }
+            for (LocalAgentRunner.Config destination : new LocalAgentRunner.Config[]{source, changedModel}) {
+                try (Fixture server = new Fixture((exchange, request, index) -> {
+                    String contents = request.getJSONArray("contents").toString();
+                    check(contents.contains("older visible final answer") && !contents.contains("thoughtSignature") && !contents.contains("functionCall")
+                            && !contents.contains("functionResponse"), "completed image history with removed metadata remains visible without inventing signatures");
+                    reply(exchange, providerFinal(GEMINI, "stored history accepted"));
+                })) {
+                    Capture capture = new Capture(); server.runner(destination, new Tools(), 3000, 10000).run(stripped, capture); capture.await();
+                    check(capture.result != null, "sanitized completed image history works on original or changed Gemini model");
+                }
             }
         }
     }
@@ -1085,9 +1197,14 @@ public final class LocalAgentRunnerTest {
             check(capture.result != null && server.googleKeys.get(0) == null, "OpenAI after Gemini does not reuse native auth header");
         }
         LocalAgentRunner.Config other = new LocalAgentRunner.Config(LocalAgentRunner.Provider.GEMINI, "https://other.invalid", GEMINI.model, KEY);
-        try (Fixture server = new Fixture((exchange, request, index) -> { throw new AssertionError("Cross-provider signature must not be sent"); })) {
+        try (Fixture server = new Fixture((exchange, request, index) -> {
+            String contents = request.getJSONArray("contents").toString();
+            check(contents.contains("Gemini 读取完成") && !contents.contains("thoughtSignature") && !contents.contains("functionCall")
+                    && !contents.contains("functionResponse"), "changed Gemini endpoint receives visible final answer, no signed old tool chain");
+            reply(exchange, geminiReply(new JSONArray().put(new JSONObject().put("text", "新配置收到可见上文。")), "STOP"));
+        })) {
             Capture capture = new Capture(); server.runner(other, new Tools(), 2000, 10000).run(completed, capture); capture.await();
-            check(capture.error.code == LocalAgentRunner.Code.CONFIG && server.paths.isEmpty(), "Gemini old tool chain at changed endpoint requires new conversation without fabricated signature");
+            check(capture.result != null && server.paths.size() == 1, "completed Gemini turn can move endpoints without replaying opaque state");
         }
         JSONObject unsafe = geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "arbitrary_shell").put("args", new JSONObject()))), "STOP");
         JSONObject malformed = geminiReply(new JSONArray().put(new JSONObject().put("functionCall", new JSONObject().put("name", "read_device_status").put("args", new JSONArray()))), "STOP");

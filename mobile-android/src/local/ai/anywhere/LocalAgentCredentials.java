@@ -37,6 +37,7 @@ final class LocalAgentCredentials {
         SecretKey get(boolean create) throws IOException, GeneralSecurityException;
         void clear() throws IOException, GeneralSecurityException;
     }
+    enum VisionMode { FOLLOW_MAIN, PROFILE, OFF }
     static final class Profile {
         final String id, name;
         final LocalAgentRunner.Config config;
@@ -47,11 +48,22 @@ final class LocalAgentCredentials {
     static final class Snapshot {
         final List<Profile> profiles;
         final String activeId;
+        final VisionMode visionMode;
+        final String visionProfileId;
         Snapshot(List<Profile> profiles, String activeId) {
+            this(profiles, activeId, VisionMode.FOLLOW_MAIN, "");
+        }
+        Snapshot(List<Profile> profiles, String activeId, VisionMode visionMode, String visionProfileId) {
             this.profiles = Collections.unmodifiableList(new ArrayList<>(profiles)); this.activeId = activeId;
+            if (activeId == null || !activeId.isEmpty() && find(activeId) == null) throw new IllegalArgumentException("主模型配置已不存在。");
+            if (visionMode == null || visionProfileId == null
+                    || (visionMode == VisionMode.PROFILE ? find(visionProfileId) == null : !visionProfileId.isEmpty()))
+                throw new IllegalArgumentException("请选择现存的视觉模型配置，或选择跟随主模型、关闭图片。");
+            this.visionMode = visionMode; this.visionProfileId = visionProfileId;
         }
         Profile active() { return find(activeId); }
         Profile find(String id) { for (Profile p : profiles) if (p.id.equals(id)) return p; return null; }
+        Profile vision() { return visionMode == VisionMode.OFF ? null : visionMode == VisionMode.FOLLOW_MAIN ? active() : find(visionProfileId); }
     }
 
     LocalAgentCredentials(Context context) {
@@ -72,6 +84,20 @@ final class LocalAgentCredentials {
     LocalAgentRunner.Config load(String id) throws IOException, GeneralSecurityException {
         synchronized (LOCK) { Profile found = read().find(id); return found == null ? null : found.config; }
     }
+    LocalAgentRunner.Config loadVision() throws IOException, GeneralSecurityException {
+        synchronized (LOCK) { Profile vision = read().vision(); return vision == null ? null : vision.config; }
+    }
+    void setVision(VisionMode mode, String profileId) throws IOException, GeneralSecurityException {
+        synchronized (LOCK) { Snapshot old = read(); setRoles(old, old.activeId, mode, profileId); }
+    }
+    /** Main and vision assignments are committed with the encrypted profile collection in one transaction. */
+    void setRoles(String activeId, VisionMode mode, String visionProfileId) throws IOException, GeneralSecurityException {
+        synchronized (LOCK) { setRoles(read(), activeId, mode, visionProfileId); }
+    }
+    private void setRoles(Snapshot old, String activeId, VisionMode mode, String visionProfileId) throws IOException, GeneralSecurityException {
+        Snapshot next = new Snapshot(old.profiles, activeId, mode, visionProfileId);
+        if (!old.activeId.equals(next.activeId) || old.visionMode != mode || !old.visionProfileId.equals(visionProfileId)) write(next);
+    }
     /** Legacy callers still replace only the active configuration. Existing other profiles remain intact. */
     void save(LocalAgentRunner.Config config) throws IOException, GeneralSecurityException {
         if (config == null) throw new IllegalArgumentException("请先填写模型配置。");
@@ -88,7 +114,7 @@ final class LocalAgentCredentials {
     void select(String id) throws IOException, GeneralSecurityException {
         synchronized (LOCK) {
             Snapshot old = read(); if (old.find(id) == null) throw new IllegalArgumentException("这项模型配置已不存在。");
-            if (!old.activeId.equals(id)) write(new Snapshot(old.profiles, id));
+            if (!old.activeId.equals(id)) write(new Snapshot(old.profiles, id, old.visionMode, old.visionProfileId));
         }
     }
     void delete(String id) throws IOException, GeneralSecurityException {
@@ -101,10 +127,9 @@ final class LocalAgentCredentials {
     private void remove(Snapshot old, String id) throws IOException, GeneralSecurityException {
         if (old.find(id) == null) throw new IllegalArgumentException("这项模型配置已不存在。");
         List<Profile> next = new ArrayList<>(); for (Profile p : old.profiles) if (!p.id.equals(id)) next.add(p);
-        if (next.isEmpty()) {
-            if (!prefs.edit().remove("profiles").remove("configuration").commit()) throw new IOException("模型配置未能清除。");
-            keys.clear();
-        } else write(new Snapshot(next, old.activeId.equals(id) ? "" : old.activeId));
+        boolean removedVision = old.visionMode == VisionMode.PROFILE && old.visionProfileId.equals(id);
+        write(new Snapshot(next, old.activeId.equals(id) ? "" : old.activeId,
+                removedVision ? VisionMode.OFF : old.visionMode, removedVision ? "" : old.visionProfileId));
     }
     private Profile save(Snapshot old, String id, String name, LocalAgentRunner.Config config, boolean activate) throws IOException, GeneralSecurityException {
         if (config == null) throw new IllegalArgumentException("请先填写模型配置。");
@@ -118,7 +143,7 @@ final class LocalAgentCredentials {
         List<Profile> next = new ArrayList<>();
         for (Profile p : old.profiles) next.add(p == previous ? saved : p);
         if (previous == null) next.add(saved);
-        write(new Snapshot(next, activate ? saved.id : old.activeId)); return saved;
+        write(new Snapshot(next, activate ? saved.id : old.activeId, old.visionMode, old.visionProfileId)); return saved;
     }
     private Snapshot read() throws IOException, GeneralSecurityException {
         if (prefs.contains("profiles")) return openProfiles(prefs.getString("profiles", ""), keys.get(false));
@@ -130,6 +155,11 @@ final class LocalAgentCredentials {
         write(result); return result;
     }
     private void write(Snapshot snapshot) throws IOException, GeneralSecurityException {
+        if (snapshot.profiles.isEmpty() && snapshot.visionMode == VisionMode.FOLLOW_MAIN) {
+            if (!prefs.edit().remove("profiles").remove("configuration").commit()) throw new IOException("模型配置未能清除。");
+            keys.clear(); return;
+        }
+        // An empty OFF vault keeps the user's no-image choice encrypted even after the last account is deleted.
         String encrypted = sealProfiles(snapshot, keys.get(true));
         if (!prefs.edit().putString("profiles", encrypted).remove("configuration").commit()) throw new IOException("模型配置尚未确认保存，请重试。");
     }
@@ -147,24 +177,35 @@ final class LocalAgentCredentials {
         try {
             JSONArray profiles = new JSONArray();
             for (Profile p : snapshot.profiles) profiles.put(new JSONObject().put("id", p.id).put("name", p.name).put("config", configJson(p.config)));
-            return sealJson(new JSONObject().put("version", 2).put("active", snapshot.activeId).put("profiles", profiles).toString(), key);
+            JSONObject vision = new JSONObject().put("mode", snapshot.visionMode.name()).put("profileId", snapshot.visionProfileId);
+            return sealJson(new JSONObject().put("version", 3).put("active", snapshot.activeId).put("profiles", profiles).put("vision", vision).toString(), key);
         } catch (JSONException invalid) { throw new GeneralSecurityException("模型配置无法加密。"); }
     }
     static Snapshot openProfiles(String encoded, SecretKey key) throws GeneralSecurityException {
         try {
             JSONObject root = openJson(encoded, key);
-            if (root.getInt("version") != 2) throw new GeneralSecurityException("已保存的模型配置版本暂不支持。");
-            String active = root.getString("active"); JSONArray rows = root.getJSONArray("profiles");
+            Object version = root.opt("version");
+            if (!(version instanceof Integer) || (Integer) version != 2 && (Integer) version != 3)
+                throw new GeneralSecurityException("已保存的模型配置版本暂不支持。");
+            String active = string(root, "active"); JSONArray rows = root.getJSONArray("profiles");
             if (rows.length() > MAX_PROFILES) throw new GeneralSecurityException("已保存的模型配置数量无效。");
             List<Profile> profiles = new ArrayList<>(); Set<String> ids = new HashSet<>(), names = new HashSet<>();
             for (int i = 0; i < rows.length(); i++) {
-                JSONObject row = rows.getJSONObject(i); String id = row.getString("id"), name = checkedName(row.getString("name"));
+                JSONObject row = rows.getJSONObject(i); String id = string(row, "id"), name = checkedName(string(row, "name"));
                 if (!id.matches("[A-Za-z0-9_-]{1,100}") || !ids.add(id) || !names.add(name.toLowerCase(Locale.ROOT))) throw new GeneralSecurityException("已保存的模型配置标识重复或无效。");
                 profiles.add(new Profile(id, name, config(row.getJSONObject("config"))));
             }
             if (!active.isEmpty() && !ids.contains(active)) throw new GeneralSecurityException("当前模型配置不存在，原数据已保留。");
-            return new Snapshot(profiles, active);
+            if ((Integer) version == 2) return new Snapshot(profiles, active);
+            JSONObject vision = root.getJSONObject("vision");
+            return new Snapshot(profiles, active, VisionMode.valueOf(string(vision, "mode")), string(vision, "profileId"));
         } catch (JSONException | IllegalArgumentException invalid) { throw new GeneralSecurityException("已保存的模型配置无效，原数据已保留。"); }
+    }
+
+    private static String string(JSONObject object, String name) throws JSONException {
+        Object value = object.opt(name);
+        if (!(value instanceof String)) throw new JSONException("Invalid configuration field");
+        return (String) value;
     }
 
     static String seal(LocalAgentRunner.Config config, SecretKey key) throws GeneralSecurityException {

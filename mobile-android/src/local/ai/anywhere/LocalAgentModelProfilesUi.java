@@ -55,6 +55,9 @@ final class LocalAgentModelProfilesUi {
         final LocalAgentCredentials.Snapshot state;
         try { state = credentials.snapshot(); } catch (Exception error) { unavailable(); return; }
         DialogUi.Sheet sheet = sheet("模型配置", "最多保存 " + LocalAgentCredentials.MAX_PROFILES + " 项命名配置，名称、地址、模型和 API Key 均在本机加密。选用只影响后续发送；不会发起测试请求或改变已发任务。");
+        sheet.content.addView(activity.popupUi.actionLink("模型分工", LocalAgentModelRolesUi.mainLabel(state, state.activeId) + "\n"
+                + LocalAgentModelRolesUi.visionLabel(state, state.visionMode, state.visionProfileId, state.activeId),
+                () -> roles(() -> { if (sheet.dialog.isShowing()) { sheet.dismiss(); manager(); } })));
         if (state.profiles.isEmpty()) sheet.content.addView(activity.popupUi.label("还没有模型配置。可先添加一项，手机本机查询仍可直接使用。"));
         else if (state.active() == null) sheet.content.addView(activity.popupUi.label("当前未选用模型。请选择一项后再自由对话。"));
         for (LocalAgentCredentials.Profile profile : state.profiles) {
@@ -78,7 +81,7 @@ final class LocalAgentModelProfilesUi {
         sheet.setSecondary("返回列表", () -> { sheet.dismiss(); manager(); }); sheet.show();
     }
     private void confirmDelete(LocalAgentCredentials.Profile profile, DialogUi.Sheet parent, Runnable after) {
-        DialogUi.Sheet confirm = sheet("删除“" + profile.name + "”？", "只清除这项加密模型配置。若它是当前配置，将清空当前选择，不会自动改用其他账户。已发送的任务和本机聊天记录保持原状。");
+        DialogUi.Sheet confirm = sheet("删除“" + profile.name + "”？", "只清除这项加密模型配置。若它是主模型，将清空主模型选择；若它被指定为图片与 PDF 的独立配置，会关闭图片与 PDF，不会自动改用其他账户。已发送的任务和本机聊天记录保持原状。");
         confirm.setPrimary("删除配置", () -> {
             try { credentials.delete(profile.id); confirm.dismiss(); parent.dismiss(); changed.run(); if (after != null) after.run(); }
             catch (IllegalArgumentException invalid) { confirm.setError(invalid.getMessage()); }
@@ -91,8 +94,7 @@ final class LocalAgentModelProfilesUi {
         final boolean editingActive;
         try { editingActive = profile != null && profile.id.equals(credentials.snapshot().activeId); }
         catch (Exception error) { unavailable(); return; }
-        DialogUi.Sheet sheet = sheet("模型设置", "选择服务实际使用的接口协议。自由对话和所选资料会发送到此服务；API Key 与配置内容使用 Android 密钥库加密。"
-                + (editingActive ? "正在编辑当前配置，保存将用于后续发送，已发任务不变。" : "未勾选选用时，保存不会切换当前配置。"));
+        DialogUi.Sheet sheet = sheet("模型设置", "选择服务实际使用的接口协议。自由对话和所选资料会发送到此服务；API Key 与配置内容使用 Android 密钥库加密。主模型及图片与 PDF 使用哪项配置，可在“模型分工”中选择。保存不会改变已发任务。");
         EditText name = activity.popupUi.field("配置名称", profile == null ? "" : profile.name, false);
         name.setContentDescription("模型配置名称"); name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(LocalAgentCredentials.MAX_NAME)});
         sheet.content.addView(activity.popupUi.label("配置名称")); sheet.content.addView(name);
@@ -143,7 +145,20 @@ final class LocalAgentModelProfilesUi {
         CheckBox use = new CheckBox(activity); use.setText("保存后使用这个配置"); use.setContentDescription("保存后使用这个配置");
         use.setTextColor(AppPalette.read(activity).text); use.setButtonTintList(ColorStateList.valueOf(activity.popupUi.accentColor()));
         use.setChecked(profile == null || editingActive);
-        if (!editingActive) sheet.content.addView(use);
+        sheet.content.addView(use); use.setVisibility(editingActive ? View.GONE : View.VISIBLE);
+        TextView roleNote = activity.popupUi.label(editingActive ? "正在编辑主模型配置。保存后用于后续发送。" : "勾选“保存后使用”才会把这项配置设为主模型。");
+        sheet.content.addView(roleNote);
+        sheet.content.addView(activity.popupUi.actionLink("模型分工", "选择主模型，以及图片与 PDF 使用的已保存配置；保留当前编辑内容", () -> {
+            requests.changed();
+            roles(() -> {
+                if (!sheet.dialog.isShowing()) return;
+                try {
+                    boolean nowActive = profile != null && profile.id.equals(credentials.snapshot().activeId);
+                    use.setChecked(nowActive); use.setVisibility(nowActive ? View.GONE : View.VISIBLE);
+                    roleNote.setText(nowActive ? "正在编辑主模型配置。保存后用于后续发送。" : "分工已更新。保存这项配置不会切换主模型，除非重新勾选“保存后使用”。");
+                } catch (Exception error) { sheet.setError("分工已保存，但当前模型状态暂不可读。请关闭后重新打开设置。"); sheet.setPrimaryEnabled(false); }
+            });
+        }));
         sheet.content.addView(activity.popupUi.actionLink("管理模型配置", "查看、切换或删除已保存的其他配置", () -> { key.setText(""); sheet.dismiss(); manager(); }));
         if (openUsage != null) sheet.content.addView(activity.popupUi.actionLink("模型用量", "查看本机记录的模型调用用量", () -> { key.setText(""); sheet.dismiss(); openUsage.run(); }));
         if (profile != null) sheet.content.addView(activity.popupUi.actionLink("清除模型凭据", "只删除这项配置，其他模型与聊天记录保留", () -> confirmDelete(profile, sheet, fromManager ? this::manager : null)));
@@ -157,6 +172,10 @@ final class LocalAgentModelProfilesUi {
             catch (Exception error) { sheet.setError("无法加密保存模型配置，请重试。"); }
         });
         sheet.setSecondary("取消", () -> { key.setText(""); sheet.dismiss(); if (fromManager) manager(); }); sheet.show();
+    }
+
+    private void roles(Runnable saved) {
+        new LocalAgentModelRolesUi(activity, credentials, (eyebrow, title, detail) -> sheet(title, detail), changed).open(saved);
     }
 
     /** A blank key may reuse only the same saved provider and authority, before any network request. */

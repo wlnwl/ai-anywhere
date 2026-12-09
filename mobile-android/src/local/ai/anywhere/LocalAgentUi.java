@@ -203,7 +203,7 @@ final class LocalAgentUi {
         imagePreview.setContentDescription("本次选中的图片预览");
         imageRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(48), dp(48)));
         imageLabel = text("", 12, palette.muted); imageRow.addView(imageLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-        imageRow.addView(pill("移除图片", () -> { draftRevision++; clearImage(); }));
+        imageRow.addView(pill("移除图片", () -> { draftRevision++; clearImage(); updateModelLabel(); }));
         attachments.addView(imageRow, new LinearLayout.LayoutParams(0, -2, 1f));
         panel.addView(attachments);
         imageRow.setVisibility(View.GONE);
@@ -280,14 +280,22 @@ final class LocalAgentUi {
         }
         LocalAgentRunner.Config config = null;
         if (!localRead) {
-            try { config = credentials.load(); }
+            try {
+                LocalAgentCredentials.Snapshot models = credentials.snapshot();
+                LocalAgentCredentials.Profile profile = attachment == null ? models.active() : models.vision();
+                if (attachment != null && profile == null) {
+                    banner(visionUnavailable(models) + "。草稿和附件已保留。", false);
+                    return false;
+                }
+                if (profile != null) config = profile.config;
+            }
             catch (Exception error) { banner("模型凭据无法读取，请重新配置。", true); if(claim==null)openModelSettings(); return false; }
             if (config == null) { banner("这条消息需要模型。配置后再发送，草稿已保留。", false); if(claim==null)openModelSettings(); return false; }
             if(claim!=null && !claim.item.matches(config)){banner("模型配置已改变，队列已暂停；没有发送到其他服务。",true);return false;}
         }
         final JSONArray request;
         try {
-            request = withoutKnowledge(attachment == null ? history : LocalAgentImage.forStorage(history));
+            request = withoutKnowledge(history);
             Set<String> turnSkills=claim==null?selectedSkills:new LinkedHashSet<>(claim.item.skillIds);
             Set<String> turnMemory=claim==null?selectedMemory:new LinkedHashSet<>(claim.item.memoryIds);
             if (!localRead && !turnSkills.isEmpty()) {
@@ -404,8 +412,8 @@ final class LocalAgentUi {
     private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
         tools.endTurn();
         running = false; call = null; sampling = null;
-        JSONArray updated = withoutKnowledge(messages);
-        boolean alreadySaved = LocalAgentImage.forStorage(history).toString().equals(LocalAgentImage.forStorage(updated).toString());
+        JSONArray updated = LocalAgentImage.forStorage(withoutKnowledge(messages));
+        boolean alreadySaved = history.toString().equals(updated.toString());
         Set<String> visibleNetwork = currentNetworkReceipts(transcript);
         for (int i = history.length(); i < updated.length(); i++) {
             JSONObject item = updated.optJSONObject(i);
@@ -603,16 +611,31 @@ final class LocalAgentUi {
     private void updateModelLabel() {
         if (modelButton == null) return;
         try {
-            LocalAgentCredentials.Profile profile = credentials.snapshot().active();
+            LocalAgentCredentials.Snapshot models = credentials.snapshot();
+            LocalAgentCredentials.Profile profile = models.active();
             modelButton.setText(profile == null ? "配置模型" : profile.name);
             modelButton.setContentDescription(profile == null ? "配置模型" : "模型设置，" + profile.name + "，" + profile.config.model);
-            if (!running) banner(profile == null ? "可直接查询手机状态；自由对话请先配置模型。" : "当前模型 · " + profile.config.model, false);
+            if (selectedImage != null) {
+                LocalAgentCredentials.Profile visual = models.vision();
+                String destination = visual == null ? visionUnavailable(models) : "图片模型 · " + visual.name + "（" + visual.config.model + "）";
+                LocalAgentImage.Image first = selectedImage.images.get(0);
+                String selection = selectedImage.pageNumbers.isEmpty() ? first.width + " × " + first.height : selectedImage.label();
+                imageLabel.setText(selection + "\n" + destination);
+                if (!running) banner(destination, false);
+            } else if (!running) banner(profile == null ? "可直接查询手机状态；自由对话请先配置模型。" : "当前模型 · " + profile.config.model, false);
         } catch (Exception error) {
+            if (selectedImage != null) imageLabel.setText(selectedImage.label() + "\n无法读取图片模型配置");
             modelButton.setText("重新配置模型");
             modelButton.setContentDescription("重新配置模型");
             banner("模型凭据暂不可读，请重新配置。", true);
         }
         updateControls();
+    }
+
+    private static String visionUnavailable(LocalAgentCredentials.Snapshot models) {
+        return models.visionMode == LocalAgentCredentials.VisionMode.OFF
+                ? "图片理解已关闭，可在「模型设置 → 模型分工」中开启"
+                : "请在「模型设置 → 模型分工」中选择图片模型";
     }
 
     private void newChat() {
@@ -805,7 +828,8 @@ final class LocalAgentUi {
             JSONArray index = array(store.getString("index", "[]")); index.put(id); store.edit().putString("index", index.toString()).apply();
         }
         sessionId = id;
-        history = session.optJSONArray("history"); if (history == null) history = new JSONArray();
+        JSONArray storedHistory = session.optJSONArray("history");
+        history = storedHistory == null ? new JSONArray() : LocalAgentImage.forStorage(storedHistory);
         transcript = session.optJSONArray("transcript"); if (transcript == null) transcript = new JSONArray();
         selectedSkills.clear(); JSONArray chosen = session.optJSONArray("skills");
         if (chosen != null) for (int i = 0; i < chosen.length(); i++) selectedSkills.add(chosen.optString(i));
@@ -943,8 +967,8 @@ final class LocalAgentUi {
         selectedImage = attachment;
         LocalAgentImage.Image image = attachment.images.get(0);
         imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(image.jpeg, 0, image.jpeg.length));
-        imageLabel.setText((attachment.pageNumbers.isEmpty() ? image.width + " × " + image.height : attachment.label()) + "\n发送时附上图片");
-        imageRow.setVisibility(View.VISIBLE); updateControls(); banner("图片已就绪，发送后才会交给所配置的模型。", false);
+        imageRow.setVisibility(View.VISIBLE);
+        updateModelLabel();
     }
     private void clearImage() {
         if (imageRead != null) { imageRead.cancel(); imageRead = null; }

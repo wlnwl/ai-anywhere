@@ -214,6 +214,10 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         require(saved != null && model.equals(field(saved, "model")) && secret.equals(field(saved, "apiKey")), "upgrade reads existing Android Keystore credentials");
         require(!upgrade.getString("sourceVersion","").isEmpty(),"actual previous installed version recorded");
         require(upgrade.getString("profileId","").equals(field(saved,"profileId")) && !prefs.contains("configuration"), "same migrated or named profile active after in-place install");
+        Object roles = method(credentials, "snapshot").invoke(credentials);
+        require("FOLLOW_MAIN".equals(field(roles, "visionMode").toString()), "pre-role configuration upgrades to follow-main without changing selection");
+        Object vision = method(credentials, "loadVision").invoke(credentials);
+        require(vision != null && field(saved, "profileId").equals(field(vision, "profileId")), "old model remains the default image model after upgrade");
         Object item = ((java.util.List<?>) method(queue, "list", String.class).invoke(queue, chat)).get(0);
         require((Boolean)method(item, "matches", type).invoke(item, saved), "queue written by previous APK recognizes the active profile after upgrade");
         Object other = method(saved, "withProfile", String.class).invoke(saved, "other-fixture");

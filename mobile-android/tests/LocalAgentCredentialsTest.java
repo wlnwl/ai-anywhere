@@ -12,6 +12,7 @@ import java.util.Collections;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
@@ -44,6 +45,8 @@ public final class LocalAgentCredentialsTest {
         check(migrated.provider == LocalAgentRunner.Provider.OPENAI_COMPATIBLE && migrated.apiKey.equals(config.apiKey), "pre-provider encrypted record remains OpenAI compatible");
         rejects(legacyEnvelope(new JSONObject(legacy).put("provider", "GUESS_FROM_FAILURE").toString(), key), key);
         profiles(generator, key, config);
+        roles(key, config);
+        roleMigrationAndInvalidData(key, config);
         System.out.println("LocalAgentCredentialsTest: " + checks + " checks passed (AES-GCM envelope; no Android Keystore claim)");
     }
     private static void profiles(KeyGenerator generator, SecretKey originalKey, LocalAgentRunner.Config original) throws Exception {
@@ -139,6 +142,134 @@ public final class LocalAgentCredentialsTest {
             if (value == null) throw new GeneralSecurityException("fixture key missing"); return value;
         }
         public void clear() { value=null;cleared++; }
+    }
+
+    private static void roles(SecretKey key, LocalAgentRunner.Config original) throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences(); TestKeys keys = new TestKeys(); keys.value = key;
+        LocalAgentCredentials store = new LocalAgentCredentials(prefs, keys);
+        check(store.snapshot().visionMode == LocalAgentCredentials.VisionMode.FOLLOW_MAIN && store.loadVision() == null, "new empty store defaults to follow main with no selected model");
+        LocalAgentCredentials.Profile main = store.saveProfile(null, "Main", original, true);
+        LocalAgentRunner.Config another = new LocalAgentRunner.Config(original.provider, original.endpoint, original.model, "another-account-key");
+        LocalAgentCredentials.Profile vision = store.saveProfile(null, "Vision", another, false);
+        LocalAgentCredentials.Profile unused = store.saveProfile(null, "Unused", original, false);
+        check(store.loadVision().profileId.equals(main.id), "old-style saving follows selected main by default");
+        int writes = prefs.commits;
+        store.setVision(LocalAgentCredentials.VisionMode.PROFILE, vision.id);
+        check(prefs.commits == writes + 1 && prefs.values.size() == 1, "vision plus accounts stored in one preference commit and one encrypted field");
+        String encrypted = prefs.getString("profiles", ""); JSONObject plain = plaintext(encrypted, key);
+        check(plain.getInt("version") == 3 && plain.getJSONObject("vision").getString("mode").equals("PROFILE")
+                && plain.getJSONObject("vision").getString("profileId").equals(vision.id), "typed encrypted role schema");
+        check(!encrypted.contains(vision.id) && !encrypted.contains("PROFILE") && !encrypted.contains(another.apiKey), "no plaintext role or credentials");
+        check(store.load().profileId.equals(main.id) && store.loadVision().profileId.equals(vision.id) && store.loadVision().apiKey.equals(another.apiKey), "vision never changes main or same-model account key");
+        LocalAgentCredentials.Snapshot assigned = store.snapshot();
+        LocalAgentCredentials recreated = new LocalAgentCredentials(prefs, keys);
+        check(recreated.snapshot().visionMode == LocalAgentCredentials.VisionMode.PROFILE
+                && recreated.loadVision().profileId.equals(vision.id), "explicit role survives recreation");
+        check(!assigned.active().config.matchesSavedProfile(vision.id) && !assigned.active().config.matchesSavedProfile(unused.id),
+                "assigning vision does not let current main match another profile's checkpoint identity");
+
+        store.select(unused.id);
+        check(store.load().profileId.equals(unused.id) && store.loadVision().profileId.equals(vision.id), "main selection preserves independently assigned vision");
+        store.saveProfile(vision.id, "Vision renamed", new LocalAgentRunner.Config(original.endpoint, original.model, "rotated-vision-key"), false);
+        check(store.loadVision().profileId.equals(vision.id) && store.loadVision().apiKey.equals("rotated-vision-key") && store.load().profileId.equals(unused.id), "rename/key edit preserves role identity and main");
+        check(assigned.vision().config.apiKey.equals(another.apiKey), "captured running config remains immutable");
+        store.setVision(LocalAgentCredentials.VisionMode.FOLLOW_MAIN, "");
+        check(store.loadVision().profileId.equals(unused.id), "explicit follow resolves current main");
+        store.select(main.id);
+        check(store.loadVision().profileId.equals(main.id), "follow tracks later main change");
+        writes = prefs.commits;
+        store.setRoles(unused.id, LocalAgentCredentials.VisionMode.PROFILE, vision.id);
+        check(prefs.commits == writes + 1 && store.load().profileId.equals(unused.id) && store.loadVision().profileId.equals(vision.id), "changing two roles is one atomic commit");
+        writes = prefs.commits;
+        store.setRoles(unused.id, LocalAgentCredentials.VisionMode.PROFILE, vision.id);
+        check(prefs.commits == writes, "unchanged assignment is not rewritten");
+        store.setRoles("", LocalAgentCredentials.VisionMode.PROFILE, vision.id);
+        check(store.load() == null && store.loadVision().profileId.equals(vision.id), "vision role can exist without a main model");
+        store.select(main.id); store.delete(main.id);
+        check(store.load() == null && store.loadVision().profileId.equals(vision.id), "deleting main does not fall back and independent vision stays usable");
+        store.select(unused.id);
+        writes = prefs.commits; store.delete(vision.id);
+        check(prefs.commits == writes + 1 && store.snapshot().visionMode == LocalAgentCredentials.VisionMode.OFF
+                && store.snapshot().visionProfileId.isEmpty() && store.loadVision() == null, "deleting assigned vision turns it off in the same commit");
+        check(store.load().profileId.equals(unused.id) && !store.load().matchesSavedProfile(vision.id), "deleted visual account never routes to remaining same-service model");
+        check(new LocalAgentCredentials(prefs, keys).loadVision() == null, "deleted vision stays off after restart");
+        LocalAgentCredentials.Profile replacement = store.saveProfile(null, "Replacement", another, false);
+        check(store.loadVision() == null, "adding a new account does not silently enable images");
+        store.delete(replacement.id); store.delete(unused.id);
+        check(store.snapshot().profiles.isEmpty() && store.load() == null && store.loadVision() == null
+                && store.snapshot().visionMode == LocalAgentCredentials.VisionMode.OFF, "deleting last profile preserves explicit OFF");
+        check(prefs.contains("profiles") && keys.value != null && plaintext(prefs.getString("profiles", ""), key).getJSONArray("profiles").length() == 0,
+                "empty OFF preference remains encrypted without account credentials");
+        store = new LocalAgentCredentials(prefs, keys); store.save(original);
+        check(store.load() != null && store.loadVision() == null, "new main after empty OFF restart does not receive images");
+        store.setVision(LocalAgentCredentials.VisionMode.PROFILE, store.load().profileId);
+        store.clear();
+        check(store.snapshot().profiles.isEmpty() && store.snapshot().visionMode == LocalAgentCredentials.VisionMode.OFF, "clear of final profile shared by both roles disables images");
+        store.setVision(LocalAgentCredentials.VisionMode.FOLLOW_MAIN, "");
+        check(!prefs.contains("profiles") && keys.value == null && keys.cleared == 1, "returning empty roles to default deletes vault and dedicated key");
+        store.setVision(LocalAgentCredentials.VisionMode.OFF, "");
+        check(store.snapshot().visionMode == LocalAgentCredentials.VisionMode.OFF && store.snapshot().profiles.isEmpty(), "OFF can be configured before adding any model");
+    }
+
+    private static void roleMigrationAndInvalidData(SecretKey key, LocalAgentRunner.Config original) throws Exception {
+        JSONObject config = new JSONObject().put("provider", original.provider.name()).put("endpoint", original.endpoint).put("model", original.model).put("apiKey", original.apiKey);
+        JSONObject row = new JSONObject().put("id", "legacy-model").put("name", "Old model").put("config", config);
+        JSONObject v2 = new JSONObject().put("version", 2).put("active", "legacy-model").put("profiles", new org.json.JSONArray().put(row));
+        MemoryPreferences prefs = new MemoryPreferences(); TestKeys keys = new TestKeys(); keys.value = key;
+        String oldCipher = legacyEnvelope(v2.toString(), key); prefs.values.put("profiles", oldCipher);
+        LocalAgentCredentials store = new LocalAgentCredentials(prefs, keys);
+        check(store.snapshot().visionMode == LocalAgentCredentials.VisionMode.FOLLOW_MAIN && store.loadVision().profileId.equals("legacy-model"), "v2 collection defaults to follow main");
+        check(prefs.commits == 0 && prefs.getString("profiles", "").equals(oldCipher), "reading legacy roles does not rewrite valid v2 data");
+        check(store.load().matchesSavedProfile(original.profileId), "pre-profile checkpoint retains legacy main identity compatibility");
+        store.setVision(LocalAgentCredentials.VisionMode.OFF, "");
+        check(prefs.commits == 1 && plaintext(prefs.getString("profiles", ""), key).getInt("version") == 3, "first role change upgrades v2 in same commit");
+        check(new LocalAgentCredentials(prefs, keys).loadVision() == null, "v3 off persists after migration");
+        String before = prefs.getString("profiles", ""); int writes = prefs.commits;
+        reject(IllegalArgumentException.class, () -> store.setVision(null, ""), "null mode rejected");
+        reject(IllegalArgumentException.class, () -> store.setVision(LocalAgentCredentials.VisionMode.PROFILE, "deleted"), "missing visual profile rejected");
+        reject(IllegalArgumentException.class, () -> store.setVision(LocalAgentCredentials.VisionMode.PROFILE, ""), "explicit profile cannot be empty");
+        reject(IllegalArgumentException.class, () -> store.setVision(LocalAgentCredentials.VisionMode.OFF, "legacy-model"), "OFF cannot retain a hidden target");
+        reject(IllegalArgumentException.class, () -> store.setVision(LocalAgentCredentials.VisionMode.FOLLOW_MAIN, "legacy-model"), "FOLLOW cannot carry another target");
+        reject(IllegalArgumentException.class, () -> store.setRoles("deleted", LocalAgentCredentials.VisionMode.OFF, ""), "invalid main assignment rejected");
+        check(prefs.commits == writes && prefs.getString("profiles", "").equals(before), "invalid assignments do not replace encrypted state");
+        prefs.failCommit = true;
+        reject(IOException.class, () -> store.setRoles("", LocalAgentCredentials.VisionMode.PROFILE, "legacy-model"), "role commit failure surfaced");
+        check(prefs.getString("profiles", "").equals(before) && store.load().profileId.equals("legacy-model") && store.loadVision() == null, "failed role commit preserves committed main/off configuration");
+        prefs.failCommit = false;
+        MemoryPreferences v1prefs = new MemoryPreferences(); TestKeys v1keys = new TestKeys(); v1keys.value = key;
+        v1prefs.values.put("configuration", LocalAgentCredentials.seal(original, key));
+        LocalAgentCredentials v1 = new LocalAgentCredentials(v1prefs, v1keys);
+        check(v1.loadVision().profileId.equals("legacy-model") && v1.snapshot().visionMode == LocalAgentCredentials.VisionMode.FOLLOW_MAIN,
+                "single-config v1 also follows main");
+        check(v1prefs.commits == 1 && !v1prefs.contains("configuration") && plaintext(v1prefs.getString("profiles", ""), key).getInt("version") == 3,
+                "v1 migration saves role and profiles together once");
+
+        JSONObject valid = plaintext(before, key);
+        Object[] malformedRoles = {JSONObject.NULL, "OFF", new JSONObject(), new JSONObject().put("mode", "AUTO").put("profileId", ""),
+                new JSONObject().put("mode", true).put("profileId", ""), new JSONObject().put("mode", "PROFILE").put("profileId", "deleted"),
+                new JSONObject().put("mode", "PROFILE").put("profileId", JSONObject.NULL),
+                new JSONObject().put("mode", "OFF").put("profileId", "legacy-model"),
+                new JSONObject().put("mode", "FOLLOW_MAIN").put("profileId", "legacy-model")};
+        for (Object value : malformedRoles) {
+            MemoryPreferences invalidPrefs = new MemoryPreferences(); TestKeys invalidKeys = new TestKeys(); invalidKeys.value = key;
+            String encrypted = legacyEnvelope(new JSONObject(valid.toString()).put("vision", value).toString(), key);
+            invalidPrefs.values.put("profiles", encrypted); LocalAgentCredentials invalid = new LocalAgentCredentials(invalidPrefs, invalidKeys);
+            reject(GeneralSecurityException.class, invalid::loadVision, "malformed v3 role rejected");
+            reject(GeneralSecurityException.class, () -> invalid.save(original), "saving over malformed role must not reset it to follow main");
+            reject(GeneralSecurityException.class, () -> invalid.setVision(LocalAgentCredentials.VisionMode.OFF, ""), "role edit cannot repair corrupt ciphertext implicitly");
+            check(invalidPrefs.commits == 0 && invalidPrefs.getString("profiles", "").equals(encrypted), "malformed encrypted role preserved");
+        }
+        JSONObject missing = new JSONObject(valid.toString()); missing.remove("vision");
+        reject(GeneralSecurityException.class, () -> LocalAgentCredentials.openProfiles(legacyEnvelope(missing.toString(), key), key), "v3 missing roles is corruption, not v2 default");
+        reject(GeneralSecurityException.class, () -> LocalAgentCredentials.openProfiles(legacyEnvelope(new JSONObject(valid.toString()).put("version", "3").toString(), key), key), "schema version numeric type is strict");
+        reject(GeneralSecurityException.class, () -> LocalAgentCredentials.openProfiles(legacyEnvelope(new JSONObject(valid.toString()).put("active", JSONObject.NULL).toString(), key), key), "main ID must remain a string");
+    }
+
+    private static JSONObject plaintext(String encoded, SecretKey key) throws Exception {
+        String[] pieces = encoded.split(":", -1); Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.getDecoder().decode(pieces[0])));
+        cipher.updateAAD("ai-anywhere.local-agent-model.v1".getBytes(StandardCharsets.UTF_8));
+        return new JSONObject(new String(cipher.doFinal(Base64.getDecoder().decode(pieces[1])), StandardCharsets.UTF_8));
     }
     private static final class MemoryPreferences implements SharedPreferences {
         final Map<String,Object> values=new HashMap<>(); boolean failCommit; int commits;

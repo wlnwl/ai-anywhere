@@ -679,6 +679,7 @@ final class LocalAgentRunner {
     }
 
     private JSONObject geminiRequest(JSONArray history, JSONArray definitions) throws JSONException, AgentException {
+        history = geminiHistory(history);
         StringBuilder system = new StringBuilder(mode.instructions);
         JSONArray contents = new JSONArray();
         Map<String, String> names = new HashMap<>();
@@ -697,12 +698,7 @@ final class LocalAgentRunner {
             } else if ("assistant".equals(role)) {
                 JSONArray calls = message.optJSONArray("tool_calls");
                 JSONObject saved = message.optJSONObject("_localGemini");
-                boolean same = saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"))
-                        && config.matchesSavedProfile(saved.optString("profileId"));
-                if (calls != null && calls.length() > 0 && !same) {
-                    // Never invent a thought signature or send another provider's signed tool chain.
-                    throw fail(Code.CONFIG, "该工具记录来自其他模型配置。使用 Gemini 继续操作前，请新建本机会话。");
-                }
+                boolean same = sameGemini(saved);
                 if (same) {
                     parts = saved.getJSONArray("parts");
                     for (int p = 0; p < parts.length(); p++) {
@@ -750,6 +746,58 @@ final class LocalAgentRunner {
             request.put("tools", new JSONArray().put(new JSONObject().put("functionDeclarations", declarations)));
         }
         return request;
+    }
+
+    /** Completed foreign tool turns become ordinary conversation text only on this request's wire view. */
+    private JSONArray geminiHistory(JSONArray history) throws JSONException, AgentException {
+        JSONArray wire = new JSONArray();
+        int start = 0;
+        for (int end = 1; end <= history.length(); end++) {
+            if (end < history.length() && !"user".equals(history.getJSONObject(end).optString("role"))) continue;
+            boolean foreign = false, completed = false, invalid = false;
+            Set<String> pending = new HashSet<>(), seen = new HashSet<>();
+            for (int i = start; i < end; i++) {
+                JSONObject message = history.getJSONObject(i);
+                String role = message.optString("role");
+                if ("assistant".equals(role)) {
+                    JSONArray calls = message.optJSONArray("tool_calls");
+                    if (calls != null && calls.length() > 0) {
+                        foreign |= !sameGemini(message.optJSONObject("_localGemini"));
+                        invalid |= !pending.isEmpty(); completed = false;
+                        for (int c = 0; c < calls.length(); c++) {
+                            String id = calls.getJSONObject(c).getString("id");
+                            if (id.isEmpty() || !seen.add(id)) invalid = true;
+                            pending.add(id);
+                        }
+                    } else if (!message.isNull("content") && !message.optString("content", "").trim().isEmpty()) {
+                        invalid |= !pending.isEmpty(); completed = true;
+                    }
+                } else if ("tool".equals(role)) {
+                    if (!pending.remove(message.optString("tool_call_id"))) invalid = true;
+                    completed = false;
+                }
+            }
+            if (foreign && (invalid || !pending.isEmpty() || !completed))
+                throw fail(Code.CONFIG, "这段工具记录尚未完成或缺少回执，不能转交给其他 Gemini 配置。请使用原配置处理恢复记录，或新建会话；没有执行工具。");
+            for (int i = start; i < end; i++) {
+                JSONObject message = history.getJSONObject(i);
+                String role = message.optString("role");
+                if (foreign && "tool".equals(role)) continue;
+                if (foreign && "assistant".equals(role)) {
+                    JSONArray calls = message.optJSONArray("tool_calls");
+                    if (calls != null && calls.length() > 0) continue;
+                    // Use only visible canonical text, never another account's opaque parts or tool receipts.
+                    wire.put(new JSONObject().put("role", "assistant").put("content", message.opt("content")));
+                } else wire.put(message);
+            }
+            start = end;
+        }
+        return wire;
+    }
+
+    private boolean sameGemini(JSONObject saved) {
+        return saved != null && config.endpoint.equals(saved.optString("endpoint")) && config.model.equals(saved.optString("model"))
+                && config.matchesSavedProfile(saved.optString("profileId"));
     }
 
     /** Gemini's native OpenAPI schema excludes these JSON Schema metadata keys. Property names are retained. */
