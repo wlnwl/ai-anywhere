@@ -524,3 +524,68 @@ test('room replies use a disposable directory and deny ordinary approvals even o
   await assert.rejects(readdir(scratch), { code: 'ENOENT' });
   assert.deepEqual(await readdir(dir), []);
 });
+
+for (const runtimeName of ['codex', 'antigravity'] as const) {
+  test(`room tool decisions return to the ${runtimeName} request and empty turns fail`, async () => {
+    const cases = [
+      { decision: 'allow', answer: 'Reference found', reason: 'completed', status: 'completed', result: 'Reference found' },
+      { decision: 'deny', answer: '', reason: 'cancelled', status: 'failed', result: 'collab_room_tool_denied' },
+      { decision: 'deny', answer: 'I could not use the tool.', reason: 'completed', status: 'completed', result: 'I could not use the tool.' },
+      { decision: undefined, answer: '  ', reason: 'completed', status: 'failed', result: 'collab_room_no_final_reply' },
+    ] as const;
+    const finishes: BridgeFrame[] = [];
+    const answers: Array<[unknown, boolean, unknown]> = [];
+    const approvals: BridgeFrame[] = [];
+    const worker = new CollaborationWorker({
+      runtimeName, collaborationPermissionMode: 'full', isBusy: () => false,
+      allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()],
+      createRuntime(_cwd, mode, _web, readOnly, publication, _model, roomToolApprovals) {
+        assert.equal(mode, 'ask');
+        assert.equal(readOnly, true);
+        assert.equal(publication, false);
+        assert.equal(roomToolApprovals, true);
+        const current = cases[finishes.length];
+        const runtime = new Runtime(emit => {
+          if (current.decision) emit('approval.requested', { approvalId: 'lookup', summary: 'Read public reference' });
+          else {
+            emit('turn.final', { text: current.answer });
+            emit('turn.ended', { reason: current.reason });
+          }
+        });
+        runtime.respondApproval = async (id: unknown, approved: boolean, thread?: unknown) => {
+          answers.push([id, approved, thread]);
+          const requestId = runtime.inputs[0].requestId;
+          runtime.emit('turn-event', { requestId, event: 'turn.final', payload: { text: current.answer } });
+          runtime.emit('turn-event', { requestId, event: 'turn.ended', payload: { reason: current.reason } });
+          return { approvalId: String(id), approved };
+        };
+        return runtime;
+      },
+      send(frame) {
+        let data: BridgeFrame = {};
+        if (frame.action === 'collab.claim') {
+          const job = assignment('room-tool-' + finishes.length, process.cwd());
+          job.roomToolApprovals = true;
+          job.task.roomMessageId = 'original';
+          job.task.worktreeMode = 'off';
+          data = { assignment: job };
+        }
+        if (frame.action === 'collab.pollApproval') {
+          approvals.push(frame.payload);
+          data = { decision: cases[finishes.length].decision };
+        }
+        if (frame.action === 'collab.finish') finishes.push(frame.payload);
+        queueMicrotask(() => {
+          worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true, data });
+          if (finishes.length === cases.length) worker.close();
+        });
+        return true;
+      },
+    });
+    await worker.run();
+    assert.deepEqual(answers, [['lookup', true, 'thread'], ['lookup', false, 'thread'], ['lookup', false, 'thread']]);
+    assert.equal(new Set(approvals.map(approval => approval.approvalId)).size, 3);
+    assert.ok(approvals.every(approval => approval.summary === 'Read public reference'));
+    assert.deepEqual(finishes.map(row => [row.status, row.result]), cases.map(row => [row.status, row.result]));
+  });
+}

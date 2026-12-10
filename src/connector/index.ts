@@ -360,11 +360,11 @@ function connect() {
           },
           isBusy: () => codex.activeTurns.size > 0,
           send: frame => safeSend(current, frame),
-          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel) => agent === 'antigravity'
+          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel, roomToolApprovals) => agent === 'antigravity'
             ? new AntigravityAcpServer({
               bin: antigravityBin, appDataDir: antigravityAppDataDir, runtimeCwd: cwd,
               allowedRoots: [cwd], sandbox: permissionMode !== 'full', allowFullAccess: permissionMode === 'full',
-              skipPermissions: permissionMode === 'full', webSearch, botModel,
+              skipPermissions: permissionMode === 'full', webSearch, botModel, approvalOnceOnly: roomToolApprovals,
             })
             : new CodexAppServer({ bin: codexBin, runtimeCwd: cwd, allowedRoots: [cwd], webSearch, readOnly, publication, botModel, allowFullAccess: permissionMode === 'full' }),
         });

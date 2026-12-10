@@ -42,7 +42,7 @@ test('room threads keep each worker’s evidence and reply background on the ori
     tasks: [codex, reviewer, old, queued] };
   const decisions: unknown[] = [];
   const render = (tasks: CollabTask[]) => act(async () => {
-    root.render(createElement(CollaborationRoom, { project: { ...project, tasks }, busy: false, agents: [],
+    root.render(createElement(CollaborationRoom, { project: { ...project, tasks }, busy: false, agents: [], canApproveRoomTools: true,
       configure() {}, assign() {}, commit: async (action, payload) => { decisions.push({ action, payload }); return undefined; } }));
   });
   function worker(thread: string, name: string) {

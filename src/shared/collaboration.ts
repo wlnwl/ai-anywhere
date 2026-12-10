@@ -177,6 +177,7 @@ export type CollabAssignment = {
   workspace: string;
   task: CollabTask;
   claimId: string;
+  roomToolApprovals?: true;
   largePatchesSupported?: boolean;
   allowConflictResolution?: true;
   workerReplies?: true;

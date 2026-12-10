@@ -62,6 +62,13 @@ const AUTH_SESSION_MAX_AGE_MS = 60 * 60_000;
 type JsonObject = Record<string, any>;
 type AliveWebSocket = WebSocket & { isAlive?: boolean };
 type AuthenticatedDevice = Pick<DeviceAuthProof, 'id' | 'publicKey'>;
+function withoutRoomApprovalDetails(project: CollabProject): CollabProject {
+  if (!project.tasks.some(task => task.roomMessageId && task.approval)) return project;
+  return { ...project, tasks: project.tasks.map(task => task.roomMessageId && task.approval
+    ? { ...task, approval: { ...task.approval, summary: '' } }
+    : task) };
+}
+
 type ReportedWorkspace = { projectId: string; workspace: string; head?: string; blocker?: string };
 type WorkerSettings = {
   phoneModelInference: boolean;
@@ -169,7 +176,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const workerSettings = new WeakMap<AliveWebSocket, WorkerSettings>();
   const clients = new Map<string, AliveWebSocket>();
   const socketMeta = new WeakMap<AliveWebSocket, SocketMeta>();
-  const activeClaim = new WeakMap<AliveWebSocket, { id: string; private: boolean }>();
+  const activeClaim = new WeakMap<AliveWebSocket, { id: string; private: boolean; roomToolApprovals: boolean }>();
   function agentCatalog(projectId?: string, includeReusableWorkspace = false) {
     const native = deviceRegistry.listApproved().flatMap(device => {
       if (device.role !== 'connector' || !device.routeDeviceId) return [];
@@ -443,6 +450,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               throw new Error('device_not_approved');
             }
             const payload = message.payload ?? {};
+            const canApproveRoomTools = !accounts || (meta.role === 'client' && meta.account?.role === 'owner');
             let data: unknown;
             let changed = false;
             if (meta.role === 'connector') {
@@ -492,7 +500,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 const privateTask = !result.assignment && !current && botDirect
                   ? botDirect.claim(meta.deviceId, meta.device.id, { botModels, botModelsPending }) : null;
                 const assignment = result.assignment ?? privateTask;
-                if (assignment) activeClaim.set(socket, { id: assignment.claimId, private: !!privateTask });
+                if (assignment) {
+                  const roomToolApprovals = !!result.assignment?.task.roomMessageId &&
+                    (payload.runtimeName === 'codex' || payload.runtimeName === 'antigravity');
+                  if (roomToolApprovals) assignment.roomToolApprovals = true;
+                  activeClaim.set(socket, { id: assignment.claimId, private: !!privateTask, roomToolApprovals });
+                }
                 if (result.assignment || result.changed) changed = true;
                 data = { assignment, ...(publicationRead && { publicationWorkspaces: workspaces }) };
               } else if (action === 'collab.worktreeReady') {
@@ -508,7 +521,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               } else if (action === 'collab.pollApproval') {
                 const current = activeClaim.get(socket);
                 if (!current || current.id !== payload.claimId) throw new Error('collab_claim_mismatch');
-                const result = current.private ? { decision: 'deny', changed: false } : board.pollApproval(meta.deviceId, meta.device.id, payload);
+                const result = current.private ? { decision: 'deny', changed: false } :
+                  board.pollApproval(meta.deviceId, meta.device.id, payload, current.roomToolApprovals);
                 data = { decision: result.decision };
                 changed = result.changed;
               } else if (action === 'collab.workerEvent') {
@@ -622,7 +636,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, nativeWorkspace, canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');
@@ -736,10 +750,14 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               }
               data = board.edit(action, payload, approvedIdentityForRoute,
                 templatedProject || action === 'collab.createWorkspace' || action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog(payload.projectId) : [],
-                meta.account?.accountId ?? meta.device.id);
+                meta.account?.accountId ?? meta.device.id, canApproveRoomTools);
               if (action === 'collab.removeBot') botDirect?.removeProject(payload.projectId, payload.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');
+            if (!canApproveRoomTools && typeof action === 'string' && action.startsWith('collab.') && data && typeof data === 'object') {
+              if ('project' in data) data = { ...data, project: withoutRoomApprovalDetails(data.project as CollabProject) };
+              else if ('projects' in data) data = { ...data, projects: (data.projects as CollabProject[]).map(withoutRoomApprovalDetails) };
+            }
             safeSend(socket, { type: 'relay.response', requestId, ok: true, data });
             if (action === 'device.rename' || action === 'connector.approve' || action === 'connector.authorizeKey') publishPresence();
             if (accounts && typeof action === 'string' && action.startsWith('team.') && action !== 'team.overview') closeInvalidClients();

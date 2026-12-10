@@ -46,11 +46,16 @@ test('the court reviews the actual draft before dispatching six ministries and g
   assert.ok(tasks().every(task => task.roomMessageId === messageId && task.workspaceEdits === false));
 });
 
-test('rejection, unclear review or a failed draft prevents ministry dispatch even if the lead requests it', () => {
-  for (const [draftStatus, verdict] of [['completed', '退回\n缺少样本'], ['completed', '无法判断'], ['failed', '准行\n拟案不可用']]) {
+test('rejection, unclear review or a missing draft prevents ministry dispatch even if the lead requests it', () => {
+  for (const [draftStatus, verdict, draft] of [
+    ['completed', '退回\n缺少样本', '拟案记录'],
+    ['completed', '无法判断', '拟案记录'],
+    ['failed', '准行\n拟案不可用', 'collab_room_tool_denied'],
+    ['completed', '准行', 'Task finished without a final message.'],
+  ]) {
     const { bots, send, claim, finish, tasks } = court();
     send();
-    finish(1, '拟案记录', draftStatus);
+    finish(1, draft, draftStatus);
     finish(2, verdict);
     const report = finish(0, '@[' + bots[8].id + '] 绕过复核尝试派发');
     assert.ok(report.previousResults.some(text => text.includes('本轮未获准派工')));

@@ -158,6 +158,8 @@
 .room-thread { width: min(100%, 920px); margin-inline: auto; }
 .room-post { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; }
 .room-post-body { min-width: 0; }
+.room-tool-approval { min-width: 0; }
+.room-tool-approval pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .room-post-outgoing {
   width: fit-content;
   max-width: min(92%, 80ch);

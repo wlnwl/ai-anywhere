@@ -591,6 +591,8 @@ final class ResearchRoomUi {
         } else if (op.equals("collab.room.send")) {
             forgetOutbox(true);
             requestRoomList();
+        } else if (op.equals("collab.decideApproval")) {
+            requestRoomList();
         }
         if (dirty && requestId.isEmpty()) schedule();
     }
@@ -958,6 +960,9 @@ final class ResearchRoomUi {
         boolean failed = "failed".equals(taskStatusCode);
         boolean active = "running".equals(taskStatusCode) || "queued".equals(taskStatusCode);
         boolean done = "completed".equals(taskStatusCode);
+        JSONObject approval = task.optJSONObject("approval");
+        boolean waitingForTool = "running".equals(taskStatusCode) && approval != null
+                && approval.has("decision") && approval.isNull("decision");
 
         ReplyColors replyColors = new ReplyColors(fill, colors.text, colors.accent, colors.secondaryAccent);
         int statusColor = failed ? colors.error : active ? colors.connecting : done ? colors.online : colors.muted;
@@ -998,12 +1003,23 @@ final class ResearchRoomUi {
         nLp.setMarginEnd(dp(6));
         head.addView(nameView, nLp);
 
-        if (!done) head.addView(ChatSurfaceUi.statusPill(activity, taskStatus(taskStatusCode),
+        if (!done) head.addView(ChatSurfaceUi.statusPill(activity, waitingForTool ? "待审批" : taskStatus(taskStatusCode),
                 statusFill, statusInk, Color.TRANSPARENT));
         content.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         String result = task.optString("result");
-        if (!result.isEmpty()) {
+        if (waitingForTool) {
+            addToolApproval(content, task, approval, fill);
+        } else if (failed) {
+            String error = result.isEmpty() ? task.optString("error") : result;
+            TextView failHint = bodyText();
+            failHint.setText("回复失败 · " + ChatSurfaceUi.friendlyError(error));
+            failHint.setTextSize(13.5f);
+            failHint.setTextColor(toneColor);
+            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, -2);
+            gap.topMargin = dp(5);
+            content.addView(failHint, gap);
+        } else if (!result.isEmpty()) {
             TextView replyBody = bodyText();
             replyBody.setTextSize(15);
             new ReplyText(result).apply(activity, replyBody, replyColors);
@@ -1019,19 +1035,52 @@ final class ResearchRoomUi {
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, -2);
             pLp.topMargin = dp(5);
             content.addView(pendingHint, pLp);
-        } else if (failed) {
-            String err = task.optString("error");
-            TextView failHint = new TextView(activity);
-            failHint.setText("回复失败：" + ChatSurfaceUi.friendlyError(err));
-            failHint.setTextSize(13.5f);
-            failHint.setTextColor(toneColor);
-            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
-            fLp.topMargin = dp(5);
-            content.addView(failHint, fLp);
         }
 
         outer.addView(content, new LinearLayout.LayoutParams(0, -2, 1f));
         return outer;
+    }
+
+    private void addToolApproval(LinearLayout content, JSONObject task, JSONObject approval, int fill) {
+        String summary = approval.optString("summary");
+        String approvalId = approval.optString("id");
+        boolean canApprove = directory != null && directory.optBoolean("canApproveRoomTools")
+                && project != null && !approvalId.isEmpty() && !summary.isEmpty();
+        TextView detail = bodyText();
+        detail.setText(canApprove ? summary : "等待团队所有者审批工具调用");
+        detail.setTextColor(ReplyColors.readable(colors.text, fill));
+        LinearLayout.LayoutParams detailLayout = new LinearLayout.LayoutParams(-1, -2);
+        detailLayout.topMargin = dp(6);
+        content.addView(detail, detailLayout);
+        if (!canApprove) return;
+
+        String projectId = project.optString("id");
+        String taskId = task.optString("id");
+        LinearLayout controls = row();
+        Button allow = ChatSurfaceUi.pillButton(activity, colors, "允许一次", true, false,
+                () -> decideToolApproval(projectId, taskId, approvalId, "allow"));
+        Button deny = ChatSurfaceUi.pillButton(activity, colors, "拒绝", false, false,
+                () -> decideToolApproval(projectId, taskId, approvalId, "deny"));
+        LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(0, -2, 1);
+        first.setMarginEnd(dp(6));
+        controls.addView(allow, first);
+        controls.addView(deny, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams controlsLayout = new LinearLayout.LayoutParams(-1, -2);
+        controlsLayout.topMargin = dp(8);
+        content.addView(controls, controlsLayout);
+    }
+
+    private void decideToolApproval(String projectId, String taskId, String approvalId, String decision) {
+        if (!ready || dialog == null || project == null || !projectId.equals(project.optString("id"))
+                || directory == null || !directory.optBoolean("canApproveRoomTools")) return;
+        if (!requestId.isEmpty()) {
+            activity.notice("正在更新聊天室，请稍后再试");
+            return;
+        }
+        try {
+            request("collab.decideApproval", new JSONObject().put("projectId", projectId).put("taskId", taskId)
+                    .put("approvalId", approvalId).put("decision", decision));
+        } catch (JSONException error) { throw new IllegalStateException(error); }
     }
 
     private List<String> pickerIds() {

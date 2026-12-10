@@ -68,6 +68,7 @@ public final class SendFlightSmoke extends Instrumentation {
             verifyRoundFeedback();
             verifyAssistantReceipts(activity);
             verifyRoomReceipts(activity);
+            verifyRoomToolApprovals(activity);
             verifyAgyQuota(activity);
             result.putString("result","PASS: single and double anchored to own bubbles, refresh, foreign and partial receipts, model rounds, work/idle, click, drag, cancel, reduced="+reduced);
             finish(Activity.RESULT_OK,result);
@@ -115,6 +116,18 @@ public final class SendFlightSmoke extends Instrumentation {
             ViewGroup group=(ViewGroup)root;
             for(int i=0;i<group.getChildCount();i++) {
                 View node=findReceipt(group.getChildAt(i),label); if(node!=null)return node;
+            }
+        }
+        return null;
+    }
+
+    private static View findText(View root, String label) {
+        if (root instanceof TextView && label.contentEquals(((TextView) root).getText())) return root;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View match = findText(group.getChildAt(i), label);
+                if (match != null) return match;
             }
         }
         return null;
@@ -205,6 +218,38 @@ public final class SendFlightSmoke extends Instrumentation {
             return null;
         });
         waitForIdleSync();capture("agy-quota");
+    }
+
+    private void verifyRoomToolApprovals(Activity activity) throws Exception {
+        Object room = field(activity, "researchRoom");
+        ui(() -> {
+            Method block = room.getClass().getDeclaredMethod("buildReplyBlock", JSONObject.class, int.class);
+            block.setAccessible(true);
+            JSONObject approval = new JSONObject().put("id", "room-approval").put("decision", JSONObject.NULL)
+                    .put("summary", "Search public test documentation");
+            JSONObject task = new JSONObject().put("id", "room-task").put("roomAgentName", "Tool agent")
+                    .put("status", "running").put("approval", approval);
+            set(room, "project", new JSONObject().put("id", "room-project"));
+            set(room, "directory", new JSONObject().put("canApproveRoomTools", false));
+            View member = (View) block.invoke(room, task, 0);
+            check(findText(member, "等待团队所有者审批工具调用") != null, "member cannot see pending tool approval");
+            check(findText(member, "允许一次") == null && findText(member, "拒绝") == null
+                    && findText(member, approval.getString("summary")) == null, "approval controls or details leaked to member");
+            set(room, "directory", new JSONObject().put("canApproveRoomTools", true));
+            View owner = (View) block.invoke(room, task, 0);
+            check(findText(owner, "允许一次") instanceof Button && findText(owner, "拒绝") instanceof Button
+                    && findText(owner, approval.getString("summary")) != null, "owner tool actions missing");
+            task.put("status", "failed").put("result", "collab_room_tool_denied");
+            View denied = (View) block.invoke(room, task, 0);
+            check(findText(denied, "回复失败 · 工具调用未获批准，本轮没有生成回复") != null,
+                    "tool denial displayed as an opaque reply");
+            check(findText(denied, "允许一次") == null, "finished approval remained actionable");
+            task.put("result", "collab_room_no_final_reply");
+            View emptyReply = (View) block.invoke(room, task, 0);
+            check(findText(emptyReply, "回复失败 · 助手已结束本轮，但没有生成回复正文") != null,
+                    "empty reply did not show a helpful failure");
+            return null;
+        });
     }
 
     private static void set(Object owner,String name,Object value)throws Exception {

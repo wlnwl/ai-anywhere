@@ -199,3 +199,59 @@ test('the room advertises direct replies for muse and dot without @ and submits 
     }
   }
 });
+
+test('room tool approvals stay under the original post and only owners can act on them', async () => {
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
+  const { createRoot } = await import('react-dom/client');
+  const { CollaborationRoom } = await import('../web/src/collaboration-room.js');
+  const root = createRoot(document.getElementById('root')!);
+  const task: CollabProject['tasks'][number] = {
+    id: 'reply', title: 'Reply', instructions: '', roomMessageId: 'message', roomAgentName: 'agy',
+    deviceId: 'agy', targetDeviceId: 'agy', status: 'running', result: '', fileIds: [], createdAt: 1, updatedAt: 2,
+    approval: { id: 'approval', decision: null, summary: 'read file /project/private-notes.md' },
+  };
+  const project: CollabProject = {
+    id: 'proj', name: 'Proj', createdAt: 1, context: '', members: [], tasks: [task],
+    roomMessages: [{ id: 'message', text: 'Inspect the workspace.', targetDeviceIds: ['agy'], authorId: 'owner', authorName: 'Owner', createdAt: 1 }],
+  };
+  const writes: [string, Record<string, unknown>][] = [];
+  const render = (canApproveRoomTools: boolean, reply = task) => act(async () => {
+    root.render(createElement(CollaborationRoom, {
+      project: { ...project, tasks: [reply] }, viewerId: canApproveRoomTools ? 'owner' : 'member',
+      agents: [], busy: false, canApproveRoomTools,
+      async commit(action, payload) { writes.push([action, payload]); return project; },
+    }));
+  });
+  try {
+    await render(false);
+    const response = () => document.querySelector('.room-thread .room-response')!;
+    assert.match(response().textContent!, /等待管理员批准工具/);
+    assert.doesNotMatch(response().textContent!, /private-notes|允许一次|拒绝/);
+    await render(true);
+    assert.match(response().textContent!, /等待你批准/);
+    assert.equal(response().querySelector('.room-tool-approval pre')?.textContent, task.approval?.summary);
+    const buttons = Array.from(response().querySelectorAll<HTMLButtonElement>('.collab-approval-actions button'));
+    assert.deepEqual(buttons.map(button => button.textContent), ['允许一次', '拒绝']);
+    await act(async () => buttons[0].click());
+    assert.deepEqual(writes, [['collab.decideApproval', { projectId: 'proj', taskId: 'reply', approvalId: 'approval', decision: 'allow' }]]);
+    for (const [result, expected] of [
+      ['collab_room_tool_denied', /工具请求被拒绝/],
+      ['collab_room_no_final_reply', /未返回回复正文/],
+      ['Task finished without a final message.', /未返回回复正文/],
+    ] as const) {
+      await render(true, { ...task, approval: undefined, result, status: result.startsWith('Task ') ? 'completed' : 'failed' });
+      assert.match(response().textContent!, expected);
+      assert.doesNotMatch(response().textContent!, /等待你批准|允许一次|without a final message/);
+      assert.match(document.querySelector('.room-thread-receipt')!.textContent!, /已回复 0\/1/);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

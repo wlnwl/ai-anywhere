@@ -306,6 +306,10 @@ final class ChatSurfaceUi {
             return "聊天室有多条回复处理中，请稍候再发";
         if ("collab_web_search_unavailable".equals(code))
             return "所选渠道不支持联网搜索，请取消勾选或更换渠道";
+        if ("collab_room_tool_denied".equals(code))
+            return "工具调用未获批准，本轮没有生成回复";
+        if ("collab_room_no_final_reply".equals(code))
+            return "助手已结束本轮，但没有生成回复正文";
         if ("botark_reply_timeout".equals(code))
             return "助手回复超时，可稍后重试";
         if ("botark_reply_aborted".equals(code))

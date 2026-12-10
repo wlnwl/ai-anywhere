@@ -913,6 +913,59 @@ test('native BotArk channels on Windows and test-transit keep separate identitie
   assert.equal(requests.length, attempted);
 });
 
+test('owner grants one room tool at a time on both signed runtimes; members only see that it is pending', { timeout: 15_000 }, async t => {
+  const relay = createBridgeServer({ connectorToken: TOKEN, requireAccount: true });
+  t.after(() => relay.close());
+  const { port } = await relay.listen(0, '127.0.0.1');
+  const url = 'ws://127.0.0.1:' + port + '/ws';
+  const registry = relay.deviceRegistry;
+  const browser = (identity = createDeviceIdentity(), preapprove = true) =>
+    authenticateSocket({ url, registry, role: 'client', identity, preapprove });
+  const initial = await browser();
+  assert.equal((await rpc(initial.socket, 'team.bootstrap', { username: 'owner', password: 'fixture owner password' })).ok, true);
+  const owner = (await browser(initial.identity)).socket;
+  assert.equal((await rpc(owner, 'team.createMember', { username: 'member', password: 'fixture member password' })).ok, true);
+  const memberLogin = await browser(undefined, false);
+  assert.equal((await rpc(memberLogin.socket, 'team.login', { username: 'member', password: 'fixture member password' })).ok, true);
+  const member = (await browser(memberLogin.identity, false)).socket;
+  const projectId = (await rpc(owner, 'collab.createProject', { name: 'Room tool approvals' })).data.project.id;
+  const list = async (socket: WebSocket) => (await rpc(socket, 'collab.list', { projectId })).data;
+  assert.equal((await list(owner)).canApproveRoomTools, true);
+  assert.equal((await list(member)).canApproveRoomTools, false);
+
+  for (const runtimeName of ['codex', 'antigravity']) {
+    const deviceId = 'test-' + runtimeName;
+    const { socket: worker } = await authenticateSocket({ url, registry, role: 'connector', deviceId, token: TOKEN });
+    assert.equal((await rpc(owner, 'collab.configureMember', { projectId, deviceId, workspace: '/repo', enabled: true })).ok, true);
+    const post = { projectId, messageId: crypto.randomUUID(), text: 'Check this', targetDeviceIds: [deviceId] };
+    assert.equal((await rpc(member, 'collab.room.send', post)).ok, true);
+    const { assignment } = (await rpc(worker, 'collab.claim', { runtimeName })).data;
+    assert.equal(assignment.roomToolApprovals, true);
+    assert.equal(assignment.task.workspaceEdits, false);
+    const taskId = assignment.task.id;
+    const request = { projectId, taskId, claimId: assignment.claimId, approvalId: 'first-tool', summary: 'Read scoped fixture' };
+    const find = (project: CollabProject) => project.tasks.find(task => task.id === taskId)!;
+    assert.deepEqual((await rpc(worker, 'collab.pollApproval', request)).data, { decision: null });
+    assert.equal(find((await list(owner)).projects[0]).approval?.summary, request.summary);
+    assert.deepEqual(find((await list(member)).projects[0]).approval, { id: 'first-tool', summary: '', decision: null });
+    assert.equal(find((await rpc(member, 'collab.room.send', post)).data.project).approval?.summary, '');
+
+    const decision = { projectId, taskId, approvalId: request.approvalId, decision: 'allow' };
+    assert.equal((await rpc(member, 'collab.decideApproval', decision)).error, 'account_forbidden');
+    assert.equal((await rpc(owner, 'collab.decideApproval', decision)).ok, true);
+    assert.deepEqual((await rpc(worker, 'collab.pollApproval', request)).data, { decision: 'allow' });
+
+    const second = { ...request, approvalId: 'second-tool', summary: 'Read the second fixture' };
+    assert.deepEqual((await rpc(worker, 'collab.pollApproval', second)).data, { decision: null });
+    assert.equal((await rpc(owner, 'collab.decideApproval', decision)).error, 'collab_approval_expired');
+    assert.equal((await rpc(owner, 'collab.decideApproval', { ...decision, approvalId: second.approvalId, decision: 'deny' })).ok, true);
+    assert.deepEqual((await rpc(worker, 'collab.pollApproval', second)).data, { decision: 'deny' });
+    const { claimId } = assignment;
+    assert.equal((await rpc(worker, 'collab.finish', { projectId, taskId, claimId, status: 'completed', result: 'Fixture checked' })).ok, true);
+    assert.equal(find((await list(owner)).projects[0]).approval, undefined);
+  }
+});
+
 test('only owners can approve pending signed connectors and reconnect them under their claimed route', { timeout: 15_000 }, async t => {
   const server = createBridgeServer({ connectorToken: TOKEN, requireAccount: true });
   t.after(() => server.close());

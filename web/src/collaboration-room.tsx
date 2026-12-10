@@ -29,6 +29,7 @@ type RoomProps = {
   agents: RoomAgent[];
   online?: boolean;
   busy: boolean;
+  canApproveRoomTools?: boolean;
   viewerId?: string;
   memberName?(id: string): string;
   loadPatch?(taskId: string): Promise<string>;
@@ -53,12 +54,23 @@ function matchesQuery(agent: RoomAgent, query: string) {
 }
 
 const roomPageSize = 50;
+const legacyEmptyReply = 'Task finished without a final message.';
+
+function roomReplyError(code: string, runtime?: string) {
+  if (code === 'collab_room_tool_denied') {
+    return t('工具请求被拒绝，Agent 未能继续回复。', 'The tool request was denied and the agent could not finish its reply.');
+  }
+  if (code === 'collab_room_no_final_reply' || code === legacyEmptyReply) {
+    return t('Agent 结束了本轮，未返回回复正文。', 'The agent ended its turn without returning a reply.');
+  }
+  return botArkReplyError(code, runtime) ?? code;
+}
 
 export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function RoomConversation({ project, space, agents, online = true, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
+function RoomConversation({ project, space, agents, online = true, busy, canApproveRoomTools = false, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const persistentDraft = !!draftKey && !space && isResearchProject(project);
   const [text, setDraftText] = useState(() => {
@@ -187,8 +199,9 @@ function RoomConversation({ project, space, agents, online = true, busy, viewerI
       const thread = byThread.get(task.roomMessageId);
       // Add duties to old reply headers only for the same Bot and its original office name.
       const name = task.roomBotId && botNames.get(task.roomBotId);
-      const reply = name && task.roomAgentName && task.roomAgentName === threeProvincesShortName(name)
+      let reply = name && task.roomAgentName && task.roomAgentName === threeProvincesShortName(name)
         ? { ...task, roomAgentName: name } : task;
+      if (reply.status === 'completed' && reply.result === legacyEmptyReply) reply = { ...reply, status: 'failed' };
       if (thread) thread.push(reply);
       else byThread.set(task.roomMessageId, [reply]);
       replyIds.add(roomReplyAuthorId(task));
@@ -536,7 +549,7 @@ function RoomConversation({ project, space, agents, online = true, busy, viewerI
                   : t(`由 ${caller} 邀请`, `Invited by ${caller}`)}</strong>
                   <span>{reply.instructions}</span></div>}
                 {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
-                  : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>
+                  : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {roomReplyError(reply.result, agent?.runtime)}</p>
                   : null}
                 {reply.roomDispatchIssue && <p className="collab-error">{{
                   collab_room_busy: t('当前分工队列已满，请稍后重新发送任务。', 'The room queue is full. Send your task again in a moment.'),
@@ -546,9 +559,15 @@ function RoomConversation({ project, space, agents, online = true, busy, viewerI
                 {waitingForInputs ? <p className="collab-meta">{reply.roomCourtStage === 'review' ? t('等待中书省草案', 'Waiting for the draft')
                   : reply.roomCourtStage === 'dispatch' ? t('等待门下省审议', 'Waiting for the review')
                   : t('等待执行 Bot 回报', 'Waiting for worker results')}</p>
-                  : <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />}
-                {approval && <div className="collab-result"><pre>{approval.summary}</pre><div className="collab-approval-actions">{(['allow','deny'] as const).map(decision =>
-                  <button type="button" key={decision} disabled={busy} onClick={() => void commit('collab.decideApproval', { projectId: project.id, taskId: reply.id, approvalId: approval.id, decision })}>{decision === 'allow' ? t('允许一次', 'Allow once') : t('拒绝', 'Deny')}</button>)}</div></div>}
+                  : <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} canApproveRoomTools={canApproveRoomTools} />}
+                {approval && canApproveRoomTools && <div className="collab-result room-tool-approval">
+                  <h4>{t('工具请求', 'Tool request')}</h4>
+                  <pre>{approval.summary}</pre>
+                  <div className="collab-approval-actions">{(['allow', 'deny'] as const).map(decision =>
+                    <button type="button" key={decision} disabled={busy || !online} onClick={() => void commit('collab.decideApproval', {
+                      projectId: project.id, taskId: reply.id, approvalId: approval.id, decision,
+                    })}>{decision === 'allow' ? t('允许一次', 'Allow once') : t('拒绝', 'Deny')}</button>)}</div>
+                </div>}
               </div>
             </div>;
           })}

@@ -106,6 +106,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
+  const [canApproveRoomTools, setCanApproveRoomTools] = useState(false);
   const [coordinatorRoomTemplate, setCoordinatorRoomTemplate] = useState(false);
   const [threeProvincesRoomTemplate, setThreeProvincesRoomTemplate] = useState(false);
   const [initialSelection] = useState(() => initialWorkspaceSelection(window.location?.search || '', !!researchPanel));
@@ -178,7 +179,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
@@ -187,7 +188,9 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
         setCoordinatorRoomTemplate(response.coordinatorRoomTemplate === true);
         setThreeProvincesRoomTemplate(response.threeProvincesRoomTemplate === true);
         setNativeWorkspace(response.nativeWorkspace);
-        setCanManageChannels(response.canManageChannels === true); setReadError('');
+        setCanManageChannels(response.canManageChannels === true);
+        setCanApproveRoomTools(response.canApproveRoomTools === true);
+        setReadError('');
       }
     }).catch(error => { if (current) setReadError(errorLabel(error)); });
     return () => { current = false; };
@@ -315,7 +318,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
               messageOpened={() => setRoomJump(undefined)} createWorkspace={() => setCreatingWorkspace(true)} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
-              channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
+              channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} canApproveRoomTools={canApproveRoomTools} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
         {creatingWorkspace && project && <Suspense fallback={null}><CreateWorkspaceDialog projects={projects} initialProjectId={project.id} catalog={catalog}
           busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} /></Suspense>}
       </>}
@@ -357,7 +360,7 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, refresh, connectAgent, connectPersonal }: Devices & {
+function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, canApproveRoomTools, refresh, connectAgent, connectPersonal }: Devices & {
   researchPanel?: ResearchPanel;
   hostRequest?: HostRequest;
   flowOwner: boolean;
@@ -367,6 +370,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
   project: CollabProject; viewerId?: string; busy: boolean; commit: Commit; request: Request; revision: number; nativeWorkspace?: NativeWorkspace;
   directRevisions?: Record<string, number>; relayOnline: boolean;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
+  canApproveRoomTools: boolean;
 }) {
   const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
   const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
@@ -590,7 +594,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
   }
   if (researchPanel) return <div className="workspace-room-pane">
     <CollaborationRoom project={project} viewerId={viewerId} memberName={name} agents={roomAgents} online={relayOnline} researchPanel={researchPanel}
-      busy={busy} commit={commitRoom} loadPatch={loadPatch} request={request} />
+      busy={busy} canApproveRoomTools={canApproveRoomTools} commit={commitRoom} loadPatch={loadPatch} request={request} />
   </div>;
   const developerTools = <WorkspaceDeveloperTools key={JSON.stringify([project.id, space?.id])} project={project} space={space} requestHost={hostRequest}
     onlineIds={onlineIds} knownIds={deviceIds} name={name} legacy={nativeWorkspace && <OrcaNativeTools projectId={project.id}
@@ -651,7 +655,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
               <button type="button" onClick={connectAgent}>{t('连接执行设备', 'Connect a worker')}</button></div>
           </section>}
         room={<div className="workspace-room-pane">
-          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} commit={commitRoom}
+          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} canApproveRoomTools={canApproveRoomTools} commit={commitRoom}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
             openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention} requestedMessage={requestedMessage} messageOpened={messageOpened}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />

@@ -42,6 +42,7 @@ export type AntigravityAcpOptions = {
   networkAccess?: boolean;
   webSearch?: boolean;
   allowFullAccess?: boolean;
+  approvalOnceOnly?: boolean;
   modelSettingsPath?: string;
   sessionStorePath?: string;
   appDataDir?: string;
@@ -88,7 +89,7 @@ type PendingAcpApproval = {
   kind: string;
   summary: string;
   allowOptionId: string;
-  rejectOptionId: string;
+  rejectOptionId: string | null;
   params: JsonObject;
 };
 
@@ -187,6 +188,7 @@ export class AntigravityAcpServer extends EventEmitter {
   agentName: string;
   sandbox: boolean;
   private readonly skipPermissions: boolean;
+  private readonly approvalOnceOnly: boolean;
   child: ChildProcessWithoutNullStreams | null = null;
   readyPromise: Promise<void> | null = null;
   private ready = false;
@@ -233,6 +235,7 @@ export class AntigravityAcpServer extends EventEmitter {
     this.agentName = String(options.agentName || '').trim();
     this.sandbox = Boolean(options.sandbox);
     this.skipPermissions = this.allowFullAccess && options.skipPermissions === true;
+    this.approvalOnceOnly = options.approvalOnceOnly === true;
     this.spawnFn = options.spawnFn || spawn;
     this.execFileFn = options.execFileFn || execFile;
     this.modelSettingsPath = options.modelSettingsPath ? resolve(options.modelSettingsPath) : null;
@@ -924,7 +927,7 @@ export class AntigravityAcpServer extends EventEmitter {
     this.writeRpc({
       jsonrpc: '2.0',
       id: pending.id,
-      result: { outcome: { outcome: 'selected', optionId } },
+      result: { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } },
     });
     this.approvals.delete(key);
     this.emitTurn('approval.resolved', {
@@ -1138,15 +1141,26 @@ export class AntigravityAcpServer extends EventEmitter {
     }
     const sessionId = String(params.sessionId || '').trim();
     const options: JsonObject[] = Array.isArray(params.options) ? params.options : [];
-    const allowOption = options.find(opt => opt.kind === 'allow_once')
+    const active = this.getActiveTurn(sessionId);
+    const oneTimeGrant = options.find(opt => opt.kind === 'allow_once' && typeof opt.optionId === 'string' && opt.optionId);
+    const oneTimeRejection = options.find(opt => opt.kind === 'reject_once' && typeof opt.optionId === 'string' && opt.optionId);
+    if (this.approvalOnceOnly && (!sessionId || !active || !oneTimeGrant)) {
+      this.writeRpc({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { outcome: oneTimeRejection ? { outcome: 'selected', optionId: oneTimeRejection.optionId } : { outcome: 'cancelled' } },
+      });
+      if (sessionId && active) this.emitTurn('approval.resolved', { approvalId: String(message.id), approved: false }, active);
+      return;
+    }
+    const allowOption = oneTimeGrant
       || options.find(opt => /allow/i.test(String(opt.kind || opt.optionId || ''))) || options[0];
     const rejectOption = options.find((opt) => /reject|deny/i.test(String(opt.kind || opt.optionId || ''))) || options.at(-1) || allowOption;
     const allowOptionId = String(allowOption?.optionId || 'allow');
-    const rejectOptionId = String(rejectOption?.optionId || 'deny');
+    const rejectOptionId = this.approvalOnceOnly ? oneTimeRejection?.optionId ?? null : String(rejectOption?.optionId || 'deny');
     const mode = this.sessionPermissionModes.get(sessionId) || 'ask';
-    const searchOption = options.find(opt => opt.kind === 'allow_once');
     const searchTool = params.toolCall?.name;
-    const approvedSearch = this.webSearch && this.getActiveTurn(sessionId) && searchOption && searchTool === 'search_web';
+    const approvedSearch = this.webSearch && sessionId && active && oneTimeGrant && searchTool === 'search_web';
     if ((mode === 'full' && this.allowFullAccess) || approvedSearch) {
       this.writeRpc({
         jsonrpc: '2.0',
@@ -1169,7 +1183,6 @@ export class AntigravityAcpServer extends EventEmitter {
       rejectOptionId,
       params,
     });
-    const active = this.getActiveTurn(sessionId);
     this.emit('turn-event', {
       clientId: active?.clientId,
       requestId: active?.requestId,

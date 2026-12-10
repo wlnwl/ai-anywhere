@@ -293,6 +293,46 @@ test('collaboration web search grants a single native lookup while other AGY too
   } finally { await runtime.close(); }
 });
 
+test('room AGY approvals select only one-time options and leave extra tools to the owner', { timeout: 4000 }, async () => {
+  const once = { kind: 'allow_once', optionId: 'once' };
+  const always = { kind: 'allow_always', optionId: 'always' };
+  const deny = { kind: 'reject_once', optionId: 'deny' };
+  const never = { kind: 'reject_always', optionId: 'never' };
+  const outcomes: object[] = [];
+  const approvals: string[] = [];
+  const harness = createMockAcpHarness({ onPrompt: async ({ params, sendServerRequest }) => {
+    for (const [name, options] of [
+      ['search_web', [always, once, deny]],
+      ['mcp_agy-fast_fast_batch_search', [always, once, deny]],
+      ['persistent-grant-only', [always, deny]],
+      ['no-one-time-reject', [once, never]],
+    ] as const) {
+      const response = await sendServerRequest(name, 'session/request_permission', {
+        sessionId: params.sessionId, toolCall: { name }, options,
+      });
+      outcomes.push(response.result.outcome);
+    }
+    return { stopReason: 'end_turn' };
+  } });
+  const runtime = new AntigravityAcpServer({ ...harness, approvalOnceOnly: true, webSearch: true });
+  try {
+    const done = new Promise<void>((resolve, reject) => runtime.on('turn-event', ({ event, payload }) => {
+      if (event === 'approval.requested') {
+        approvals.push(payload.approvalId);
+        void runtime.respondApproval(payload.approvalId, payload.approvalId === 'mcp_agy-fast_fast_batch_search', payload.threadId).catch(reject);
+      }
+      if (event === 'turn.ended') resolve();
+    }));
+    await runtime.startTurn({ cwd: process.cwd(), text: 'Check a public reference', permissionMode: 'ask' });
+    await done;
+    assert.deepEqual(approvals, ['mcp_agy-fast_fast_batch_search', 'no-one-time-reject']);
+    assert.deepEqual(outcomes, [
+      { outcome: 'selected', optionId: 'once' }, { outcome: 'selected', optionId: 'once' },
+      { outcome: 'selected', optionId: 'deny' }, { outcome: 'cancelled' },
+    ]);
+  } finally { await runtime.close(); }
+});
+
 test('loadConnectorConfig supports BRIDGE_AGENT=antigravity with isolated defaults and rejects unknown agents', () => {
   const agyConfig = loadConnectorConfig(
     {

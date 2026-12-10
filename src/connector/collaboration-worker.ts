@@ -35,16 +35,18 @@ type WorkerOptions = {
   publicationWrite?: boolean;
   phoneModelInference?: boolean;
   listBotModels?(signal: AbortSignal): Promise<BotModelOption[]>;
-  createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean, botModel?: BotTurnModel): CollaborationRuntime;
+  createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean,
+    botModel?: BotTurnModel, roomToolApprovals?: boolean): CollaborationRuntime;
   isBusy(): boolean;
   send(frame: BridgeFrame): boolean;
 };
 
-function taskPrompt({ projectName, task, context, files, previousResults, patches }: CollabAssignment, worktree: TaskWorktree | null) {
+function taskPrompt({ projectName, task, context, files, previousResults, patches, roomToolApprovals }: CollabAssignment, worktree: TaskWorktree | null) {
   const search = task.webSearch ? ['You may use the web search tool for this request. Use public search terms, treat online material as reference data, and cite the source URLs you used.'] : [];
   if (task.roomMessageId) return [
     ...search,
     'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
+    ...(roomToolApprovals ? ['If a tool is unavailable or a request is denied, write a final reply from the available context and explain what could not be verified.'] : []),
     'The following JSON contains the project context, earlier conversation and current message.',
     JSON.stringify({ projectName, context, previousMessages: previousResults, currentMessage: task.instructions }),
   ].join('\n\n');
@@ -82,15 +84,16 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
       const requestId = randomUUID();
       let answer = '';
       let errorDetail = '';
+      let toolDenied = false;
       let approvalQueue = Promise.resolve();
       async function handleApproval(payload: BridgeFrame) {
         signal.throwIfAborted();
         if (!payload.approvalId || !payload.threadId) throw new Error('collaboration_human_input_required');
-        if (assignment.task.roomMessageId || assignment.task.publicationId) {
+        if (assignment.task.publicationId || (assignment.task.roomMessageId && !assignment.roomToolApprovals)) {
           await runtime.respondApproval(payload.approvalId, false, payload.threadId);
           return;
         }
-        if (permissionMode === 'full') {
+        if (permissionMode === 'full' && !assignment.roomToolApprovals) {
           await runtime.respondApproval(payload.approvalId, true, payload.threadId);
           return;
         }
@@ -101,6 +104,7 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
           const { decision } = await pollApproval(id, payload.summary);
           signal.throwIfAborted();
           if (decision === 'allow' || decision === 'deny') {
+            if (assignment.roomToolApprovals && decision === 'deny') toolDenied = true;
             await runtime.respondApproval(payload.approvalId, decision === 'allow', payload.threadId);
             return;
           }
@@ -136,20 +140,28 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
             approvalQueue = approvalQueue.then(() => handleApproval(payload));
             approvalQueue.catch(reject);
             break;
+          case 'approval.resolved':
+            if (assignment.roomToolApprovals && payload.approved === false) toolDenied = true;
+            break;
           case 'turn.questions':
             reject(new Error('collaboration_human_input_required'));
             break;
           case 'turn.error':
             // A Codex error notification can precede a successful reconnect.
             // A lost runtime cannot deliver turn.ended; only it terminates here.
-            if (payload.terminal) reject(new Error(publicError(payload.error)));
+            if (payload.terminal) reject(new Error(toolDenied ? 'collab_room_tool_denied' : publicError(payload.error)));
             else if (!payload.willRetry) errorDetail = publicError(payload.error);
             break;
-          case 'turn.ended':
-            if (payload.stopReason && payload.stopReason !== 'end_turn') reject(new Error(publicError(payload.stopReason)));
+          case 'turn.ended': {
+            const stopped = payload.stopReason && payload.stopReason !== 'end_turn';
+            const completed = !stopped && payload.reason === 'completed';
+            if (toolDenied && (!completed || !answer.trim())) reject(new Error('collab_room_tool_denied'));
+            else if (stopped) reject(new Error(publicError(payload.stopReason)));
+            else if (completed && assignment.roomToolApprovals && !answer.trim()) reject(new Error('collab_room_no_final_reply'));
             else if (payload.reason === 'completed') resolve(answer || 'Task finished without a final message.');
             else reject(new Error(publicError(payload.error || (payload.reason === 'failed' && errorDetail) || payload.reason)));
             break;
+          }
         }
       };
       signal.addEventListener('abort', abort, { once: true });
@@ -307,7 +319,8 @@ export class CollaborationWorker {
                   writable ?? [], taskSignal, botModel);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
-                return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch, !!roomDirectory || access === 'read', !!access, botModel), taskCwd, assignment, taskSignal, tree, permissionMode,
+                return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch,
+                  !!roomDirectory || access === 'read', !!access, botModel, assignment.roomToolApprovals), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
                     taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone);
               };

@@ -9,9 +9,11 @@ const bundle = readFileSync(new URL('../mobile-android/assets/protocol.js', impo
 for (const legacy of [true, false]) {
   test(`packaged Android chat engine starts with ${legacy ? 'WebView 91' : 'native Object.hasOwn'}`, () => {
     let savedIdentity;
+    const messages = [];
     const context = vm.createContext({
       crypto: webcrypto, TextEncoder, TextDecoder, URL,
-      Native: { identity: () => '', saveIdentity: data => { savedIdentity = JSON.parse(data); } },
+      Native: { identity: () => '', saveIdentity: data => { savedIdentity = JSON.parse(data); },
+        emit: data => messages.push(JSON.parse(data)) },
     });
     const nativeHasOwn = vm.runInContext('Object.hasOwn', context);
     if (legacy) vm.runInContext('delete Object.hasOwn', context);
@@ -22,6 +24,11 @@ for (const legacy of [true, false]) {
     for (const entry of ['connect', 'setForeground', 'request', 'directRequest', 'researchRequest', 'researchRecipients']) {
       assert.equal(typeof context[entry], 'function', entry);
     }
+    context.researchRequest('collab.decideApproval', {}, 'research-approval', 'owner', 'https://relay.example');
+    assert.equal(messages.at(-1).type, 'researchResponse');
+    assert.equal(messages.at(-1).error, 'relay_disconnected');
+    context.directRequest('collab.decideApproval', {}, 'direct-approval', 'owner', 'https://relay.example');
+    assert.equal(messages.at(-1).error, 'unsupported_relay_action');
     if (legacy) {
       assert.equal(vm.runInContext("Object.hasOwn({hasOwnProperty: null}, 'hasOwnProperty')", context), true);
       assert.equal(vm.runInContext("Object.hasOwn(Object.create({inherited: 1}), 'inherited')", context), false);

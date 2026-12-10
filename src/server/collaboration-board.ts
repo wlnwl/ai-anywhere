@@ -97,7 +97,8 @@ function courtApproved(project: CollabProject, dispatch: CollabTask) {
   const [draftId, reviewId] = dispatch.roomSummaryTaskIds ?? [];
   const draft = project.tasks.find(task => task.id === draftId);
   const review = project.tasks.find(task => task.id === reviewId);
-  return draft?.status === 'completed' && !!draft.result.trim() && review?.status === 'completed' &&
+  return draft?.status === 'completed' && !!draft.result.trim() &&
+    draft.result.trim() !== 'Task finished without a final message.' && review?.status === 'completed' &&
     review.result.trim().split(/\r?\n/, 1)[0].trim() === '准行';
 }
 
@@ -1162,7 +1163,8 @@ export class CollaborationBoard {
     return { project };
   }
 
-  edit(action: string, payload: Payload, identityForRoute: (route: string) => string | undefined, agents: readonly (AgentMentionTarget & {runtime?: string})[] = [], authenticatedActorId?: string) {
+  edit(action: string, payload: Payload, identityForRoute: (route: string) => string | undefined, agents: readonly (AgentMentionTarget & {runtime?: string})[] = [],
+    authenticatedActorId?: string, canApproveRoomTools = false) {
     const state = structuredClone(this.state);
     if (action === 'collab.createProject') {
       const name = textField(payload.name, 120);
@@ -1490,6 +1492,7 @@ export class CollaborationBoard {
       }
     } else if (action === 'collab.decideApproval') {
       const task = getTask(project, payload.taskId);
+      if (task.roomMessageId && !canApproveRoomTools) throw new Error('account_forbidden');
       const approval = task.approval;
       if (task.status !== 'running' || !approval || approval.id !== payload.approvalId) throw new Error('collab_approval_expired');
       if (payload.decision !== 'allow' && payload.decision !== 'deny') throw new Error('collab_invalid_decision');
@@ -1843,9 +1846,10 @@ export class CollaborationBoard {
     return { project };
   }
 
-  pollApproval(deviceId: string, deviceIdentity: string, payload: Payload) {
+  pollApproval(deviceId: string, deviceIdentity: string, payload: Payload, roomToolApprovals = false) {
     const task = this.runningClaim(deviceId, deviceIdentity, payload);
     if (task.publicationId) throw new Error('collab_publication_approval_forbidden');
+    if (task.roomMessageId && !roomToolApprovals) return { decision: 'deny', changed: false };
     const id = textField(payload.approvalId, 64);
     const summary = textField(payload.summary, 4096);
     if (task.approval?.id === id) {

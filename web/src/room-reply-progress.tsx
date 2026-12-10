@@ -39,13 +39,17 @@ function label(kind: RoomReplyMilestone) {
   }
 }
 
-export function RoomReplyProgress({ task, sentAt, clientSentAt }: { task: CollabTask; sentAt: number; clientSentAt?: number }) {
+export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTools }: {
+  task: CollabTask; sentAt: number; clientSentAt?: number; canApproveRoomTools?: boolean;
+}) {
   const progress = task.roomProgress;
   const ended = ['completed', 'failed', 'cancelled'].includes(task.status);
   const finalLabel = task.status === 'completed' ? t('回复完成', 'Reply completed')
     : task.status === 'cancelled' ? t('已取消', 'Cancelled') : t('回复失败', 'Reply failed');
   const last = progress?.events.at(-1);
-  const status = ended ? finalLabel : task.approval?.decision === null ? t('等待你批准', 'Awaiting approval')
+  const approvalLabel = canApproveRoomTools === false ? t('等待管理员批准工具', 'Waiting for the team owner to approve the tool')
+    : t('等待你批准', 'Awaiting approval');
+  const status = ended ? finalLabel : task.approval?.decision === null ? approvalLabel
     : task.status === 'queued' ? t('等待节点领取', 'Waiting for worker')
     : last ? label(last.kind) : t('任务已分配给节点', 'Assigned to worker');
   const [expanded, setExpanded] = useState(false);
