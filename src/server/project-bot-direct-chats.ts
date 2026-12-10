@@ -109,7 +109,7 @@ export class ProjectBotDirectChats {
       const claimId = randomUUID(), now = Date.now();
       const previousResults = rows.filter(r => r.turn.status === 'completed' && r.turn.createdAt < row.turn.createdAt).slice(-8)
         .map(r => JSON.stringify({ user: r.turn.text.slice(0, 4000), assistant: r.turn.reply?.slice(0, 4000) }));
-      const instructions = ['This is a private one-to-one conversation. Reply directly to the user in their language.',
+      const instructions = ['This is a private one-to-one conversation. Handle this message yourself and reply directly to the user in their language.',
         'Act as ' + JSON.stringify(row.bot.name) + '.', row.bot.instructions, 'Message:', row.turn.text].filter(Boolean).join('\n');
       const assignment: CollabAssignment = {
         projectId: 'bot-dm:' + id, projectName: target.projectName, context: '', claimId, workspace: row.workspace, files: [], previousResults,
