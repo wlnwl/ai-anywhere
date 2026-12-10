@@ -185,7 +185,7 @@ function rpc(socket: WebSocket, action: string, payload = {}) {
   });
 }
 
-test('a member gives the coordinator a goal and receives a single summary through one shared API channel', { timeout: 15_000 }, async t => {
+test('a member receives the coordinator summary in both room templates through one shared API channel', { timeout: 30_000 }, async t => {
   const goal = '根据周五发布、周四冻结代码这两条信息，整理发布清单。';
   const replies = ['@[执行 Bot] 整理冻结和发布的顺序。', '周四冻结代码，周五发布。', '发布清单：周四冻结代码，周五发布。'];
   const prompts: string[] = [];
@@ -193,7 +193,7 @@ test('a member gives the coordinator a goal and receives a single summary throug
     const prompt = JSON.parse(String(init?.body)).messages.at(-1).content;
     const content = replies[prompts.length];
     prompts.push(prompt);
-    assert.ok(content, 'one coordinator turn, one delegated turn and one summary');
+    assert.ok(content, 'unexpected additional model call');
     return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
   } });
   const relay = createBridgeServer({ connectorToken: TOKEN, requireAccount: true, agentChannels: channels });
@@ -211,7 +211,11 @@ test('a member gives the coordinator a goal and receives a single summary throug
   const member = (await connect(login.identity, false)).socket;
   const channel = (await rpc(owner, 'agent.save', { name: 'Demo model', provider: 'deepseek', model: 'demo', apiKey: 'fixture-only' })).data.channel;
   const config = { name: '发布讨论', context: '', roomTemplate: 'coordinator', coordinatorRouteId: channel.id, workerRouteIds: [channel.id] };
-  assert.equal((await rpc(owner, 'collab.list')).data.coordinatorRoomTemplate, true);
+  const directory = (await rpc(owner, 'collab.list')).data;
+  assert.equal(directory.coordinatorRoomTemplate, true);
+  assert.equal(directory.threeProvincesRoomTemplate, true);
+  const threeProvinces = { ...config, name: '三省六部', roomTemplate: 'three-provinces', workerRouteIds: Array(8).fill(channel.id) };
+  assert.equal((await rpc(member, 'collab.createProject', threeProvinces)).error, 'account_forbidden');
   assert.equal((await rpc(member, 'collab.createProject', config)).error, 'account_forbidden');
   const created = await rpc(owner, 'collab.createProject', config);
   assert.equal(created.ok, true, created.error);
@@ -237,6 +241,43 @@ test('a member gives the coordinator a goal and receives a single summary throug
   assert.ok(prompts[0].includes(goal) && prompts[0].includes('@[执行 Bot]'));
   assert.ok(prompts[1].includes(goal) && prompts[1].includes('整理冻结和发布的顺序'));
   assert.ok(prompts[2].includes(goal) && prompts[2].includes(replies[1]));
+  const suite = await rpc(owner, 'collab.createProject', threeProvinces);
+  assert.equal(suite.ok, true, suite.error);
+  assert.equal(suite.data.project.bots.length, 9);
+  const court = suite.data.project as CollabProject;
+  const courtPost = { projectId: court.id, messageId: crypto.randomUUID(), text: '请交付版本清单。' };
+  const draft = '拟案 D47：核对冻结日期后整理清单。';
+  const review = '准行\n审议 R82：发布日期必须有记录可查。';
+  const dispatch = '@[工部] 派单 S63：按已审议的范围核对版本清单。';
+  const result = '交付 W29：周四冻结、周五发布，记录相符。';
+  const summary = '收尾 F18：工部已核对并交付版本清单。';
+  const courtStart = prompts.length;
+  replies.push(draft, review, dispatch, result, summary);
+  const accepted = await rpc(member, 'collab.room.send', courtPost);
+  assert.equal(accepted.ok, true, accepted.error);
+  // Duplicate delivery of the same ordinary message must not start a second workflow.
+  assert.equal((await rpc(member, 'collab.room.send', courtPost)).ok, true);
+  do {
+    const directory = (await rpc(member, 'collab.list', { projectId: court.id })).data.projects as CollabProject[];
+    project = directory.find(p => p.id === court.id)!;
+    assert.ok(project.tasks.every(task => task.status !== 'failed'), JSON.stringify(project.tasks.map(task => task.result)));
+    if (project.tasks.at(-1)?.result === summary) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } while (!t.signal.aborted);
+  assert.deepEqual(project.roomMessages?.map(message => message.id), [courtPost.messageId]);
+  assert.deepEqual(project.tasks.map(task => [task.roomAgentName, task.roomCourtStage, task.roomMessageId, task.result]), [
+    ['中书省', 'draft', courtPost.messageId, draft], ['门下省', 'review', courtPost.messageId, review],
+    ['尚书省', 'dispatch', courtPost.messageId, dispatch], ['工部', undefined, courtPost.messageId, result],
+    ['尚书省', undefined, courtPost.messageId, summary],
+  ]);
+  const requests = prompts.slice(courtStart);
+  assert.equal(requests.length, 5);
+  assert.ok(requests[0].includes(courtPost.text));
+  assert.ok(requests[1].includes('拟案 D47'), 'reviewer receives the actual plan');
+  assert.ok(requests[2].includes('拟案 D47') && requests[2].includes('审议 R82') && requests[2].includes('@[工部]'),
+    'coordinator receives the plan, the verdict and the available ministry');
+  assert.ok(requests[3].includes('派单 S63'), 'ministry receives its actual assignment');
+  assert.ok(requests[4].includes('交付 W29') && requests[4].includes(courtPost.text), 'final report receives the receipt and original goal');
 });
 
 test(

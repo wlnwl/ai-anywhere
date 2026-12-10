@@ -85,6 +85,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_approval_expired') return t('这次审批请求已失效，请查看任务的最新状态。', 'This approval request expired. Check the latest task status.');
   if (code === 'collab_approval_decided') return t('其他设备已经处理了这次审批。', 'Another device already decided this request.');
   if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候再发送。', 'Several replies are still pending. Please send again shortly.');
+  if (code === 'collab_court_offices_unavailable') return t('请在项目设置中检查中书省、门下省是否已启用，并确认它们的 Agent 通道在线后再发送。', 'Check that the Secretariat and Chancellery are enabled in project settings and that their agent channels are online, then send again.');
   if (code === 'collab_room_invalid_targets' || code === 'collab_unknown_target') return t('邀请的 Agent 已变更，请重新选择。', 'Invited agents have changed. Select their names again.');
   if (code === 'collab_mention_ambiguous') return t('多个项目成员使用这个名称。请从 @ 候选列表选择具体成员。', 'Several project members use this name. Choose a member from the @ suggestions.');
   if (code === 'collab_mention_unknown' || code === 'collab_mention_invalid') return t('请从 @ 候选列表选择已启用的项目成员。', 'Choose an enabled project member from the @ suggestions.');
@@ -102,6 +103,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
   const [coordinatorRoomTemplate, setCoordinatorRoomTemplate] = useState(false);
+  const [threeProvincesRoomTemplate, setThreeProvincesRoomTemplate] = useState(false);
   const [initialSelection] = useState(() => initialWorkspaceSelection(window.location?.search || '', !!researchPanel));
   const [researchAlias, setResearchAlias] = useState(initialSelection.research);
   const [selectedId, setSelectedId] = useState(initialSelection.projectId);
@@ -170,13 +172,14 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; coordinatorRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
         setBotArkNodes(response.botArkNodes);
         setCatalog(response.agentCatalog ?? []);
         setCoordinatorRoomTemplate(response.coordinatorRoomTemplate === true);
+        setThreeProvincesRoomTemplate(response.threeProvincesRoomTemplate === true);
         setNativeWorkspace(response.nativeWorkspace);
         setCanManageChannels(response.canManageChannels === true); setReadError('');
       }
@@ -285,6 +288,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
           {!projects.length && <button type="button" disabled={busy} onClick={() => setCreating(true)}>{t('新建项目', 'New project')}</button>}
         </section> : creating || !project
           ? <CreateProjectForm busy={busy} source={project} allowCoordinator={isOwner && coordinatorRoomTemplate}
+              allowThreeProvinces={isOwner && threeProvincesRoomTemplate}
               routes={catalog.filter(route => {
                 if (!(route.online ?? onlineIds.includes(route.id))) return false;
                 const channel = channels.find(item => item.id === route.id);

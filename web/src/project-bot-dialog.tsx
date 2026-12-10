@@ -135,7 +135,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
     if (showPresets) setShowPresets(false);
     else if (!busy) close();
   }}>
-    <header><h2 id={heading}>{showPresets ? t('Orca 预设', 'Orca presets') : source === 'manage' ? sources.manage : source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
+    <header><h2 id={heading}>{showPresets ? t('Bot 预设', 'Bot presets') : source === 'manage' ? sources.manage : source ? t('接入', 'Connect') + ' · ' + sources[source] : title}</h2>
       <button type="button" className="project-bot-close" disabled={busy} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
     {showPresets ? <OrcaBotPresetPicker back={() => setShowPresets(false)} choose={preset => {
       setName(preset.name);
@@ -158,7 +158,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
       }} onChange={() => { if (unconfirmed) { setUnconfirmed(undefined); setError(''); } }}>
       <div className="project-bot-fields">
         {!bot && <button type="button" className="project-bot-open-presets" disabled={busy} onClick={() => setShowPresets(true)}>
-          <span>{t('从 Orca 预设创建', 'Choose an Orca preset')}</span><span aria-hidden="true">›</span>
+          <span>{t('从预设创建', 'Choose a bot preset')}</span><span aria-hidden="true">›</span>
         </button>}
         <div className="project-bot-identity"><span className="project-bot-avatar" aria-hidden="true">🐳</span>
           <label className="project-bot-name">{t('Bot 名称（必填）', 'Bot name (required)')}

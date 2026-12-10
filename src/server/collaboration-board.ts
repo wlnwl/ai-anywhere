@@ -12,6 +12,7 @@ import { publicationGitHubTarget, type PublicationDeliveryReceipt } from '../sha
 import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attachments.js';
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
+import { threeProvincesRoles } from '../shared/three-provinces.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
@@ -66,6 +67,14 @@ function roomTask(messageId: string, callerName: string, agent: AgentMentionTarg
 function roomSize(project: CollabProject, replies: CollabTask[]) {
   return Buffer.byteLength(JSON.stringify(project.roomMessages ?? [])) + Buffer.byteLength(JSON.stringify(replies)) +
     replies.filter(task => task.status === 'queued' || task.status === 'running').length * RESULT_BYTES;
+}
+
+function courtApproved(project: CollabProject, dispatch: CollabTask) {
+  const [draftId, reviewId] = dispatch.roomSummaryTaskIds ?? [];
+  const draft = project.tasks.find(task => task.id === draftId);
+  const review = project.tasks.find(task => task.id === reviewId);
+  return draft?.status === 'completed' && !!draft.result.trim() && review?.status === 'completed' &&
+    review.result.trim().split(/\r?\n/, 1)[0].trim() === '准行';
 }
 
 function publicationConflict(project: CollabProject, candidate: CollabTask) {
@@ -125,9 +134,13 @@ function getProject(state: BoardState, id: unknown) {
 
 function coordinatorRoomSetup(payload: Payload) {
   if (payload.roomTemplate === undefined) return;
-  if (payload.roomTemplate !== 'coordinator') throw new Error('collab_invalid_room_template');
+  const template = payload.roomTemplate;
+  if (template !== 'coordinator' && template !== 'three-provinces') throw new Error('collab_invalid_room_template');
   const workers = payload.workerRouteIds;
-  if (!Array.isArray(workers) || workers.length < 1 || workers.length > 3) throw new Error('collab_room_invalid_targets');
+  if (!Array.isArray(workers) || (template === 'three-provinces'
+    ? workers.length !== threeProvincesRoles.length - 1 : workers.length < 1 || workers.length > 3)) {
+    throw new Error('collab_room_invalid_targets');
+  }
   const routeIds = [payload.coordinatorRouteId, ...workers].map(route => textField(route, 128));
   const sourceProjectId = payload.sourceProjectId === undefined ? undefined : textField(payload.sourceProjectId, 128);
   const paths = payload.workspacesByRoute === undefined ? {} : payload.workspacesByRoute;
@@ -135,14 +148,14 @@ function coordinatorRoomSetup(payload: Payload) {
       Object.keys(paths).some(id => !routeIds.includes(id) || id.startsWith('api:'))) throw new Error('collab_workspace_absolute_required');
   const workspaces = Object.fromEntries(Object.entries(paths).sort(([a], [b]) => a.localeCompare(b))
     .map(([id, path]) => [id, textField(path, 4096)] as const));
-  return { routeIds, sourceProjectId, workspaces };
+  // Original coordinator rooms already persist a request hash of these three fields.
+  return { routeIds, sourceProjectId, workspaces, template: template === 'three-provinces' ? template : undefined } as const;
 }
 
 function createCoordinatorRoom(project: CollabProject, state: BoardState, setup: NonNullable<ReturnType<typeof coordinatorRoomSetup>>,
   agents: readonly AgentMentionTarget[], identityForRoute: RoomDirectory['identityForRoute']) {
   const { routeIds, sourceProjectId, workspaces } = setup;
   const source = sourceProjectId === undefined ? undefined : getProject(state, sourceProjectId);
-  const roles = getCoordinatorRoomRoles(routeIds.length - 1);
   const routes = new Set(routeIds);
   for (const routeId of routes) {
     const identity = identityForRoute(routeId);
@@ -159,14 +172,17 @@ function createCoordinatorRoom(project: CollabProject, state: BoardState, setup:
   }
   const occupied = new Set(agents.filter(agent => routes.has(agent.id)).flatMap(agent =>
     [agent.name, agent.roomName ?? '', agent.id, ...agent.aliases].map(name => name.normalize('NFKC').trim().toLowerCase())));
+  const roles = getCoordinatorRoomRoles(routeIds.length - 1, setup.template);
   project.bots = [roles.lead, ...roles.workers].map((role, index) => {
     let name = role.name;
     for (let suffix = 2; occupied.has(name.normalize('NFKC').toLowerCase()); suffix++) name = role.name + ' ' + suffix;
     occupied.add(name.normalize('NFKC').toLowerCase());
-    return { ...role, name, id: 'bot:' + randomUUID(), routeId: routeIds[index] };
+    return { name, instructions: role.instructions, id: 'bot:' + randomUUID(), routeId: routeIds[index] };
   });
   const [lead, ...workers] = project.bots;
-  project.coordinatorRoom = { leadBotId: lead.id, workerBotIds: workers.map(bot => bot.id) };
+  project.coordinatorRoom = { leadBotId: lead.id, workerBotIds: workers.map(bot => bot.id),
+    ...(setup.template === 'three-provinces' && { template: 'three-provinces', draftBotId: workers[0].id, reviewBotId: workers[1].id }) };
+  if (setup.template === 'three-provinces') project.coordinatorId = lead.id;
   project.roomResponderIds = [lead.id];
 }
 
@@ -885,11 +901,13 @@ export class CollaborationBoard {
 
   private roomPeers(state: BoardState, project: CollabProject, source: CollabTask) {
     if (!this.roomDirectory || !source.roomMessageId || source.roomReturnForTaskId) return;
+    if (source.roomCourtStage && (source.roomCourtStage !== 'dispatch' || !courtApproved(project, source))) return;
     const turns = project.tasks.filter(task => task.roomMessageId === source.roomMessageId);
     const parent = turns.find(task => task.id === source.roomParentTaskId);
     // A template worker reports through the batch summary, even when its reply contains mentions.
     if (parent?.roomWorkerBotIds) return;
-    const remaining = COLLAB_ROOM_MAX_TURNS - turns.length;
+    // The fixed drafting and review steps do not consume a ministry or summary seat.
+    const remaining = COLLAB_ROOM_MAX_TURNS + (source.roomCourtStage === 'dispatch' ? 2 : 0) - turns.length;
     if (remaining <= 0) return;
     const members = roomTargets(project, state.bindings[project.id], this.roomDirectory.agents(), this.roomDirectory.identityForRoute);
     if (!members.some(agent => agent.id === (source.roomBotId ?? source.deviceId))) return;
@@ -957,6 +975,21 @@ export class CollaborationBoard {
       if (team && agent.id === team.leadId) {
         task.roomWorkerBotIds = team.workerBotIds;
         if (task.scope === templateRoles.workers[0].instructions) task.scope = templateRoles.lead.instructions;
+        const room = project.coordinatorRoom!;
+        if (room.template === 'three-provinces' && agent.id === room.leadBotId) {
+          const draftBot = members.find(bot => bot.id === room.draftBotId && bot.online !== false);
+          const reviewBot = members.find(bot => bot.id === room.reviewBotId && bot.online !== false);
+          if (!draftBot || !reviewBot) throw new Error('collab_court_offices_unavailable');
+          const draft = roomTask(id, author.name, draftBot, text, false);
+          const review = roomTask(id, author.name, reviewBot, text, false);
+          draft.roomCourtStage = 'draft';
+          review.roomCourtStage = 'review';
+          review.roomSummaryTaskIds = [draft.id];
+          task.roomCourtStage = 'dispatch';
+          task.roomSummaryTaskIds = [draft.id, review.id];
+          task.roomWorkerBotIds = team.workerBotIds.filter(id => id !== draftBot.id && id !== reviewBot.id);
+          project.tasks.push(draft, review);
+        }
       }
       project.tasks.push(task);
     }
@@ -1558,12 +1591,17 @@ export class CollaborationBoard {
     }
 
     if (task.roomMessageId) {
-      if (task.roomWorkerBotIds && task.scope !== templateRoles.lead.instructions) previous.push(templateRoles.lead.instructions);
+      if (task.roomWorkerBotIds && !task.roomCourtStage && task.scope !== templateRoles.lead.instructions) previous.push(templateRoles.lead.instructions);
       if (task.roomSummaryTaskIds) {
         for (const id of task.roomSummaryTaskIds) {
           const worker = getTask(project, id);
           previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status, result: worker.result, assignment: worker.instructions }));
         }
+      }
+      if (task.roomCourtStage === 'review') {
+        previous.push('审议中书省对本条需求的实际拟案。首行单独写「准行」或「退回」（不加引号），其余行说明依据。拟案缺失或失败时退回。');
+      } else if (task.roomCourtStage === 'dispatch' && !courtApproved(project, task)) {
+        previous.push('本轮未获准派工。根据拟案与审议记录向用户说明退回原因、失败或待补材料，本轮到此结束。');
       }
       if (task.roomParentTaskId) {
         const message = project.roomMessages!.find(item => item.id === task.roomMessageId)!;

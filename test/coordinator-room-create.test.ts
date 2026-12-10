@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
+import { threeProvincesRoles } from '../src/shared/three-provinces.js';
 
 const catalog = [
   { id: 'pc', name: 'Codex', aliases: [] },
@@ -77,4 +78,45 @@ test('invalid templates and stale workspace identities create no partial project
   board.edit('collab.configureMember', { projectId: source.id, enabled: true, workspace: '/original', deviceId: 'pc' }, () => 'old-key');
   assert.throws(() => create({ sourceProjectId: source.id }), /workspace_binding_changed/);
   assert.equal(board.list().projects.length, 1);
+});
+
+test('Three Provinces creates nine distinct bots with shared or separate route bindings and survives a retried create after restart', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'three-provinces-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'board.json');
+  const board = new CollaborationBoard(path, () => []);
+  const payload = { name: '三省六部', roomTemplate: 'three-provinces', createId: randomUUID(),
+    coordinatorRouteId: 'pc', workspacesByRoute: { pc: '/repo' },
+    workerRouteIds: ['api:research', 'pc', 'pc', 'api:research', 'pc', 'api:research', 'pc', 'pc'] };
+  const { project } = board.edit('collab.createProject', payload, identity, catalog);
+  const bots = project.bots!;
+  assert.equal(bots.length, 9);
+  assert.equal(new Set(bots.map(bot => bot.id)).size, 9);
+  assert.deepEqual(bots.map(bot => [bot.name, bot.instructions]), threeProvincesRoles.map(role => [role.name, role.instructions]));
+  assert.deepEqual(bots.map(bot => bot.routeId), [payload.coordinatorRouteId, ...payload.workerRouteIds]);
+  assert.deepEqual(project.members.map(member => member.deviceId), ['pc', 'api:research']);
+  assert.deepEqual(project.coordinatorRoom, { template: 'three-provinces', leadBotId: bots[0].id, draftBotId: bots[1].id,
+    reviewBotId: bots[2].id, workerBotIds: bots.slice(1).map(bot => bot.id) });
+  assert.equal(project.coordinatorId, bots[0].id);
+  assert.deepEqual(project.roomResponderIds, [bots[0].id]);
+
+  const restored = new CollaborationBoard(path, () => []);
+  assert.deepEqual(restored.edit('collab.createProject', payload, identity, catalog).project, project);
+  assert.throws(() => restored.edit('collab.createProject', { ...payload, workerRouteIds: [...payload.workerRouteIds].reverse() },
+    identity, catalog), /create_conflict/);
+  assert.throws(() => restored.edit('collab.createProject', { ...payload, roomTemplate: 'coordinator', workerRouteIds: ['pc'] },
+    identity, catalog), /create_conflict/);
+  assert.equal(restored.list().projects.length, 1);
+});
+
+test('Three Provinces requires all eight approved worker slots and commits nothing on an invalid final route', () => {
+  const board = new CollaborationBoard(null, () => []);
+  const create = (workerRouteIds: string[]) => board.edit('collab.createProject', { name: '三省六部', roomTemplate: 'three-provinces',
+    coordinatorRouteId: 'api:research', workerRouteIds }, identity, catalog);
+  for (const count of [0, 1, 7, 9]) assert.throws(() => create(Array(count).fill('api:research')), /invalid_targets/);
+  assert.throws(() => create([...Array(7).fill('api:research'), 'api:unapproved']), /bot_route_unavailable/);
+  assert.equal(board.list().projects.length, 0);
+  const { project } = create(Array(8).fill('api:research'));
+  assert.equal(project.members.length, 1);
+  assert.equal(project.bots!.length, 9);
 });

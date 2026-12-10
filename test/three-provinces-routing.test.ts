@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { CollaborationBoard } from '../src/server/collaboration-board.js';
+
+function court() {
+  const routes = Array.from({ length: 9 }, (_, index) => 'api:court-' + index);
+  const agents = routes.map(id => ({ id, name: id, aliases: [], online: true }));
+  const identity = (id: string) => 'key:' + id;
+  const board = new CollaborationBoard(null, () => [], { agents: () => agents, identityForRoute: identity });
+  const { project } = board.edit('collab.createProject', { name: '庭议', roomTemplate: 'three-provinces',
+    coordinatorRouteId: routes[0], workerRouteIds: routes.slice(1) }, identity, agents);
+  const bots = project.bots!;
+  const send = (to: string[] = []) => board.sendRoomMessage({ projectId: project.id, messageId: randomUUID(),
+    text: '梳理项目需求', targetDeviceIds: to }, { id: 'owner', name: 'Owner' }, agents, identity).project;
+  const claim = (index: number) => board.claim(routes[index], identity(routes[index])).assignment;
+  const finish = (index: number, output: string, status = 'completed') => {
+    const a = claim(index);
+    assert.ok(a);
+    board.finish(routes[index], identity(routes[index]), { projectId: project.id, taskId: a.task.id, claimId: a.claimId, result: output, status });
+    return a;
+  };
+  return { bots, send, claim, finish, agents, tasks: () => board.list().projects[0].tasks };
+}
+
+test('the court reviews the actual draft before dispatching six ministries and gathering their receipts', () => {
+  const { bots, send, claim, finish, tasks } = court();
+  const messageId = send().roomMessages![0].id;
+  assert.equal(claim(0), null);
+  assert.equal(claim(2), null);
+  finish(1, '拟案 A17\n@[' + bots[3].id + '] 提前派发');
+  assert.equal(claim(3), null);
+  const review = finish(2, '准行\n逐项验收。');
+  assert.ok(review.previousResults.some(text => text.includes('拟案 A17')));
+  const dispatch = finish(0, bots.slice(3).map(bot => '@[' + bot.id + '] 交付' + bot.name + '清单').join('\n'));
+  assert.ok(dispatch.previousResults.some(text => text.includes('逐项验收')));
+  assert.equal(tasks().length, 10);
+  for (let i = 3; i < 9; i++) {
+    assert.equal(claim(0), null);
+    finish(i, bots[i].name + '回执');
+  }
+  const summary = finish(0, '六部回执已齐');
+  assert.equal(summary.task.roomAgentName, bots[0].name);
+  assert.equal(summary.previousResults.length, 6);
+  assert.ok(tasks().every(task => task.roomMessageId === messageId && task.workspaceEdits === false));
+});
+
+test('rejection, unclear review or a failed draft prevents ministry dispatch even if the lead requests it', () => {
+  for (const [draftStatus, verdict] of [['completed', '退回\n缺少样本'], ['completed', '无法判断'], ['failed', '准行\n拟案不可用']]) {
+    const { bots, send, claim, finish, tasks } = court();
+    send();
+    finish(1, '拟案记录', draftStatus);
+    finish(2, verdict);
+    const report = finish(0, '@[' + bots[8].id + '] 绕过复核尝试派发');
+    assert.ok(report.previousResults.some(text => text.includes('本轮未获准派工')));
+    assert.equal(claim(8), null);
+    assert.equal(tasks().length, 3);
+  }
+});
+
+test('an unavailable office blocks the suite atomically while direct consultation remains available', () => {
+  const { send, agents, bots, tasks, claim } = court();
+  agents[2].online = false;
+  assert.throws(() => send(), /collab_court_offices_unavailable/);
+  assert.equal(tasks().length, 0);
+  send([bots[8].id]);
+  assert.equal(claim(8)?.task.roomCourtStage, undefined);
+  assert.equal(tasks().length, 1);
+});

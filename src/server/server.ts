@@ -593,7 +593,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, coordinatorRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, nativeWorkspace, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');

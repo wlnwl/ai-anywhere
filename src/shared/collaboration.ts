@@ -95,6 +95,7 @@ export type CollabTask = {
   roomAgentName?: string;
   roomBotId?: string;
   roomWorkerBotIds?: string[];
+  roomCourtStage?: 'draft' | 'review' | 'dispatch';
   roomSummaryTaskIds?: string[];
   roomDispatchIssue?: 'collab_room_busy' | 'collab_room_worker_unavailable' | 'collab_room_invalid_assignment';
   botModel?: string;
@@ -149,7 +150,13 @@ export type CollabProject = {
   members: CollabMember[];
   workspaces?: ProjectWorkspace[];
   bots?: ProjectBot[];
-  coordinatorRoom?: { leadBotId: string; workerBotIds: string[] };
+  coordinatorRoom?: {
+    leadBotId: string;
+    workerBotIds: string[];
+    template?: 'three-provinces';
+    draftBotId?: string;
+    reviewBotId?: string;
+  };
   roomResponderIds?: string[];
   roomMessages?: CollabRoomMessage[];
   publications?: CollabPublication[];

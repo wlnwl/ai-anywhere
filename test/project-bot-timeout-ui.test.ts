@@ -227,6 +227,32 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     assert.deepEqual(saved, { projectId: project.id, createId: saved.createId, routeId: 'remote', name: selected.name,
       instructions: selected.instructions, model: 'remote-model', reasoningEffort: 'high' });
     assert.equal(dialog(), null, 'the board confirms the selected preset and runtime on readback');
+
+    await click('.fusion-bots-create');
+    await click('.project-bot-open-presets');
+    const { threeProvincesRoles } = await import('../src/shared/three-provinces.js');
+    const ministry = threeProvincesRoles.find(role => role.name === '工部')!;
+    const category = document.querySelector<HTMLSelectElement>('.project-bot-preset-filters select')!;
+    await act(async () => {
+      for (const previous of category.querySelectorAll<HTMLOptionElement>('option[selected]')) previous.selected = false;
+      category.querySelector<HTMLOptionElement>('option[value="three-provinces"]')!.selected = true;
+      category.dispatchEvent(new window.Event('change', { bubbles: true }));
+    });
+    assert.deepEqual([...document.querySelectorAll('.project-bot-preset-list strong')].map(el => el.textContent),
+      ['尚书省', '中书省', '门下省', '吏部', '户部', '礼部', '兵部', '刑部', '工部']);
+    await editField(search, '工作树');
+    assert.deepEqual([...document.querySelectorAll('.project-bot-preset-list strong')].map(el => el.textContent), ['工部']);
+    await click('[data-orca-preset="works"]');
+    assert.equal(document.querySelector<HTMLInputElement>('dialog input[name=name]')!.value, ministry.name);
+    assert.equal(document.querySelector<HTMLTextAreaElement>('dialog textarea[name=instructions]')!.defaultValue, ministry.instructions);
+    await input('name', '工部 Android');
+    apply = (_action, data) => {
+      project = { ...project, bots: [{ id: String(data.createId), name: String(data.name), instructions: String(data.instructions), routeId: String(data.routeId) }] };
+    };
+    await submit();
+    assert.equal(writes.at(-1)?.name, '工部 Android');
+    assert.equal(writes.at(-1)?.instructions, ministry.instructions);
+    assert.equal(dialog(), null);
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of previous) {

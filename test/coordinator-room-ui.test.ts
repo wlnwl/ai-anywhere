@@ -5,7 +5,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import type { CollabProject } from '../src/shared/collaboration.js';
 
-test('create a coordinator room from the workbench and send the coordinator an ordinary message', async t => {
+test('create coordinator and Three Departments rooms from the workbench, bind bot routes and follow the conversation', async t => {
   register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }`), import.meta.url);
@@ -39,13 +39,20 @@ test('create a coordinator room from the workbench and send the coordinator an o
   const catalog = ['pc', 'api:test', 'unbound', 'offline'].map(id => ({ id, name: id, aliases: [], runtime: 'test', online: id !== 'offline', publicationRead: true }));
   const writes: { action: string; payload: Record<string, unknown> }[] = [];
   let supported = true;
+  let courtSupported = false;
+  let createdTeam = team;
   let canManage = false;
   const request = async <T,>(action: string, payload: Record<string, unknown>) => {
-    if (action === 'collab.list') return { projects, coordinatorRoomTemplate: supported, canManageChannels: canManage, agentCatalog: catalog, viewerId: 'user' } as T;
+    if (action === 'collab.list') return { projects, coordinatorRoomTemplate: supported, threeProvincesRoomTemplate: courtSupported,
+      canManageChannels: canManage, agentCatalog: catalog, viewerId: 'user' } as T;
     if (action === 'collab.files.list') return { files: [] } as T;
     writes.push({ action, payload });
     if (action === 'collab.createProject' && writes.length === 1) throw Error('request_timeout');
-    if (action === 'collab.createProject') projects.push(team);
+    if (action === 'collab.createProject') {
+      if (!projects.some(project => project.id === createdTeam.id)) projects.push(createdTeam);
+      return { project: createdTeam } as T;
+    }
+    if (action === 'collab.room.send' && payload.projectId === 'court') throw Error('collab_court_offices_unavailable');
     if (action === 'collab.configureCoordinator') {
       team.coordinatorId = payload.coordinatorId as string || undefined;
       team.roomResponderIds = [team.coordinatorId ?? 'lead'];
@@ -83,6 +90,7 @@ test('create a coordinator room from the workbench and send the coordinator an o
     await open(true);
     await click('.workspace-project-add');
     await choose('roomTemplate', 'coordinator');
+    assert.equal(document.querySelector('[value=three-provinces]'), null);
     assert.equal(element<HTMLSelectElement>('[name=coordinatorRouteId]').value, 'pc');
     assert.equal(document.querySelector('[value=offline]'), null);
     assert.equal(element<HTMLButtonElement>('.project-create-form .collab-primary').disabled, false);
@@ -148,5 +156,65 @@ test('create a coordinator room from the workbench and send the coordinator an o
     await act(async () => createBot.click());
     assert.ok(document.querySelector('dialog.project-bot-dialog[open]'));
     assert.ok(document.querySelector('dialog.workspace-tool-drawer[open]'));
+
+    // A relay can advertise the two templates independently. Only owners can instantiate either.
+    supported = false;
+    courtSupported = true;
+    address.search = '?project=source';
+    await open(false);
+    await click('.workspace-project-add');
+    assert.equal(document.querySelector('[name=roomTemplate]'), null);
+    const { threeProvincesRoles } = await import('../src/shared/three-provinces.js');
+    const [lead, ...workers] = threeProvincesRoles;
+    createdTeam = { ...source, id: 'court', name: '三省六部', coordinatorId: lead.id, roomResponderIds: [lead.id],
+      coordinatorRoom: { template: 'three-provinces', leadBotId: lead.id, workerBotIds: workers.map(worker => worker.id),
+        draftBotId: workers[0].id, reviewBotId: workers[1].id },
+      bots: threeProvincesRoles.map(role => ({ id: role.id, name: role.name, instructions: role.instructions, routeId: 'pc' })) };
+    for (const override of [false, true]) {
+      address.search = '?project=source';
+      await open(true);
+      await click('.workspace-project-add');
+      assert.equal(document.querySelector('[value=coordinator]'), null);
+      await choose('roomTemplate', 'three-provinces');
+      assert.equal(element<HTMLInputElement>('[name=name]').placeholder, '三省六部');
+      assert.equal(element<HTMLButtonElement>('.project-create-form .collab-primary').disabled, false);
+      const workerPickers = [...document.querySelectorAll<HTMLSelectElement>('select[name^="worker-"]')];
+      assert.equal(workerPickers.length, 8);
+      assert.deepEqual(workerPickers.map(el => el.parentElement!.firstChild!.textContent!.trim()), workers.map(role => role.name));
+      assert.equal(document.querySelector('.project-worker-choice button'), null);
+      assert.equal(document.querySelector('.project-create-form details > button'), null);
+      if (override) {
+        await choose('worker-4', 'unbound');
+        assert.ok(document.querySelector('[name=workspace-unbound]'));
+        assert.equal(element<HTMLButtonElement>('.project-create-form .collab-primary').disabled, true);
+        await choose('worker-4', 'api:test');
+      }
+      await submit('.project-create-form');
+      const expectedRoutes = workers.map((_, index) => override && index === 4 ? 'api:test' : 'pc');
+      assert.deepEqual(writes.at(-1), { action: 'collab.createProject', payload: { createId: writes.at(-1)!.payload.createId,
+        name: '三省六部', context: '', roomTemplate: 'three-provinces', coordinatorRouteId: 'pc', workerRouteIds: expectedRoutes, sourceProjectId: 'source' } });
+      assert.equal(address.searchParams.get('section'), 'room');
+      assert.equal(element('.room-heading h3').textContent, '三省六部');
+      assert.match(element('.room-empty').textContent!, /中书省起草，门下省复核/);
+    }
+    const courtInput = element<HTMLTextAreaElement>('.room-mention-field textarea');
+    descriptor.set!.call(courtInput, goal);
+    await act(async () => { courtInput.dispatchEvent(new window.Event('input', { bubbles: true })); });
+    await submit('form.room-composer');
+    assert.match(element('.collab-error').textContent!, /中书省、门下省.*通道在线/);
+    assert.equal(courtInput.value, goal);
+
+    createdTeam.roomMessages = [{ id: 'post', authorId: 'user', authorName: 'Owner', text: goal, targetDeviceIds: [lead.id], createdAt: 1 }];
+    const task = { title: goal, instructions: '', roomMessageId: 'post', targetDeviceId: 'pc', deviceId: null, fileIds: [],
+      status: 'queued' as const, result: '', createdAt: 1, updatedAt: 1 };
+    createdTeam.tasks = [
+      { ...task, id: 'draft', roomCourtStage: 'draft', roomBotId: workers[0].id },
+      { ...task, id: 'review', roomCourtStage: 'review', roomBotId: workers[1].id, roomSummaryTaskIds: ['draft'] },
+      { ...task, id: 'dispatch', roomCourtStage: 'dispatch', roomBotId: lead.id, roomSummaryTaskIds: ['draft', 'review'] },
+    ];
+    await open(true);
+    assert.deepEqual([...document.querySelectorAll('.room-role')].map(el => el.textContent), ['起草', '复核', '调度']);
+    assert.match(element('.room-history').textContent!, /等待中书省草案/);
+    assert.match(element('.room-history').textContent!, /等待门下省审议/);
   } finally { await act(async () => root.unmount()); }
 });
