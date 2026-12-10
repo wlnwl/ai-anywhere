@@ -33,13 +33,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     private static int nextPickerId = 0x4000;
 
     LocalAgentTools(MainActivity activity) { this.activity = activity; calendarUi = new LocalAgentCalendarUi(activity); fileShareUi = new LocalAgentFileShareUi(activity); }
-    void beginTurn(String userMessage) {
+    private void beginTurn(String userMessage, String modelLabel) {
         if (turnTools != null) { turnTools.close(); turnTools = null; }
         fileShareUi.close();
         calendarUi.beginTurn(userMessage);
         appTurn = new AppTurn(activity);
         folderTurn = new FolderTurn();
-        diagnostic = ChatDiagnosticSession.matches(userMessage) ? new DiagnosticTurn() : null;
+        diagnostic = new DiagnosticTurn(userMessage, modelLabel);
     }
     /** The caller supplies only prior history authorized for this chat and selected model profile. */
     LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history) {
@@ -47,15 +47,19 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history,
                                              LocalAgentRunner.Config config, String modelLabel) {
-        beginTurn(userMessage);
-        turnTools = new TurnTools(this, history);
+        return beginTurn(userMessage, history, config, modelLabel, false);
+    }
+    LocalAgentRunner.ToolDispatcher beginTurn(String userMessage, LocalAgentHistoryRead history,
+                                             LocalAgentRunner.Config config, String modelLabel, boolean canViewScreen) {
+        beginTurn(userMessage, modelLabel);
+        turnTools = new TurnTools(this, history, canViewScreen && config != null ? new LocalAgentScreenTool(activity, modelLabel) : null);
         return turnTools;
     }
     public JSONArray definitions() {
         JSONArray tools = LocalAgentToolCatalog.definitions();
         JSONArray reminderTools = LocalAgentReminderActions.definitions();
         for (int i=0;i<reminderTools.length();i++) tools.put(reminderTools.optJSONObject(i));
-        if (diagnostic != null) tools.put(LocalAgentToolCatalog.diagnostic(DiagnosticPipeline.help()));
+        if (diagnostic != null) tools.put(LocalAgentToolCatalog.diagnostic(DiagnosticPipeline.toolHelp()));
         return tools;
     }
 
@@ -187,9 +191,14 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             case "read_diagnostic_query":
                 request.turn = diagnostic;
                 if (request.turn == null || request.turn.stopped) return "这轮手机诊断已结束。";
-                try { request.query = DiagnosticPipeline.parse(LocalAgentToolCatalog.string(args, "query", 1024)); }
+                try {
+                    if (args.length() != 1) throw new IllegalArgumentException("只接受一个 query 参数，权限由手机决定");
+                    String query = LocalAgentToolCatalog.string(args, "query", 1024);
+                    request.query = DiagnosticPipeline.parse(query);
+                    request.detail = "运行这条手机 Shell 查询，并将输出发给「" + request.turn.modelLabel + "」？\n\n"
+                            + query + "\n\n执行身份：" + (request.query.root ? "Root" : "普通应用");
+                }
                 catch (IllegalArgumentException invalid) { return "查询未执行：" + invalid.getMessage(); }
-                request.detail = "允许手机 Agent 使用 Root 读取以下诊断数据并发送给本轮模型？\n\n" + request.query.command;
                 break;
             case "schedule_reminder":
                 request.remindAt = LocalAgentToolCatalog.time(LocalAgentToolCatalog.string(args, "time", 64));
@@ -361,11 +370,13 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             return searchApps(request);
         }
         if (request.query != null && request.authorized) {
-            if (request.turn != diagnostic || request.turn.stopped) return "诊断已结束。";
+            if (request.turn != diagnostic || request.turn.stopped || !activity.foreground) return "诊断已结束。";
             LocalShell.Execution execution = LocalShell.command(request.query.command, request.query.root, LocalShell.COMMAND_TIMEOUT_MS);
             cancellation.onCancel(execution::cancel);
             cancellation.throwIfCancelled();
             LocalShell.Result result = execution.run();
+            cancellation.throwIfCancelled();
+            if (request.turn != diagnostic || request.turn.stopped) return "诊断已结束。";
             if (request.query.root && (result.status != LocalShell.Status.EXITED || result.exitCode != 0)) request.turn.stopped = true;
             return "规范命令：" + request.query.command + "\n身份：" + (request.query.root ? "Root" : "普通应用")
                     + "\n退出码：" + result.exitCode + "，状态：" + result.status + "\n"
@@ -396,39 +407,50 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
     }
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) { return calendarUi.onRequestPermissionsResult(requestCode, permissions, grants); }
     void onResume() {
+        if (turnTools != null && turnTools.screen != null) turnTools.screen.resume();
         fileShareUi.resume();
         calendarUi.resume();
         if (pending != null && pending.networkReturned) finish(pending, true);
     }
     void onPause() {
         fileShareUi.pause();
-        if (pending != null && pending.choosingAppEntry) finish(pending, false);
+        if (pending != null && (pending.choosingAppEntry || pending.query != null)) finish(pending, false);
     }
     void endTurn() {
+        diagnostic = null;
         fileShareUi.close();
         if (turnTools != null) { turnTools.close(); turnTools = null; }
         calendarUi.close(); appTurn = null;
-        if (pending != null && pending.networkBefore != null) finish(pending, false);
+        if (pending != null && (pending.networkBefore != null || pending.query != null)) finish(pending, false);
     }
 
     /** A runner keeps this object, never a replaceable history field on the Activity's tools. */
     static final class TurnTools implements LocalAgentRunner.ToolDispatcher {
+        private final LocalAgentScreenTool screen;
         private final LocalAgentRunner.ToolDispatcher delegate;
         private final LocalAgentHistoryRead history;
         private final String definitions;
         private volatile boolean closed;
 
         TurnTools(LocalAgentRunner.ToolDispatcher delegate, LocalAgentHistoryRead history) {
+            this(delegate, history, null);
+        }
+        TurnTools(LocalAgentRunner.ToolDispatcher delegate, LocalAgentHistoryRead history, LocalAgentScreenTool screen) {
             this.delegate = delegate;
             this.history = history;
+            this.screen = screen;
             try {
                 JSONArray tools = new JSONArray(delegate.definitions().toString());
                 if (history != null && history.available()) tools.put(LocalAgentToolCatalog.historyRead());
+                if (screen != null) tools.put(LocalAgentToolCatalog.tool(LocalAgentScreenTool.NAME,
+                        "用户想查看这部手机的当前页面时调用。手机上单次授权 Root 截图，可切到目标页面。用户预览并同意后图片随下一次模型请求提供；拒绝、锁屏或没有图片时如实说明。", null, null));
                 definitions = tools.toString();
             } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
         }
 
-        void close() { closed = true; }
+        void close() { closed = true; if (screen != null) screen.close(); }
+
+        public LocalAgentImage.Image takeConfirmedScreen() { return screen == null ? null : screen.takeImage(); }
 
         public JSONArray definitions() {
             if (closed) return new JSONArray();
@@ -439,6 +461,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
             checkCurrent(cancellation);
             rejectArchivedTool(name);
+            if (LocalAgentScreenTool.NAME.equals(name) && screen != null) return screen.execute(args, cancellation);
             // Existing tools own their cancellation and may return a known side-effect receipt after
             // cancellation. Preserve that receipt for the runner's checkpoint; do not erase it here.
             if (!"history_read".equals(name)) return delegate.execute(name, args, cancellation);
@@ -536,7 +559,7 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
             return;
         }
         pending = request;
-        if (request.query != null && (!request.query.root || activity.remembersDiagnosticRoot())) {
+        if (request.query != null && request.turn.mayRunWithoutPrompt(request.query, activity.remembersDiagnosticRoot())) {
             launch(request);
             return;
         }
@@ -759,7 +782,18 @@ final class LocalAgentTools implements LocalAgentRunner.ToolDispatcher {
         }
     }
 
-    private static final class DiagnosticTurn { volatile boolean stopped; }
+    static final class DiagnosticTurn {
+        final String modelLabel;
+        final boolean userRequestedDiagnosis;
+        volatile boolean stopped;
+        DiagnosticTurn(String userMessage, String modelLabel) {
+            this.modelLabel = modelLabel;
+            userRequestedDiagnosis = ChatDiagnosticSession.matches(userMessage);
+        }
+        boolean mayRunWithoutPrompt(DiagnosticPipeline query, boolean remembersRoot) {
+            return !stopped && userRequestedDiagnosis && (!query.root || remembersRoot);
+        }
+    }
     private static final class FolderTurn { volatile LocalAgentFolder folder; }
 
     private static final class AppTurn {

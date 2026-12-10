@@ -173,6 +173,17 @@ final class DiagnosticPipeline {
     private static void require(boolean condition, String message) { if (!condition) throw invalid(message); }
     private static IllegalArgumentException invalid(String message) { return new IllegalArgumentException(message); }
 
+    static String toolHelp() {
+        return "在手机 Shell 运行一条只读查询，返回命令、身份、退出码和输出。只传 query，由手机核定 Root 并处理授权。支持：\n"
+                + "getprop 加一个属性：" + String.join("、", PROPERTIES) + "\n"
+                + "cat 加一个文件：" + String.join("、", PROC_FILES) + "、" + String.join("、", BATTERY_FILES) + "\n"
+                + "df -k /data；uptime；wm size；wm density；dumpsys battery；dumpsys thermalservice。\n"
+                + "settings get system 后接 screen_brightness、screen_brightness_mode、screen_off_timeout、accelerometer_rotation、volume_music 或 volume_ring；"
+                + "settings get global 后接 low_power、airplane_mode_on、wifi_on、bluetooth_on 或 mobile_data。\n"
+                + "可接至多四段管道：grep [-i] [-F] 字面值，head/tail -n 1..200，wc -l。例如 cat /proc/meminfo | grep MemAvailable。"
+                + "meminfo、df -k 单位 KiB，battery temperature 单位 0.1 °C。空输出代表未获取匹配数据。";
+    }
+
     static String help() {
         return "手机只读诊断语法（不是通用 Shell）：一个数据源，后接最多四个过滤器，用 | 分隔。\n"
                 + "数据源：\n"

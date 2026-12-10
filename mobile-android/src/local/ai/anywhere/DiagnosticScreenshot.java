@@ -18,6 +18,8 @@ final class DiagnosticScreenshot {
     final String scope;
     private final BooleanSupplier current;
     private final Consumer<String> status;
+    private final String agentModel;
+    private final Consumer<LocalAgentImage.Image> acceptAgentImage;
     private final DiagnosticCapture capture = new DiagnosticCapture();
     private DialogUi.Sheet sheet;
     private boolean closed;
@@ -28,24 +30,33 @@ final class DiagnosticScreenshot {
     private final Runnable deadline = () -> finish("截图等待超时，本次没有发送图像。");
 
     DiagnosticScreenshot(MainActivity activity, String scope, BooleanSupplier current, Consumer<String> status) {
+        this(activity, scope, current, status, null, null);
+    }
+
+    DiagnosticScreenshot(MainActivity activity, String scope, BooleanSupplier current, Consumer<String> status,
+                         String agentModel, Consumer<LocalAgentImage.Image> acceptAgentImage) {
         this.activity = activity;
         this.scope = scope;
         this.current = current;
         this.status = status;
+        this.agentModel = agentModel;
+        this.acceptAgentImage = acceptAgentImage;
     }
 
     void request() {
         if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
         activity.syncHandler.postDelayed(deadline, 120000);
-        if (activity.remembersDiagnosticRoot()) { startCapture(); return; }
-        sheet = activity.popupUi.create("手机诊断", "允许本次 Root 截图？",
-                "Root 授权通过后有 5 秒切到要检查的页面。只截一张；返回此聊天可以先看图，再决定是否交给当前 Agent。未勾选下方选项时，只允许本次截图。");
+        boolean local = acceptAgentImage != null;
+        if (!local && activity.remembersDiagnosticRoot()) { startCapture(); return; }
+        sheet = activity.popupUi.create(local ? "手机 Agent" : "手机诊断", "允许本次 Root 截图？", local
+                ? "Root 授权后有 5 秒切到要查看的页面。回到对话预览截图，再决定是否发给 " + agentModel + "。"
+                : "Root 授权通过后有 5 秒切到要检查的页面。只截一张；返回此聊天可以先看图，再决定是否交给当前 Agent。未勾选下方选项时，只允许本次截图。");
         sheet.content.addView(activity.popupUi.label("/system/bin/screencap -p"));
-        CheckBox remember = activity.diagnosticRememberChoice();
-        sheet.content.addView(remember);
+        CheckBox remember = local ? null : activity.diagnosticRememberChoice();
+        if (remember != null) sheet.content.addView(remember);
         sheet.setPrimary("允许本次截图", () -> {
             if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
-            if (remember.isChecked()) activity.setRememberDiagnosticRoot(true);
+            if (remember != null && remember.isChecked()) activity.setRememberDiagnosticRoot(true);
             dismiss();
             startCapture();
         });
@@ -56,7 +67,7 @@ final class DiagnosticScreenshot {
 
     private void startCapture() {
         if (closed || !current.getAsBoolean() || !activity.foreground) { cancel(); return; }
-        automaticCapture = activity.autoSendsDiagnosticScreenshot();
+        automaticCapture = acceptAgentImage == null && activity.autoSendsDiagnosticScreenshot();
         Toast.makeText(activity, automaticCapture
                 ? "Root 授权后 5 秒截图并自动回传当前对话，请切到目标页面"
                 : "Root 授权后 5 秒截图，请切到目标页面，随后返回预览", Toast.LENGTH_LONG).show();
@@ -67,7 +78,8 @@ final class DiagnosticScreenshot {
         if (closed || !current.getAsBoolean()) { cancel(); return; }
         new Thread(() -> {
             final byte[] result;
-            try { result = capture.take(activity.getApplicationContext()); }
+            try { result = acceptAgentImage == null ? capture.take(activity.getApplicationContext())
+                    : capture.takeAgentImage(activity.getApplicationContext()).jpeg; }
             catch (java.io.IOException | RuntimeException failure) {
                 String reason = failure instanceof java.io.IOException && failure.getMessage() != null
                         ? failure.getMessage() : "未取得截图，请检查手机是否解锁以及 Root 是否允许。";
@@ -85,13 +97,14 @@ final class DiagnosticScreenshot {
     void showPreview() {
         if (closed || jpeg == null || sheet != null || !upload.isEmpty()) return;
         if (!current.getAsBoolean()) { cancel(); return; }
-        if (!activity.canSendDiagnosticScreenshot(scope)) { finish("当前对话已不支持图片，截图未发送。"); return; }
+        if (acceptAgentImage == null && !activity.canSendDiagnosticScreenshot(scope)) { finish("当前对话已不支持图片，截图未发送。"); return; }
         boolean automatic = automaticCapture && activity.autoSendsDiagnosticScreenshot();
         if (!automatic && !activity.foreground) return;
         Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         if (bitmap == null) { finish("截图无法预览，未发送。"); return; }
         if (automatic) { sendImage(bitmap, true); return; }
-        sheet = activity.popupUi.create("手机诊断", "将这张截图发给当前 Agent？", "只会发送下面这一张截图。");
+        sheet = activity.popupUi.create(acceptAgentImage == null ? "手机诊断" : "手机 Agent", "将这张截图发给当前 Agent？",
+                acceptAgentImage == null ? "只会发送下面这一张截图。" : "接收模型：" + agentModel);
         ImageView preview = new ImageView(activity);
         preview.setImageBitmap(bitmap);
         preview.setContentDescription("待发送的手机截图");
@@ -100,7 +113,10 @@ final class DiagnosticScreenshot {
         sheet.setPrimary("发送这张图", () -> {
             if (!current.getAsBoolean() || !activity.foreground) { cancel(); return; }
             dismiss();
-            sendImage(bitmap, false);
+            if (acceptAgentImage != null) {
+                acceptAgentImage.accept(new LocalAgentImage.Image(jpeg, bitmap.getWidth(), bitmap.getHeight()));
+                finish("用户已允许将这张截图用于本轮回答。请根据随本次请求附上的图片回答；如未收到图片，请说明。");
+            } else sendImage(bitmap, false);
         });
         sheet.setSecondary("丢弃截图", () -> finish("用户丢弃了截图，请根据已有信息回答。"));
         onDismiss("预览已关闭，截图未发送。");

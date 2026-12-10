@@ -32,6 +32,15 @@ final class DiagnosticCapture {
 
     /** Returns JPEG bytes, at most 3,000,000 bytes with a longest side of at most 2048 pixels. */
     byte[] take(Context app) throws IOException {
+        return take(app, 2048, MAX_JPEG_BYTES).jpeg;
+    }
+
+    /** Capture directly into the phone Agent's existing image envelope, using the model attachment limits. */
+    LocalAgentImage.Image takeAgentImage(Context app) throws IOException {
+        return take(app, LocalAgentImage.MAX_EDGE, LocalAgentImage.MAX_IMAGE_BYTES);
+    }
+
+    private LocalAgentImage.Image take(Context app, int maxEdge, int maxBytes) throws IOException {
         synchronized (this) {
             if (started) throw new IOException("此截图请求已使用，请重新发起截图。");
             started = true;
@@ -77,7 +86,7 @@ final class DiagnosticCapture {
             bitmap = BitmapFactory.decodeFile(png.getPath(), options);
             if (bitmap == null) throw new IOException("无法解码系统截图。");
             checkActive();
-            int[] size = outputSize(bitmap.getWidth(), bitmap.getHeight());
+            int[] size = outputSize(bitmap.getWidth(), bitmap.getHeight(), maxEdge);
             if (size[0] != bitmap.getWidth() || size[1] != bitmap.getHeight()) {
                 Bitmap scaled = Bitmap.createScaledBitmap(bitmap, size[0], size[1], true);
                 if (scaled != bitmap) bitmap.recycle();
@@ -85,16 +94,16 @@ final class DiagnosticCapture {
             }
             for (int quality : new int[] {90, 80, 70, 60}) {
                 checkActive();
-                BoundedBytes output = new BoundedBytes(MAX_JPEG_BYTES);
+                BoundedBytes output = new BoundedBytes(maxBytes);
                 boolean encoded = bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output);
                 if (encoded && !output.overflow && output.size() > 0) {
                     checkActive();
                     requireUnlocked(app);
-                    return output.toByteArray();
+                    return new LocalAgentImage.Image(output.toByteArray(), bitmap.getWidth(), bitmap.getHeight());
                 }
                 if (!encoded && !output.overflow) throw new IOException("截图 JPEG 编码失败。");
             }
-            throw new IOException("截图无法压缩到 3 MB 以内。");
+            throw new IOException("截图超过当前聊天的图片大小上限。");
         } catch (IOException failure) {
             checkActive();
             throw failure;
@@ -176,8 +185,8 @@ final class DiagnosticCapture {
         return sample;
     }
 
-    static int[] outputSize(int width, int height) {
-        double scale = Math.min(1.0, 2048.0 / Math.max(width, height));
+    static int[] outputSize(int width, int height, int maxEdge) {
+        double scale = Math.min(1.0, (double) maxEdge / Math.max(width, height));
         return new int[] {Math.max(1, (int) Math.round(width * scale)), Math.max(1, (int) Math.round(height * scale))};
     }
 

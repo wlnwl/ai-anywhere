@@ -21,8 +21,28 @@ public final class LocalAgentLifecycleTest {
     private static int checks;
     private static void check(boolean value,String why) { if(!value)throw new AssertionError(why); checks++; }
     public static void main(String[] args) throws Exception {
-        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries(); historyTurnBoundaries(); performanceCancellation();
+        documentNormalAndLimits(); documentCancellation(); foregroundReplies(); clockCancellation(); calendarBoundaries(); historyTurnBoundaries(); performanceCancellation(); shellQueryConsent();
         System.out.println("LocalAgentLifecycleTest: "+checks+" checks passed");
+    }
+    private static void shellQueryConsent() throws Exception {
+        DiagnosticPipeline model = DiagnosticPipeline.parse("getprop ro.product.model");
+        DiagnosticPipeline screenSize = DiagnosticPipeline.parse("wm size");
+        check(DiagnosticPipeline.toolHelp().length() <= 1024, "the shell function description fits OpenAI-compatible tool schemas");
+        check(LocalAgentUi.nativeKind("查看这台手机的型号，用 Shell 查询") == null, "a request for Shell is not answered by the offline device summary");
+        LocalAgentTools.DiagnosticTurn ordinary = new LocalAgentTools.DiagnosticTurn("请用手机 Shell 执行 getprop ro.product.model", "Codex");
+        check(!ordinary.mayRunWithoutPrompt(model, false), "a model-selected shell read in ordinary chat requires phone approval");
+        check(!ordinary.mayRunWithoutPrompt(screenSize, true), "remembered root does not authorize ordinary chat reads");
+        LocalAgentTools.DiagnosticTurn requested = new LocalAgentTools.DiagnosticTurn("/排查 查看屏幕尺寸", "agy");
+        check(requested.mayRunWithoutPrompt(model, false), "requested diagnostic permits non-root read");
+        check(!requested.mayRunWithoutPrompt(screenSize, false) && requested.mayRunWithoutPrompt(screenSize, true),
+                "requested root diagnostic retains the saved device consent");
+        requested.stopped = true;
+        check(!requested.mayRunWithoutPrompt(model, true), "cancelled diagnosis cannot silently run a later command");
+        LocalAgentTools tools = new LocalAgentTools(null);
+        field(LocalAgentTools.class, "diagnostic").set(tools, ordinary);
+        check(tools.definitions().toString().contains("read_diagnostic_query"), "ordinary chat advertises the real on-device tool");
+        String refused = tools.execute("read_diagnostic_query", new JSONObject().put("query", "getprop ro.product.model").put("root", true), new Cancel());
+        check(refused.startsWith("查询未执行"), "model cannot set its own shell privilege");
     }
     private static void performanceCancellation() throws Exception {
         LocalAgentTools.readinessArguments(new JSONObject());

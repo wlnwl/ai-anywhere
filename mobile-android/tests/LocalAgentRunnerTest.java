@@ -77,6 +77,7 @@ public final class LocalAgentRunnerTest {
         gemini();
         responses();
         vision();
+        confirmedScreen();
         documentAttachments();
         checkpointRecovery();
         checkpointInterruptedTool();
@@ -1588,6 +1589,64 @@ public final class LocalAgentRunnerTest {
             JSONArray external = new JSONArray(input.toString()); external.getJSONObject(0).getJSONObject("_localImage").put("data", "https://unselected.invalid/private.jpg");
             Capture remote = new Capture(); server.runner(new Tools()).run(external, remote); remote.await();
             check(remote.error.code == LocalAgentRunner.Code.CONFIG && server.paths.isEmpty(), "arbitrary remote image URLs never fetched or forwarded");
+        }
+    }
+
+    private static void confirmedScreen() throws Exception {
+        BufferedImage pixel = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        ImageIO.write(pixel, "jpeg", encoded);
+        LocalAgentImage.Image screenshot = new LocalAgentImage.Image(encoded.toByteArray(), 1, 1);
+        String data = java.util.Base64.getEncoder().encodeToString(screenshot.jpeg);
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
+            for (boolean confirmed : new boolean[]{true, false}) {
+                AtomicReference<LocalAgentImage.Image> pending = new AtomicReference<>();
+                String receipt = confirmed ? "用户已确认分享这张截图" : "用户丢弃了这张截图";
+                Tools tools = new Tools() {
+                    @Override public JSONArray definitions() {
+                        JSONArray definitions = super.definitions();
+                        try {
+                            JSONObject definition = new JSONObject(definitions.getJSONObject(0).toString());
+                            definition.getJSONObject("function").put("name", "view_phone_screen");
+                            return definitions.put(definition);
+                        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+                    }
+                    @Override public String execute(String name, JSONObject args, LocalAgentRunner.Cancellation cancellation) throws Exception {
+                        if (!"view_phone_screen".equals(name)) return super.execute(name, args, cancellation);
+                        cancellation.throwIfCancelled();
+                        names.add(name);
+                        check(args.length() == 0, "screen capture has no command or target arguments");
+                        if (confirmed) pending.set(screenshot);
+                        return receipt;
+                    }
+                    @Override public LocalAgentImage.Image takeConfirmedScreen() { return pending.getAndSet(null); }
+                };
+                try (Fixture server = new Fixture((exchange, request, index) -> {
+                    String wire = request.toString().replace("\\/", "/");
+                    check(wire.contains(data) == (confirmed && index == 1), "confirmed screenshot only on its immediate model request: " + config.provider);
+                    check(!wire.contains("_localImage"), "internal screenshot envelope never reaches model");
+                    if (index == 0) {
+                        reply(exchange, providerTool(config, "screen", "", "view_phone_screen"));
+                    } else if (index == 1) {
+                        check(wire.contains(receipt), "model receives actual sharing decision");
+                        if (confirmed) {
+                            JSONArray messages = request.getJSONArray(config == RESPONSES ? "input" : config == GEMINI ? "contents" : "messages");
+                            JSONObject original = messages.getJSONObject(config == CONFIG ? 1 : 0);
+                            check("user".equals(original.getString("role")) && original.toString().contains("请查看当前页面")
+                                    && original.toString().replace("\\/", "/").contains(data), "screen attached to original user turn in provider-native format");
+                        }
+                        reply(exchange, providerTool(config, "memory", "", "read_device_status"));
+                    } else reply(exchange, providerFinal(config, "完成"));
+                })) {
+                    Capture capture = new Capture();
+                    server.runner(config, tools, 3000, 10000).run(user("请查看当前页面"), capture);
+                    capture.await(); server.checkErrors();
+                    check(capture.error == null && capture.result.text.equals("完成") && server.requests.get() == 3, "screen flow completes");
+                    check(tools.names.equals(Arrays.asList("view_phone_screen", "read_device_status")) && pending.get() == null, "screen read just once");
+                    String history = capture.result.messages.toString().replace("\\/", "/");
+                    check(!history.contains(data) && !history.contains("_localImage") && history.contains(receipt), "history retains sharing decision without pixels");
+                }
+            }
         }
     }
 

@@ -127,7 +127,7 @@ final class LocalAgentUi {
                 return LocalAgentAppQuery.keyword(text) != null || LocalAgentAppStatus.packageArgument(text) != null || LocalAgentUsageLedger.chatRange(text) != null || nativeKind(text) != null;
             }
             public LocalAgentRunner.Config config()throws Exception{return credentials.load();}
-            public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim);}
+            public boolean startClaim(LocalAgentQueue.Claim claim){return startMessage(claim.item.text,null,claim,false);}
             public void notice(String text,boolean error){banner(text,error);}
             public void changed(){updateControls();}
         });
@@ -376,15 +376,16 @@ final class LocalAgentUi {
         String appName = LocalAgentPhoneTask.appName(text);
         if (appName != null && (goal != null || text.startsWith("打开应用"))) { openPhoneApp(appName, draft); return; }
         if(queueUi.queueing()){queueUi.enqueueDraft();return;}
-        startMessage(draft,selectedAttachment,null);
+        startMessage(draft,selectedAttachment,null,human);
     }
     static PhoneChatDiagnostics.Kind nativeKind(String text) {
+        if (text != null && text.toLowerCase(java.util.Locale.ROOT).contains("shell")) return null;
         if (LocalAgentReadinessUi.matches(text)) return null;
         if (PhonePerformanceQuery.explicit(text) != null || PhonePerformanceQuery.natural(text) != null || PhonePerformanceQuery.avoidsSingleSample(text)) return null;
         PhoneChatDiagnostics.Kind kind = PhoneChatDiagnostics.match(text);
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
-    private boolean startMessage(String draft,LocalAgentAttachment attachment,LocalAgentQueue.Claim claim) {
+    private boolean startMessage(String draft,LocalAgentAttachment attachment,LocalAgentQueue.Claim claim,boolean human) {
         if(NativeWorkspaces.matches(draft)) {banner("请从当前对话打开本机工具，草稿已保留。",false);return false;}
         if (PhoneWebSearch.recognizes(draft)) {
             banner("网页搜索不从自动任务或队列开始。请在当前输入框亲自发送，原目标保留。", false); return false;
@@ -484,7 +485,8 @@ final class LocalAgentUi {
         final LocalAgentTaskCenter.Running sampleRun;
         try { sampleRun = localRead ? center.startSampling(sessionId, text) : null; }
         catch (IllegalStateException busy) { banner("这项任务仍在处理，请稍后再发送。", false); return false; }
-        LocalAgentRunner.ToolDispatcher turnTools = tools.beginTurn(text, priorTurns(history, config), config, modelLabel);
+        LocalAgentRunner.ToolDispatcher turnTools = tools.beginTurn(text, priorTurns(history, config), config, modelLabel,
+                human && !localRead && attachment == null);
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
@@ -719,7 +721,11 @@ final class LocalAgentUi {
             activity.wechatMessages.showGeneralSetup(owner, () -> dialog == owner && owner.isShowing() && id.equals(sessionId));
         }));
         sheet.content.addView(activity.popupUi.actionLink("查看实际内存", "将问题填入草稿，不会立即执行", () -> { sheet.dismiss(); fill("这台手机还剩多少内存"); }));
+        sheet.content.addView(activity.popupUi.actionLink("手机 Shell 查询", "填入示例，可改成要查询的设备信息", () -> { sheet.dismiss(); fill("请用手机 Shell 执行 getprop ro.product.model，告诉我输出。"); }));
         sheet.content.addView(activity.popupUi.actionLink("查看手机状态", "内存、存储、电池与温度", () -> { sheet.dismiss(); fill("/手机 状态"); }));
+        sheet.content.addView(activity.popupUi.actionLink("查看当前页面", "Root 单次截图，预览后发给本轮模型", () -> {
+            sheet.dismiss(); fill("请查看我的手机当前页面，告诉我屏幕上显示了什么。");
+        }));
         sheet.content.addView(activity.popupUi.actionLink("性能短时复查", "将 /手机 性能复查 填入草稿；发送后比较约 3 秒内的实际变化", () -> { sheet.dismiss(); fill("/手机 性能复查"); }));
         sheet.content.addView(activity.popupUi.actionLink("网络检查", "离线查看网络，打开系统设置后比较实际变化", () -> { sheet.dismiss(); openNetwork(); }));
         sheet.content.addView(activity.popupUi.actionLink("系统设置", "打开声音、省电模式、日期和时间等页面", () -> { sheet.dismiss(); openSystemScreens(); }));

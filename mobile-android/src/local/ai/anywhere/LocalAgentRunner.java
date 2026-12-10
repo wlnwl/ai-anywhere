@@ -41,7 +41,7 @@ final class LocalAgentRunner {
     private static final int MAX_TOOL_TEXT = 16000;
     private static final String RULES = "你是这部 Android 手机内置的助手。只按用户当前请求使用本轮列出的本机工具。"
             + "设备状态必须以实际工具结果为依据，不得编造读数或声称未完成的操作已成功。"
-            + "工具之外没有 Shell、远程电脑执行、读取其他应用私有内容或绕过权限的能力。"
+            + "需要手机 Shell 读数时，使用已列出的 read_diagnostic_query 按支持的语法查询，命令在手机执行。不能在电脑执行或读取其他应用私有内容。"
             + "应用交互要保留系统选择器和用户确认；拒绝或取消后停止该操作。"
             + "日程里的‘今天’、‘明天’和‘下周’按手机当地时间理解，先用 read_clock 确定日期和时区。"
             + "查找应用时使用系统返回的包名。打开应用或交接文字草稿后，按工具回执说明进度；除非另有实际回执，不宣称接收应用已发送、发布或保存。"
@@ -193,6 +193,7 @@ final class LocalAgentRunner {
     interface ToolDispatcher {
         JSONArray definitions();
         String execute(String name, JSONObject arguments, Cancellation cancellation) throws Exception;
+        default LocalAgentImage.Image takeConfirmedScreen() { return null; }
     }
 
     interface Cancellation {
@@ -554,12 +555,18 @@ final class LocalAgentRunner {
         LocalAgentContext context = new LocalAgentContext(nativeKey);
         int overhead = LocalAgentContext.estimateText(mode.instructions) + LocalAgentContext.estimateText(definitions.toString()) + 512;
         boolean contextRetried = false;
+        boolean attachedImage = call.hasImage;
         for (int round = call.rounds + 1; round <= mode.rounds; round++) {
             call.throwIfCancelled();
             call.rounds = round;
             call.checkpoint(history, "READY", "", "", "");
             call.status("正在请求模型（第 " + round + "/" + mode.rounds + " 轮）…");
             JSONArray requestHistory = MikaTaskScope.requestHistory(history, priorHistoryLength);
+            LocalAgentImage.Image screen = tools.takeConfirmedScreen();
+            call.hasImage = attachedImage || screen != null;
+            if (screen != null) {
+                requestHistory = attachScreenToRequest(requestHistory, screen);
+            }
             LocalAgentContext.View view = context.prepare(requestHistory, overhead, false);
             if (!view.fits()) throw fail(Code.LIMIT, "较早上下文已尽量压缩，但用户原话、系统资料、图片或完整工具记录仍超过本机请求容量。请减少所选资料或新建会话；原记录没有删除。");
             if (view.compressed) call.status("已压缩较早上下文，保留当前问题与完整工具对应关系；本机记录不变。");
@@ -567,7 +574,7 @@ final class LocalAgentRunner {
             JSONObject responseBody;
             try { responseBody = request(call, payload); }
             catch (AgentException rejected) {
-                if (!rejected.contextTooLong || contextRetried || mode == Mode.MODEL_TEST) throw rejected;
+                if (!rejected.contextTooLong || contextRetried || screen != null || mode == Mode.MODEL_TEST) throw rejected;
                 contextRetried = true;
                 LocalAgentContext.View tighter = context.prepare(requestHistory, overhead, true);
                 JSONObject retry = modelRequest(tighter.messages, definitions);
@@ -660,6 +667,23 @@ final class LocalAgentRunner {
             }
         }
         throw fail(Code.LIMIT, "本轮达到模型调用上限，已停止。");
+    }
+
+    // The capture belongs only to the next inference. Checkpoints and chat history keep the tool receipt.
+    private static JSONArray attachScreenToRequest(JSONArray history, LocalAgentImage.Image image) throws JSONException {
+        int user = history.length() - 1;
+        while (user >= 0 && !"user".equals(history.getJSONObject(user).optString("role"))) user--;
+        if (user < 0) throw new JSONException("找不到请求查看手机页面的消息。");
+        JSONArray wire = new JSONArray();
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject message = history.getJSONObject(i);
+            if (i == user) {
+                message = new JSONObject(message.toString());
+                image.attach(message);
+            }
+            wire.put(message);
+        }
+        return wire;
     }
 
     private static int validateImage(JSONObject image) throws JSONException, AgentException {

@@ -77,10 +77,11 @@ public final class DiagnosticCaptureTest {
         fails(() -> DiagnosticCapture.sampleSize(-1, 100), "尺寸");
         fails(() -> DiagnosticCapture.sampleSize(100, 0), "尺寸");
         fails(() -> DiagnosticCapture.sampleSize(32769, 100), "尺寸");
-        check(Arrays.equals(DiagnosticCapture.outputSize(1440, 3200), new int[] {922, 2048}), "portrait output keeps aspect ratio");
-        check(Arrays.equals(DiagnosticCapture.outputSize(3840, 2160), new int[] {2048, 1152}), "landscape output maximum");
-        check(Arrays.equals(DiagnosticCapture.outputSize(800, 600), new int[] {800, 600}), "small capture not enlarged");
-        check(Arrays.equals(DiagnosticCapture.outputSize(1, 8000), new int[] {1, 2048}), "thin output does not become zero pixels");
+        check(Arrays.equals(DiagnosticCapture.outputSize(1440, 3200, 2048), new int[] {922, 2048}), "diagnostic portrait output keeps aspect ratio");
+        check(Arrays.equals(DiagnosticCapture.outputSize(3840, 2160, 2048), new int[] {2048, 1152}), "diagnostic landscape output maximum");
+        check(Arrays.equals(DiagnosticCapture.outputSize(800, 600, LocalAgentImage.MAX_EDGE), new int[] {800, 600}), "small capture not enlarged");
+        check(Arrays.equals(DiagnosticCapture.outputSize(1, 8000, 2048), new int[] {1, 2048}), "thin output does not become zero pixels");
+        check(Arrays.equals(DiagnosticCapture.outputSize(1440, 3200, LocalAgentImage.MAX_EDGE), new int[] {720, 1600}), "phone agent image fits model edge limit");
     }
 
     private static void lifecycle() throws Exception {
@@ -100,6 +101,7 @@ public final class DiagnosticCaptureTest {
         fails(() -> cancelled.copyPng(new ByteArrayInputStream(PNG), new ByteArrayOutputStream(), 100), "取消");
         fails(() -> cancelled.take(null), "取消");
         fails(() -> cancelled.take(null), "已使用");
+        fails(() -> cancelled.takeAgentImage(null), "已使用");
         cancelled.cancel();
         check(child.destroyed, "repeat cancel is safe");
 
