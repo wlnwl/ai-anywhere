@@ -50,7 +50,7 @@ final class AssistantChats {
     private TextView status;
     private EditText input;
     private LinearLayout composerCard;
-    private Button send;
+    private SendFlightButton send;
     private ScrollView scroll;
     private LinearLayout messages;
     private AppPalette palette;
@@ -478,6 +478,7 @@ final class AssistantChats {
         try {
             sendId = request("direct.send", new JSONObject().put("channelId", route)
                     .put("clientMessageId", clientId).put("text", message));
+            if (!keepDraft) send.begin(clientId,input,input.getText().toString());
         } catch (JSONException e) { throw new IllegalStateException(e); }
         setSubtitle("正在发送…");
         showBanner("正在发送消息…", false);
@@ -570,12 +571,13 @@ final class AssistantChats {
             sendId = "";
             if (e.optBoolean("ok") && data != null && data.optJSONObject("turn") != null) {
                 JSONObject row = data.optJSONObject("turn");
-                turns.put(row.optString("clientMessageId"), row);
+                rememberTurn(row);
                 reconcile();
                 render(false);
                 history(false);
             } else {
                 if (!"direct_delivery_unknown".equals(error)) {
+                    send.reject(drafts.getString("out:" + draftKey, ""));
                     drafts.edit().remove("out:" + draftKey).remove("outText:" + draftKey)
                             .remove("outKeepDraft:" + draftKey).apply();
                     endDiagnostic();
@@ -601,7 +603,7 @@ final class AssistantChats {
                 else more = older ? data.optBoolean("hasMore") : more && data.optBoolean("hasMore");
                 for (int i = 0; i < page.length(); i++) {
                     JSONObject row = page.optJSONObject(i);
-                    if (row != null) turns.put(row.optString("clientMessageId"), row);
+                    if (row != null) rememberTurn(row);
                 }
                 historyLoaded = true;
                 reconcile();
@@ -614,6 +616,15 @@ final class AssistantChats {
             if (historyDirty) { historyDirty = false; history(false); }
         }
         diagnosticReply();
+    }
+
+    private void rememberTurn(JSONObject turn) {
+        String id = turn.optString("clientMessageId");
+        turns.put(id, turn);
+        if (send == null) return;
+        String status = turn.optString("status");
+        if ("failed".equals(status)) send.reject(id);
+        else if ("pending".equals(status) || "completed".equals(status)) send.confirm(id);
     }
 
     private void reconcile() {
@@ -651,7 +662,7 @@ final class AssistantChats {
         } else {
             for (JSONObject row : ordered) {
                 long createdAt = row.optLong("createdAt", 0L);
-                addUserBubble(ProcessDisplay.user(ChatDiagnosticSession.visibleText(row.optString("text")), activity.showFullProcess()), createdAt);
+                addUserBubble(ProcessDisplay.user(ChatDiagnosticSession.visibleText(row.optString("text")), activity.showFullProcess()), createdAt,row.optString("clientMessageId"));
                 String state = row.optString("status");
                 pending |= "pending".equals(state);
                 addAssistantBubble(state, ProcessDisplay.reply(row.optString("reply"), activity.showFullProcess()), row.optString("error"),
@@ -730,11 +741,12 @@ final class AssistantChats {
         messages.addView(box, boxLp);
     }
 
-    private void addUserBubble(String text, long createdAt) {
+    private void addUserBubble(String text, long createdAt, String clientId) {
         if (text == null || text.isEmpty()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
+        send.arrive(clientId,card);
         card.setPadding(dp(15), dp(10), dp(15), dp(10));
 
         TextView body = new TextView(activity);

@@ -68,7 +68,9 @@ final class LocalAgentUi {
     private LinearLayout recoveryPanel;
     private TextView recoveryText;
     private Button continueTask, copyTask, abandonTask;
-    private Button send, stop, modelButton, attachButton, removeAttachment;
+    private Button stop, modelButton, attachButton, removeAttachment;
+    private SendFlightButton send;
+    private JSONObject flightRow;
     private LinearLayout attachmentRow;
     private ImageView imagePreview;
     private TextView attachmentLabel;
@@ -491,6 +493,10 @@ final class LocalAgentUi {
         long activeRun = ++runId;
         String activeSession = sessionId;
         addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，附件不保存到聊天记录】"));
+        if (human && claim==null && send!=null) {
+            flightRow=transcript.optJSONObject(transcript.length()-1);
+            send.begin(Long.toString(activeRun),input,input.getText().toString());
+        }
         if (readiness) put(transcript.optJSONObject(transcript.length() - 1), "agentReadiness", true);
         if ("新对话".equals(session.optString("title"))) {
             put(session, "title", text.substring(0, Math.min(32, text.length())));
@@ -568,7 +574,10 @@ final class LocalAgentUi {
 
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
     private void finishResult(long activeRun,String activeSession,String answer,JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
-        if(current(activeRun,activeSession)){completed(answer,messages,claim,receipt,network);return;}
+        if(current(activeRun,activeSession)){
+            if(send!=null)send.confirm(Long.toString(activeRun));
+            completed(answer,messages,claim,receipt,network);return;
+        }
         if(claim==null && receipt.isEmpty()){refreshAfterStop(activeRun,activeSession);return;}
         // A genuine final result may arrive after closing the chat. Save only its original chat,
         // keeping the currently selected chat and its latest draft untouched.
@@ -620,6 +629,7 @@ final class LocalAgentUi {
         if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
     private void failed(String reason, String original, LocalAgentAttachment attachment, long submittedRevision, LocalAgentRunner.Code code) {
+        if(send!=null)send.reject(Long.toString(runId));
         tools.endTurn();
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
@@ -635,6 +645,7 @@ final class LocalAgentUi {
         queueUi.pause();
         tools.endTurn();
         if (!running) return;
+        if(send!=null)send.reject(Long.toString(runId));
         runId++; running = false;
         if (call != null) call.cancel();
         if (sampling != null) sampling.interrupt();
@@ -1227,6 +1238,7 @@ final class LocalAgentUi {
             LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
             if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
             rows.addView(body, layout);
+            if(item==flightRow && send!=null)send.arrive(Long.toString(runId),body);
             if (role.equals("network") || item.optBoolean("networkCheck"))
                 rows.addView(pill("网络检查与设置", this::openNetwork));
             if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));

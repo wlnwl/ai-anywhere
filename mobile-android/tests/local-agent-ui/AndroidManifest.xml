@@ -81,4 +81,5 @@
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentPdfTextSmoke" android:targetPackage="local.ai.anywhere" android:label="Whole-document PDF text and fallback"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentShellScreenSmoke" android:targetPackage="local.ai.anywhere" android:label="Isolated phone shell and one-shot screen chat"/>
     <instrumentation android:name="local.ai.anywhere.qa.LocalAgentInMemoryScreenSmoke" android:targetPackage="local.ai.anywhere" android:label="Phone shell and screen QA with in-memory model"/>
+    <instrumentation android:name="local.ai.anywhere.qa.SendFlightSmoke" android:targetPackage="local.ai.anywhere" />
 </manifest>

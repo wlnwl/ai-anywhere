@@ -10,7 +10,7 @@ public class MainActivity extends Activity {
  final Map<String,Integer> requestGenerations=new HashMap<>();
  final Map<String,String> requestDevices=new HashMap<>();
  List<ConversationHistory.Message> historyMessages=new ArrayList<>();
- ScrollView historyScroll;Button sendButton,modelButton,shellButton;
+ ScrollView historyScroll;SendFlightButton sendButton;Button modelButton,shellButton;
  String historyRequestId="",historySignature="",conversationTitle="";
  final ConversationHistory.Stream conversationStream=new ConversationHistory.Stream();
  final ConversationHistory.EarlierSummary earlierSummary=new ConversationHistory.EarlierSummary();
@@ -308,9 +308,8 @@ public class MainActivity extends Activity {
      int lines = bottom - top < dp(400) ? 2 : 5;
      if (draft.getMaxLines() != lines) draft.setMaxLines(lines);
    });
-   sendButton = iconButton("发送消息", this::submit);
+   sendButton = ChatSurfaceUi.createSendButton(this, palette, this::submit);
    sendButton.setEnabled(android.text.TextUtils.getTrimmedLength(draft.getText()) != 0);
-   setSendPressFeedback();
    draft.setOnFocusChangeListener((view, focused) -> {
      styleComposer();
      if (focused && historyScroll != null && body.getHeight() - historyScroll.getScrollY() - historyScroll.getHeight() < dp(140)) {
@@ -484,16 +483,8 @@ public class MainActivity extends Activity {
    return icon;
  }
 
- private void setSendPressFeedback() {
-   DesignTokens.attachPressScale(sendButton);
- }
-
  private void styleSendButton() {
-   boolean enabled = sendButton.isEnabled();
-   int fill = enabled ? palette.primaryCtaFill : palette.panelSurface;
-   int stroke = enabled ? android.graphics.Color.TRANSPARENT : palette.rim;
-   sendButton.setBackground(ChatSurfaceUi.ripple(this, palette, fill, stroke, DesignTokens.RADIUS_PILL));
-   setIcon(sendButton, UiIcon.Shape.SEND, enabled ? palette.primaryCtaInk : palette.tertiary, 22);
+   ChatSurfaceUi.styleSendButton(this, sendButton, palette, sendButton.isEnabled(), false);
  }
 
  private void styleComposer() {
@@ -1075,6 +1066,7 @@ public class MainActivity extends Activity {
        }
        attachmentDraftText.remove(id);sendDraftKeys.remove(id);
        if(selectedDeviceId.equals(device)&&thread.equals(target)) {
+         if(ok) sendButton.confirm(id); else sendButton.reject(id);
          renderConversation(false);
          notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
          scheduleHistory(150);
@@ -1881,6 +1873,7 @@ public class MainActivity extends Activity {
    String scope=composerScope();
    String next=scope.isEmpty()?"":"draft:v2:"+scope;
    if(!next.equals(activeDraftKey)) {
+     if(sendButton!=null)sendButton.clear();
      saveComposerDraft();activeDraftKey=next;
      // Legacy device/thread-only drafts have no account or relay attribution.
      draft.setText(next.isEmpty()?"":prefs.getString(next,""));
@@ -2112,7 +2105,9 @@ public class MainActivity extends Activity {
    for(SendLedger.Entry entry:sends.entries(selectedDeviceId,thread)) {
      if(entry.state.equals("confirmed"))continue;
      String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"电脑已收到，等待确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
+     int count=body.getChildCount();
      addMessage("user",entry.text,label);
+     if(body.getChildCount()>count)sendButton.arrive(entry.id,body.getChildAt(count));
    }
  }
 
@@ -2314,6 +2309,7 @@ public class MainActivity extends Activity {
      sends.discardRejectedText(selectedDeviceId,thread,visibleText,imagePath);
      sends.begin(id,selectedDeviceId,thread,visibleText,imagePath,baseline);
      if (fromComposer) {
+       sendButton.begin(id, draft, draft.getText().toString());
        sendDraftKeys.put(id,activeDraftKey);
        draft.setText("");saveComposerDraft();
      }

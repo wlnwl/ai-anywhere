@@ -1,5 +1,6 @@
 import { TeamLogin } from './team-account';
 import { ComposerBorderBeam } from './composer-border-beam';
+import { useSendPlane } from './send-plane';
 import type { MessageEditPlan } from './message-edit-dialog';
 import {
   KeyboardEvent,
@@ -87,7 +88,7 @@ import {
   DownloadIndicator,
   SidebarIcon,
 } from './ui-components';
-import { ConversationTimeline, preloadMessageBubble } from './conversation-timeline';
+import { ConversationTimeline, preloadMessageBubble, type TimelineBubbleArrival } from './conversation-timeline';
 import { useConversationScroll } from './use-conversation-scroll';
 import { useTimelineImages } from './timeline-images';
 import { loadHistoryPage, mergeReplyViewPage } from './history-page-loader';
@@ -2050,6 +2051,16 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   }, [closeNewSessionDialog, newSessionCwd, newSessionAttachment, newSessionPrompt, newSessionPermissionMode, newSessionPermissionOverride, preferenceKey, online, uploading, connectorStatus?.capabilities.fullAccess, selectSession, setNewSessionAttachment, setPendingAttachment, setPrompt]);
 
   const outboxAccount = teamAuth?.account?.id || '';
+  const sendPlane = useSendPlane(JSON.stringify([outboxAccount, environmentId, selectedRequestRef.current]));
+  const launchPlane = sendPlane.launch;
+  const composerFlight = useRef<{ id: string; motion: ReturnType<typeof launchPlane> } | null>(null);
+  const [bubbleArrival, setBubbleArrival] = useState<TimelineBubbleArrival | null>(null);
+  useEffect(() => {
+    const receipt = visibleDelivery(messageDelivery, environmentId, threadId, selectedRequestRef.current);
+    if (receipt?.status === 'confirmed' && composerFlight.current?.id === receipt.id) {
+      composerFlight.current.motion.confirm();
+    }
+  }, [messageDelivery, environmentId, threadId]);
   const scopedOutgoing = useMemo(() => outgoing.filter(row => row.account === outboxAccount && row.environment === environmentId),
     [outgoing, environmentId, outboxAccount]);
   const visibleOutgoing = useMemo(() => scopedOutgoing.filter(row => (row.shownThreadId ?? row.threadId) === threadId),
@@ -2112,7 +2123,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   }, [authenticated, online, connectorStatus, scopedOutgoing, request, loadHistory, refreshSessions, updateOutgoing, adoptNewThreadDraft]);
 
   const sendTurn = useCallback(async (questionReplies?: QuestionReply[], retry?: OutgoingTurn) => {
-    if (missingHistory) return;
+    if (!online || missingHistory) return;
     // A question response is independent of the message/attachment draft.
     if (questionReplies && (!threadId || threadId !== threadIdRef.current)) return;
     if (retry && (retry.state !== 'rejected' || retry.environment !== environmentIdRef.current
@@ -2159,6 +2170,10 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     const delivery: MessageDelivery = {
       id: makeId(), environmentId: environmentIdRef.current, selectionVersion, threadId: targetThreadId, status: 'sending',
     };
+    if (!questionReplies && !retry) {
+      composerFlight.current = { id: delivery.id, motion: launchPlane(text) };
+      setBubbleArrival(null);
+    }
     setMessageDelivery(delivery);
     let turnText = retry?.turnText ?? text;
     let visibleText = retry?.visible ?? (questionReplies ? questionReplyText(questionReplies) : text);
@@ -2237,6 +2252,10 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         composerCleared = true;
       }
       optimisticItemId = addTimeline('user', visibleText, true, true, timelineAttachment);
+      const flight = composerFlight.current;
+      if (flight?.id === delivery.id) {
+        setBubbleArrival({ itemId: optimisticItemId, onMount: node => { if (node) flight.motion.arrive(node); } });
+      }
       if (questionReplies) setTimeline((current) => current.map((item) => item.id === optimisticItemId
         ? { ...item, questionReplies } : item));
       streamItemRef.current = null;
@@ -2356,6 +2375,11 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     } catch (error) {
       const errorCode = error instanceof Error ? error.message : '';
       const rejectedBeforeSend = definitelyNotSubmitted(errorCode) || (error as { notDispatched?: boolean })?.notDispatched === true;
+      if ((!outgoingRow || rejectedBeforeSend) && composerFlight.current?.id === delivery.id) {
+        composerFlight.current.motion.fail();
+        composerFlight.current = null;
+        setBubbleArrival(null);
+      }
       if (outgoingRow) {
         const saved = outgoingRef.current.find(item => item.id === delivery.id) || outgoingRow;
         updateOutgoing(delivery.id, { ...saved, state: rejectedBeforeSend ? 'rejected' : saved.generation ? 'checking' : 'unknown' });
@@ -2398,7 +2422,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     }
   }, [
     activeSession, addTimeline, connectorStatus, desktopTextFallbackAvailable, executionState, legacyAppServerAvailable, legacyAppServerBusy,
-    outboxAccount, outgoingRef, updateOutgoing,
+    outboxAccount, outgoingRef, updateOutgoing, online, launchPlane,
     newSessionCwd, ownedTurnThreadId,
     missingHistory, pendingAttachment, permissionConfig, preferenceKey, prompt, setPrompt, adoptNewThreadDraft, threadId,
     loadHistory, refreshSessions, rememberAttachment, rememberImage, reportTimelineError, request, resetExecution, running,
@@ -3097,6 +3121,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
           olderHistoryError={olderHistoryError}
           olderHistoryAutoLoadEnabled={olderHistoryAutoLoadEnabled}
           timeline={displayTimeline}
+          bubbleArrival={bubbleArrival}
           outgoing={receiptNotes.length ? receiptNotes : undefined}
           onRetryOutgoing={online && receiptNotes.some(row => row.state === 'rejected') ? retryOutgoing : undefined}
           onDismissOutgoing={dismissOutgoing}
@@ -3206,7 +3231,10 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               }}
               onChange={(event) => setPrompt(event.target.value)}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') void sendTurn();
+                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void sendTurn();
+                }
               }}
               placeholder={uploading
                 ? t('正在上传附件…', 'Uploading attachment…')
@@ -3245,6 +3273,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               </details>
               <div className="composer-actions">
                 <button
+                  ref={sendPlane.ref}
                   className={`send-button${uploading ? ' uploading' : ''}`}
                   disabled={
                     !online
@@ -3261,8 +3290,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
                       ? t('追加指令', 'Steer')
                       : t('发送', 'Send')}
                 >
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                  {sendPlane.icon}
                 </button>
+                {sendPlane.overlay}
               </div>
             </div>
           </div>

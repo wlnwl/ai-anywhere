@@ -62,7 +62,8 @@ final class ResearchRoomUi {
     private EditText draft, historyFilter;
     private HorizontalScrollView mentionStrip;
     private LinearLayout mentionChoices;
-    private Button searchToggleBtn, clearSearchBtn, setupBtn, recipients, webSearchBtn, send;
+    private Button searchToggleBtn, clearSearchBtn, setupBtn, recipients, webSearchBtn;
+    private SendFlightButton send;
     private final Runnable reload = () -> {
         if (dialog != null && ready && requestId.isEmpty()) requestRoomList();
     };
@@ -573,6 +574,10 @@ final class ResearchRoomUi {
     }
 
     private void forgetOutbox(boolean clearDraft) {
+        if(outbox!=null && send!=null) {
+            String id=outbox.optString("messageId");
+            if(clearDraft) send.confirm(id); else send.reject(id);
+        }
         outbox = null;
         SharedPreferences.Editor edit = prefs.edit().remove(key + "outbox");
         if (clearDraft) {
@@ -799,6 +804,7 @@ final class ResearchRoomUi {
 
     private void addDiscussionCard(JSONObject message, List<JSONObject> thread, Map<String, Integer> replySlots) {
         LinearLayout card = column();
+        send.arrive(message.optString("id"),card);
         card.setBackground(ChatSurfaceUi.rounded(activity, colors.panelSurface, colors.rim, DesignTokens.RADIUS_PANEL));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
 
@@ -1164,7 +1170,10 @@ final class ResearchRoomUi {
             } catch (JSONException e) { throw new IllegalStateException(e); }
             prefs.edit().putString(key + "outbox", outbox.toString()).apply();
         }
-        if (project.optString("id").equals(outbox.optString("projectId"))) request("collab.room.send", outbox);
+        if (project.optString("id").equals(outbox.optString("projectId"))) {
+            request("collab.room.send", outbox);
+            send.begin(outbox.optString("messageId"),draft,draft.getText().toString());
+        }
         else { forgetOutbox(false); showBanner("项目已变更，请重新选择渠道并发送。", true); updateControls(); }
     }
 

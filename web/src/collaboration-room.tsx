@@ -7,6 +7,7 @@ import { getAppearance, getAppearanceColors, getPalette, subscribeAppearance } f
 import { roomAssistantReplyColors } from './reply-colors';
 import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
+import { useSendPlane } from './send-plane';
 import { RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
@@ -110,6 +111,11 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const [draft, setDraft] = useState<ReturnType<typeof roomMentionDraft>>(null);
   const [activeChoice, setActiveChoice] = useState(0);
   const sent = useRef({ signature: '', id: '', at: 0 });
+  const sendPlane = useSendPlane();
+  const latestFlight = useRef<{ id: string; motion: ReturnType<typeof sendPlane.launch> } | null>(null);
+  const showArrival = useCallback((node: HTMLDivElement | null) => {
+    if (node) latestFlight.current?.motion.arrive(node);
+  }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!researchPanel || !persistentDraft || busy || sending || viewerId !== researchPanel.accountId) return;
@@ -291,15 +297,18 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
       ...(attachments.length > 0 && { attachmentIds: attachments.map(file => file.id) }) };
     const signature = JSON.stringify(payload);
     if (sent.current.signature !== signature) sent.current = { signature, id: crypto.randomUUID(), at: Date.now() };
+    const flight = sendPlane.launch(text);
+    latestFlight.current = { id: sent.current.id, motion: flight };
     setSending(true);
     const result = await commit('collab.room.send', { ...payload, messageId: sent.current.id, clientSentAt: sent.current.at });
     setSending(false);
     if (result) {
+      flight.confirm();
       setText(''); setAttachments([]); setSelected([]); setWebSearch(false); setDraft(null); setShowShortcuts(false); sent.current.signature = ''; pinned.current = true;
       setFirstThreadId(undefined);
       if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
       input.current?.focus();
-    }
+    } else flight.fail();
   }
 
   function toggleAgent(id: string) {
@@ -471,7 +480,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
-          <div className="room-post" tabIndex={message.text ? 0 : undefined}
+          <div className="room-post" ref={latestFlight.current?.id === message.id ? showArrival : undefined} tabIndex={message.text ? 0 : undefined}
             onContextMenu={event => openMessageMenu(event, message, message.authorName, message.text)}>
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
             <div className="room-post-body"><div className="room-byline"><strong>{message.authorName}</strong>
@@ -626,7 +635,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           </span>}
           {!usesApi && mayDelegateToApi && <span className="room-api-notice">{t('分工时可能向模型 API 发送近期讨论', 'Delegated work may send recent discussion to a model API')}</span>}
         </div>
-          <button className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} <span aria-hidden="true">↑</span></button>
+          <button ref={sendPlane.ref} className="collab-primary room-send" disabled={!canSend}>{sending ? t('发送中…', 'Sending…') : t('发送', 'Send')} {sendPlane.icon}</button>
+          {sendPlane.overlay}
         </div>
         {!searchAvailable && <div className="room-search-hint" id={searchHintId}>
           <span>{searchHint}</span>

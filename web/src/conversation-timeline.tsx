@@ -23,7 +23,10 @@ export function preloadMessageBubble() {
   void import('./message-bubble').catch(() => undefined);
 }
 
+export type TimelineBubbleArrival = { itemId: string; onMount: (node: HTMLDivElement | null) => void };
+
 type ConversationTimelineProps = {
+  bubbleArrival?: TimelineBubbleArrival | null;
   agentLabel?: string;
   onQuoteMessage?: (target: RoomMenuTarget) => void;
   onNewSession?(): void;
@@ -79,7 +82,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
   historyLoading,
   olderHistoryError,
   olderHistoryAutoLoadEnabled,
-  timeline,
+  timeline, bubbleArrival,
   outgoing, onRetryOutgoing, onDismissOutgoing,
   recheckGeneration, onRecheckOutgoing,
   knownAttachments,
@@ -206,6 +209,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
             {!item.receiptOnly && <MessageBubble
               key={item.id}
               item={item}
+              bubbleRef={item.kind === 'user' && item.id === bubbleArrival?.itemId ? bubbleArrival.onMount : undefined}
               onEditMessage={onEditMessage} editDisabled={editDisabled}
               active={executionActive && (item.kind === 'progress'
                 ? progressAnimationReady && item.id === liveProgressItemId

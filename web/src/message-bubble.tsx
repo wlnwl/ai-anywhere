@@ -26,6 +26,7 @@ import type { ContextCompaction } from '../../src/shared/context-compaction';
 type MessageCopyState = 'idle' | 'copied' | 'failed';
 
 export type MessageBubbleProps = {
+  bubbleRef?: (node: HTMLDivElement | null) => void;
   onRetryImage?: () => void;
   onEditMessage?: (item: TimelineItem) => void;
   editDisabled?: boolean;
@@ -340,7 +341,7 @@ function TimelineNoticeMarker({ item }: { item: TimelineItem }) {
 }
 
 function MessageBubbleComponent({
-  item,
+  item, bubbleRef,
   active = false,
   imageSource,
   onDownloadFile,
@@ -546,7 +547,7 @@ function MessageBubbleComponent({
   }
   return (
     <div data-timeline-id={item.id} tabIndex={copyable ? 0 : undefined} className={`message-block ${item.kind}${copyable ? ' copyable' : ''}`}>
-      <div data-assistant-reply={item.kind === 'assistant' ? '' : undefined}
+      <div ref={bubbleRef} data-assistant-reply={item.kind === 'assistant' ? '' : undefined}
         className={`message ${item.kind}${copyable ? ' copyable' : ''}${active ? ' live' : ''}${finalReplyArriving ? ' final-arriving' : ''}`}>
         <MessageContexts item={item} />
         {item.kind === 'user' && item.questionReplies?.length ? <QuestionReplyContent
@@ -799,7 +800,8 @@ export function messagePresentationEqual(left: TimelineItem, right: TimelineItem
 }
 
 function messageBubblePropsEqual(left: MessageBubbleProps, right: MessageBubbleProps) {
-  return left.onEditMessage === right.onEditMessage
+  return left.bubbleRef === right.bubbleRef
+    && left.onEditMessage === right.onEditMessage
     && left.editDisabled === right.editDisabled
     && left.active === right.active
     && left.imageSource === right.imageSource

@@ -1,0 +1,83 @@
+.send-plane-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  vertical-align: middle;
+  pointer-events: none;
+  transform: scale(var(--send-plane-pull, 1));
+}
+
+.send-plane-icon > svg {
+  grid-area: 1 / 1;
+  width: 17px;
+  height: 17px;
+  overflow: visible;
+}
+
+.send-plane-icon .send-plane-rest { transform: translate(-1px, 1px); }
+.send-plane-icon .send-plane-check {
+  width: 16px;
+  height: 16px;
+  color: #34d399;
+  opacity: 0;
+}
+
+.send-plane-icon::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  background: rgb(52 211 153 / 16%);
+  border: 0.75px solid rgb(52 211 153 / 55%);
+  opacity: 0;
+  transition: opacity 240ms cubic-bezier(0, 0, 0.58, 1);
+}
+
+.send-plane-icon[data-phase="confirmed"]::before { opacity: 1; }
+.send-button, .room-send { touch-action: none; }
+
+.send-plane-flight {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10000;
+  overflow: hidden;
+  color: white;
+  pointer-events: none;
+  user-select: none;
+}
+
+.send-plane-ghost {
+  position: fixed;
+  z-index: 10000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  user-select: none;
+  animation: send-plane-lift 200ms cubic-bezier(0, 0, 0.58, 1) both;
+}
+
+.send-plane-delivery {
+  display: inline-block;
+  width: 15px;
+  height: 9.5px;
+  margin-inline-start: 3px;
+  vertical-align: baseline;
+  color: #6486df;
+  pointer-events: none;
+}
+@keyframes send-plane-lift {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-20px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send-plane-flight, .send-plane-ghost { display: none; }
+  .send-plane-icon, .send-plane-icon > svg { transform: none !important; }
+  .send-plane-icon::before { transition: none; }
+}

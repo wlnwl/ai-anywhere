@@ -6,6 +6,7 @@ import { botArkReplyError } from './botark-reply-error';
 import { formatDate, makeId } from './app-utils';
 import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
+import { useSendPlane } from './send-plane';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
@@ -60,6 +61,11 @@ type Props = { channel?: DirectChannel | ProjectBotChannel; channelsLoaded: bool
 export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle, headerActions, savedDraft }: Props) {
   const id = channel?.id;
   const projectId = channel?.provider === 'project-bot' ? channel.projectId : undefined;
+  const sendPlane = useSendPlane(JSON.stringify([projectId, id]));
+  const latestFlight = useRef<{ id: string; motion: ReturnType<typeof sendPlane.launch> } | null>(null);
+  const showArrival = useCallback((node: HTMLDivElement | null) => {
+    if (node) latestFlight.current?.motion.arrive(node);
+  }, []);
   const chatRequest = useCallback(<T,>(action: 'history' | 'send', payload: Record<string, unknown> = {}) =>
     projectId ? request<T>('botDirect.' + action, { projectId, botId: id, ...payload })
       : request<T>('direct.' + action, { channelId: id, ...payload }), [request, projectId, id]);
@@ -81,7 +87,11 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     outgoing.current = null;
     if (savedDraft) { savedDraft.text = text; delete savedDraft.clientMessageId; }
   }
-  const acceptDraft = useCallback((accepted: { clientMessageId: string; text: string }) => {
+  const acceptDraft = useCallback((accepted: { clientMessageId: string; text: string }, status: DirectTurn['status']) => {
+    if (latestFlight.current?.id === accepted.clientMessageId) {
+      if (status === 'failed') latestFlight.current.motion.fail();
+      else latestFlight.current.motion.confirm();
+    }
     if (savedDraft?.clientMessageId === accepted.clientMessageId) {
       savedDraft.text = ''; delete savedDraft.clientMessageId;
     }
@@ -113,8 +123,10 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         if (!current || !page.turns.some(turn => current.turns.some(old => old.clientMessageId === turn.clientMessageId))) return page;
         return { turns: mergeTurns(current.turns, page.turns), hasMore: current.hasMore && page.hasMore };
       });
-      if (outgoing.current && page.turns.some(turn => turn.clientMessageId === outgoing.current!.clientMessageId)) {
-        acceptDraft(outgoing.current);
+      const draft = outgoing.current;
+      const received = draft && page.turns.find(turn => turn.clientMessageId === draft.clientMessageId);
+      if (draft && received) {
+        acceptDraft(draft, received.status);
         setSendError('');
       }
     }).catch(reason => {
@@ -158,13 +170,18 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     outgoing.current = submission;
     if (savedDraft) Object.assign(savedDraft, submission);
     follow.current = true;
+    const motion = sendPlane.launch(text);
+    latestFlight.current = { id: submission.clientMessageId, motion };
     setSending(true); setSendError('');
     try {
       const { turn } = await chatRequest<{ turn: DirectTurn }>('send', submission);
       setHistory(current => current && ({ ...current, turns: mergeTurns(current.turns, [turn]) }));
       setRefresh(value => value + 1);
-      acceptDraft(submission);
-    } catch (reason) { setSendError(errorText(reason)); setRefresh(value => value + 1); }
+      if (turn.clientMessageId === submission.clientMessageId) acceptDraft(submission, turn.status);
+    } catch (reason) {
+      if (historyUnavailable(reason)) motion.fail();
+      setSendError(errorText(reason)); setRefresh(value => value + 1);
+    }
     finally { setSending(false); }
   }
 
@@ -227,7 +244,8 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         <div role="log" aria-label={t('直聊记录', 'Direct chat history')} aria-live="polite" className="direct-turns">
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
             <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>
-              <div className="message user" tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}</div></div>
+              <div className="message user" ref={latestFlight.current?.id === turn.clientMessageId ? showArrival : undefined}
+                tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}</div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
               {turn.status === 'completed' ? <div className="message assistant" data-assistant-reply="" tabIndex={turn.reply ? 0 : undefined}
                 onContextMenu={event => openMenu(event, turn, name, turn.reply || '')}><MessageMarkdown text={turn.reply || ''} /></div>
@@ -253,8 +271,9 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
           } }} />
         <div className="dm-composer-toolbar">
           <span className="dm-direct-destination">{channel.provider === 'project-bot' ? channel.source : directChannelSource(channel)}</span>
-          <button type="submit" className="send-button" disabled={!online || !history || !draft.trim() || sending || pending}
-            aria-label={t('发送', 'Send')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg></button>
+          <button ref={sendPlane.ref} type="submit" className="send-button" disabled={!online || !history || !draft.trim() || sending || pending}
+            aria-label={t('发送', 'Send')}>{sendPlane.icon}</button>
+          {sendPlane.overlay}
         </div>
       </form>
     </footer>}

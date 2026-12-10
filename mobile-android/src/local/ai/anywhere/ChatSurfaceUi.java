@@ -182,8 +182,8 @@ final class ChatSurfaceUi {
         button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
     }
 
-    static Button createSendButton(MainActivity activity, AppPalette palette, Runnable action) {
-        Button button = new Button(activity);
+    static SendFlightButton createSendButton(MainActivity activity, AppPalette palette, Runnable action) {
+        SendFlightButton button = new SendFlightButton(activity);
         button.setAllCaps(false);
         button.setContentDescription("发送消息");
         button.setTooltipText("发送消息");
@@ -193,14 +193,14 @@ final class ChatSurfaceUi {
         button.setMinimumHeight(activity.dp(44));
         button.setGravity(Gravity.CENTER);
         button.setOnClickListener(ignored -> action.run());
-        DesignTokens.attachPressScale(button);
         styleSendButton(activity, button, palette, false, false);
         return button;
     }
 
-    static void styleSendButton(MainActivity activity, Button button, AppPalette palette,
+    static void styleSendButton(MainActivity activity, SendFlightButton button, AppPalette palette,
                                 boolean enabled, boolean retryMode) {
         button.setBackgroundTintList(null);
+        button.appearance(palette, enabled, retryMode);
         if (retryMode) {
             button.setText("重试");
             button.setTextSize(13);
@@ -218,9 +218,7 @@ final class ChatSurfaceUi {
             int fill = enabled ? palette.primaryCtaFill : palette.panelSurface;
             int stroke = enabled ? Color.TRANSPARENT : palette.rim;
             button.setBackground(ripple(activity, palette, fill, stroke, DesignTokens.RADIUS_PILL));
-            button.setCompoundDrawablesRelative(
-                    icon(activity, UiIcon.Shape.SEND, enabled ? palette.primaryCtaInk : palette.tertiary, 22),
-                    null, null, null);
+            button.setCompoundDrawablesRelative(null, null, null, null);
             button.setContentDescription("发送消息");
         }
     }
