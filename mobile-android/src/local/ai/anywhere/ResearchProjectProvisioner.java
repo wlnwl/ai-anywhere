@@ -4,7 +4,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Maps the relay's shared project and route IDs to the research room's membership. */
@@ -34,6 +36,40 @@ final class ResearchProjectProvisioner {
             }
         }
         return fallback;
+    }
+
+    static List<JSONObject> courtRooms(JSONObject directory) {
+        List<JSONObject> result = new ArrayList<>();
+        JSONArray projects = array(directory, "projects");
+        for (int i = 0; i < projects.length(); i++) {
+            JSONObject room = projects.optJSONObject(i);
+            if (room == null || room.optString("id").isEmpty()) continue;
+            JSONObject coordinator = room.optJSONObject("coordinatorRoom");
+            if (coordinator != null && "three-provinces".equals(coordinator.optString("template"))) result.add(room);
+        }
+        return result;
+    }
+
+    static JSONObject findCourt(List<JSONObject> rooms, String rememberedId) {
+        for (JSONObject room : rooms) if (rememberedId.equals(room.optString("id"))) return room;
+        return rememberedId.isEmpty() && rooms.size() == 1 ? rooms.get(0) : null;
+    }
+
+    static String replyName(JSONObject project, JSONObject task, String fallback) {
+        String snapshot = task.optString("roomAgentName", "");
+        String botId = task.optString("roomBotId", "");
+        if (!botId.isEmpty()) {
+            JSONArray bots = array(project, "bots");
+            for (int i = 0; i < bots.length(); i++) {
+                JSONObject bot = bots.optJSONObject(i);
+                if (bot == null || !botId.equals(bot.optString("id"))) continue;
+                String name = bot.optString("name");
+                if (!name.isEmpty() && (snapshot.isEmpty() || name.startsWith(snapshot + "（")
+                        || name.startsWith(snapshot + " ("))) return name;
+                break;
+            }
+        }
+        return snapshot.isEmpty() ? fallback : snapshot;
     }
 
     static JSONArray missingMembers(JSONObject directory, JSONObject project) {

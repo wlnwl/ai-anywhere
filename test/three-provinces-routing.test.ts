@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
+import { researchRecipients } from '../mobile-android/engine/research-recipients.js';
 
 function court() {
   const routes = Array.from({ length: 9 }, (_, index) => 'api:court-' + index);
@@ -66,4 +67,26 @@ test('an unavailable office blocks the suite atomically while direct consultatio
   send([bots[8].id]);
   assert.equal(claim(8)?.task.roomCourtStage, undefined);
   assert.equal(tasks().length, 1);
+});
+
+test('an Android short mention consults one ministry on a shared host and is safe to retry', () => {
+  const routes = ['codex', 'agy'].map(name => ({ id: 'api:' + name, name, aliases: [], online: true }));
+  const identity = (id: string) => 'key:' + id;
+  const board = new CollaborationBoard(null, () => [], { agents: () => routes, identityForRoute: identity });
+  const { project } = board.edit('collab.createProject', {
+    name: '并行值守', roomTemplate: 'three-provinces', coordinatorRouteId: routes[0].id,
+    workerRouteIds: Array.from({ length: 8 }, (_, i) => routes[i % 2].id),
+  }, identity, routes);
+  const bots = project.bots!;
+  const ministry = bots.find(bot => bot.name === '兵部（测试与故障排查）')!;
+  const text = '@兵部 请核对测试结果';
+  const preview = researchRecipients(text, [], routes, bots, project.roomResponderIds, text.length);
+  assert.deepEqual(preview.targetIds, [ministry.id]);
+  const payload = { projectId: project.id, messageId: randomUUID(), text, targetDeviceIds: preview.targetIds };
+  const send = () => board.sendRoomMessage(payload, { id: 'member', name: 'Member' }, routes, identity).project;
+  send();
+  const room = send();
+  assert.deepEqual(room.roomMessages!.map(msg => msg.id), [payload.messageId]);
+  assert.deepEqual(room.tasks.map(task => [task.roomMessageId, task.roomBotId, task.targetDeviceId]),
+    [[payload.messageId, ministry.id, ministry.routeId]]);
 });

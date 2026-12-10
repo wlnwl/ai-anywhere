@@ -595,7 +595,8 @@ public class MainActivity extends Activity {
    if (welcomeAction != null) styleWelcomeAction();
  }
 
- void openResearchRoom() { endComputerDiagnostic(); researchRoom.open(); }
+ void openResearchRoom() { endComputerDiagnostic(); researchRoom.open(false); }
+ void openCourtRoom() { endComputerDiagnostic(); researchRoom.open(true); }
 
  private void openActions() {
    DialogUi.Sheet sheet = popupUi.create("", "更多操作", "");
@@ -604,6 +605,7 @@ public class MainActivity extends Activity {
    if (workspaceButton.getVisibility() == View.GONE) {
      addActionRow(sheet, "助手", () -> { endComputerDiagnostic(); assistantChats.open(); }, "协作工作台", this::openWorkspace);
    }
+   addActionRow(sheet, "资料聊天室", this::openResearchRoom, "三省六部聊天室", this::openCourtRoom);
    addActionRow(sheet, "连接", this::connection, "刷新", this::refresh);
    addActionRow(sheet, "权限", this::readPermissions, accountControlAvailable ? "账号" : "状态", () -> {
      if (!ready) { notice("请先连接电脑"); return; }
