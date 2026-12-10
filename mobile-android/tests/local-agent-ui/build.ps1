@@ -17,6 +17,7 @@ try {
     $allSources += Join-Path $PSScriptRoot '../NativeWorkspaceSmoke.java'
     Checked "$Jdk/bin/javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',$android,'-d',$classes) + $allSources)
     $assets = New-Item -ItemType Directory -Force (Join-Path $output 'assets')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/pdf-whole-text-zh.pdf') -Destination $assets.FullName -Force
     $tls = Join-Path $assets 'loopback-test.p12'
     if (!(Test-Path -LiteralPath $tls)) {
         Checked "$Jdk/bin/keytool.exe" @('-genkeypair','-alias','fixture','-storetype','PKCS12','-keystore',$tls,

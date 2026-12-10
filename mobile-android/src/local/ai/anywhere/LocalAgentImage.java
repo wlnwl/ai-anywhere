@@ -18,8 +18,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Map;
 import java.util.Base64;
 import java.util.Iterator;
 import java.util.List;
@@ -43,47 +41,6 @@ final class LocalAgentImage {
         JSONObject payload() throws JSONException {
             return new JSONObject().put("mimeType", "image/jpeg").put("width", width).put("height", height)
                     .put("data", Base64.getEncoder().encodeToString(jpeg));
-        }
-    }
-
-    static final class Attachment {
-        final List<Image> images;
-        final String pageNumbers;
-
-        Attachment(Image image) {
-            images = Collections.singletonList(image);
-            pageNumbers = "";
-        }
-
-        Attachment(Map<Integer, Image> selectedPages) {
-            if (selectedPages.isEmpty() || selectedPages.size() > MAX_ATTACHMENT_PAGES)
-                throw new IllegalArgumentException("每条消息可选择 1 至 4 页。");
-            List<Image> ordered = new ArrayList<>();
-            List<String> numbers = new ArrayList<>();
-            int bytes = 0;
-            for (Map.Entry<Integer, Image> entry : new java.util.TreeMap<>(selectedPages).entrySet()) {
-                bytes += entry.getValue().jpeg.length;
-                if (bytes > MAX_IMAGE_BYTES) throw new IllegalArgumentException("所选页面的图片合计超过 2 MiB，请减少页数。");
-                ordered.add(entry.getValue());
-                numbers.add(Integer.toString(entry.getKey() + 1));
-            }
-            images = Collections.unmodifiableList(ordered);
-            pageNumbers = String.join("、", numbers);
-        }
-
-        String label() { return pageNumbers.isEmpty() ? "一张图片" : "PDF 第 " + pageNumbers + " 页"; }
-
-        void attach(JSONObject message) throws JSONException {
-            if (!pageNumbers.isEmpty()) {
-                message.put("content", message.optString("content") + "\n[附件按顺序对应 PDF 第 " + pageNumbers + " 页]");
-            }
-            if (images.size() == 1) images.get(0).attach(message);
-            else {
-                if (!"user".equals(message.optString("role"))) throw new IllegalArgumentException("PDF 仅可随用户消息发送。");
-                JSONArray pages = new JSONArray();
-                for (Image page : images) pages.put(page.payload());
-                message.put("_localImage", pages);
-            }
         }
     }
 
@@ -185,7 +142,12 @@ final class LocalAgentImage {
         for (int i = 0; i < copy.length(); i++) {
             JSONObject message = copy.getJSONObject(i);
             if ("user".equals(message.optString("role"))) {
-                imageTurn = message.has("_localImage") || message.optString("content").contains(OMITTED);
+                imageTurn = message.has("_localImage") || message.has("_localDocumentCaption") || message.optString("content").contains(OMITTED);
+            }
+            if (message.has("_localDocumentCaption")) {
+                message.put("content", message.getString("_localDocumentCaption"));
+                message.remove("_localDocumentCaption");
+                message.remove("_localPdf");
             }
             if (message.has("_localImage")) {
                 message.remove("_localImage");

@@ -77,6 +77,10 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 }
                 View model = find(root, "选用模型");
                 require(model != null && model.isShown() && model.isEnabled(), "model picker remains directly available on empty chat");
+                View attach = find(root, "＋");
+                require(attach != null && attach.isShown() && attach.isEnabled(), "attachment picker available on empty chat");
+                require(attach.getParent() == ((View) field(chat, "input")).getParent()
+                        && "添加图片或文件".contentEquals(attach.getContentDescription()), "attachment button belongs to the composer");
                 return null;
             });
             LocalAgentCalendarSmoke.click(this, "选用模型");
@@ -512,20 +516,20 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             ContentValues published = new ContentValues(); published.put(MediaStore.Images.Media.IS_PENDING, 0);
             activity.getContentResolver().update(uri, published, null, null);
             ui(() -> {
-                Field owner = local.getClass().getDeclaredField("imagePickerSession"); owner.setAccessible(true); owner.set(local, field(local, "sessionId"));
+                Field owner = local.getClass().getDeclaredField("attachmentPickerSession"); owner.setAccessible(true); owner.set(local, field(local, "sessionId"));
                 require((Boolean) method(local, "onActivityResult", int.class, int.class, Intent.class)
                         .invoke(local, 0x2731, Activity.RESULT_OK, new Intent().setData(uri)), "image picker result routed to local chat"); return null;
             });
             long deadline = SystemClock.uptimeMillis() + 10000;
-            while (ui(() -> field(local, "imageRead")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+            while (ui(() -> field(local, "attachmentRead")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
             waitForIdleSync();
-            Object selected = field(local, "selectedImage"); require(selected != null, "real content URI decoded into image draft");
+            Object selected = field(local, "selectedAttachment"); require(selected != null, "real content URI decoded into image draft");
             byte[] jpeg = (byte[]) field(((java.util.List<?>) field(selected, "images")).get(0), "jpeg");
             BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, bounds);
             require(bounds.outWidth == 1600 && bounds.outHeight == 800 && "image/jpeg".equals(bounds.outMimeType), "real PNG converted to bounded JPEG");
             require(jpeg.length <= 2 * 1024 * 1024, "output obeys image byte limit");
-            require(((View) field(local, "imageRow")).getVisibility() == View.VISIBLE, "native preview visible before sending");
+            require(((View) field(local, "attachmentRow")).getVisibility() == View.VISIBLE, "native preview visible before sending");
             require(!(Boolean) field(local, "running"), "selecting an image does not send it");
             String encoded = java.util.Base64.getEncoder().encodeToString(jpeg);
             require(!prefs.getString("chat:" + field(local, "sessionId"), "{}").contains(encoded), "unsent image bytes absent from persisted chat");
@@ -533,25 +537,25 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             require(leftovers != null && leftovers.length == 0, "temporary source image cleaned after decode");
             ui(() -> {
                 method(local, "onActivityResult", int.class, int.class, Intent.class).invoke(local, 0x2731, Activity.RESULT_CANCELED, null);
-                require(field(local, "selectedImage") == selected, "canceling picker keeps prior image draft");
+                require(field(local, "selectedAttachment") == selected, "canceling picker keeps prior image draft");
                 View remove = find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "移除图片");
                 require(remove != null, "native image remove action visible"); remove.performClick(); return null;
             });
-            require(field(local, "selectedImage") == null && ((View) field(local, "imageRow")).getVisibility() == View.GONE, "remove action discards image and preview");
+            require(field(local, "selectedAttachment") == null && ((View) field(local, "attachmentRow")).getVisibility() == View.GONE, "remove action discards image and preview");
             stage = "real_invalid_endpoint_failure_preserves_only_unchanged_draft";
             ui(() -> {
-                Field owner = local.getClass().getDeclaredField("imagePickerSession"); owner.setAccessible(true); owner.set(local, field(local, "sessionId"));
+                Field owner = local.getClass().getDeclaredField("attachmentPickerSession"); owner.setAccessible(true); owner.set(local, field(local, "sessionId"));
                 method(local, "onActivityResult", int.class, int.class, Intent.class).invoke(local, 0x2731, Activity.RESULT_OK, new Intent().setData(uri)); return null;
             });
             deadline = SystemClock.uptimeMillis() + 10000;
-            while (ui(() -> field(local, "imageRead")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
+            while (ui(() -> field(local, "attachmentRead")) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50);
             verifyImageFailure(local);
         } finally {
             require(activity.getContentResolver().delete(uri, null, null) == 1, "own generated MediaStore item cleaned");
         }
     }
     private void verifyImageFailure(Object local) throws Exception {
-        Object originalImage = field(local, "selectedImage");
+        Object originalImage = field(local, "selectedAttachment");
         require(originalImage != null, "actual image available for failure retry check");
         ui(() -> {
             method(local, "openModelSettings").invoke(local);
@@ -566,7 +570,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             ((View) field(local, "send")).performClick(); return null;
         });
         waitForFailure(local);
-        require(field(local, "selectedImage") == originalImage, "actual failed request restores same in-memory image");
+        require(field(local, "selectedAttachment") == originalImage, "actual failed request restores same in-memory image");
         require("请描述这张测试图片".equals(((EditText) field(local, "input")).getText().toString()), "actual failed request restores original text");
         int afterFirst = ((JSONArray) field(local, "transcript")).length();
         SystemClock.sleep(150); waitForIdleSync();
@@ -577,7 +581,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         });
         waitForFailure(local);
         require("这是一份新的未发送草稿".equals(((EditText) field(local, "input")).getText().toString()), "late failure keeps newly edited draft");
-        require(field(local, "selectedImage") == null, "late failure does not insert old image into new draft");
+        require(field(local, "selectedAttachment") == null, "late failure does not insert old image into new draft");
         ui(() -> {
             method(local, "openModelSettings").invoke(local);
             findPrefix(latest(local).getWindow().getDecorView(), "清除模型凭据").performClick();
@@ -659,7 +663,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             waitForPdf(pdf);
             require((Integer) field(field(pdf, "document"), "pageCount") == 2, "actual PdfRenderer recognizes both pages");
             require((Integer) field(pdf, "currentPage") == 0 && field(pdf, "rendered") != null, "first page preview rendered");
-            require(field(local, "selectedImage") == null && !(Boolean) field(local, "running"), "preview alone neither attaches nor sends");
+            require(field(local, "selectedAttachment") == null && !(Boolean) field(local, "running"), "preview alone neither attaches nor sends");
             ui(() -> { ((View) field(pdf, "next")).performClick(); return null; });
             waitForPdf(pdf);
             require((Integer) field(pdf, "currentPage") == 1, "next action renders second page");
@@ -681,7 +685,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                 require("已选第 1、2 页".contentEquals(((TextView) field(pdf,"selectionLabel")).getText()), "selection is in document order");
                 find(preview.getWindow().getDecorView(), "将选中页加入草稿").performClick(); return null;
             });
-            java.util.List<?> attached = (java.util.List<?>) field(field(local, "selectedImage"), "images");
+            java.util.List<?> attached = (java.util.List<?>) field(field(local, "selectedAttachment"), "images");
             require(attached.size() == 2 && attached.get(0) == firstPage && attached.get(1) == rendered && field(pdf, "document") == null,
                     "both real images transferred in source page order and cached PDF closed");
             require(draft.equals(((EditText) field(local, "input")).getText().toString()) && !(Boolean) field(local, "running"), "chosen PDF page preserves existing text and stays unsent");

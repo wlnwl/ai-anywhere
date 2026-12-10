@@ -83,7 +83,7 @@ final class LocalAgentCheckpoint {
         boolean canResume() { return stage.equals("COMPLETE") || (!mediaOmitted && rounds < LocalAgentRunner.MAX_ROUNDS); }
         String notice() {
             if (stage.equals("COMPLETE")) return "任务已完成，点击继续可恢复本机结果，不会再次请求模型或执行工具。";
-            if (mediaOmitted) return "图片没有保存在恢复点中。请先放弃此恢复点，再重新选图发起任务；已经执行的操作不会撤销。";
+            if (mediaOmitted) return "附件没有保存在恢复点中。请先放弃此恢复点，再重新选择附件发起任务；已经执行的操作不会撤销。";
             if (rounds >= LocalAgentRunner.MAX_ROUNDS) return "任务已达到模型轮数上限，不能继续执行。可复制原问题并根据已有结果另开任务。";
             String text = "已保存 " + completedTools + " 个工具回执。继续后使用同一模型，不重放已执行的操作。";
             if (stage.equals("TOOL_RUNNING")) text += " 上次工具“" + toolName + "”的结果未知，请先核对手机上的实际状态；该工具不会自动重试。";
@@ -196,7 +196,7 @@ final class LocalAgentCheckpoint {
                 for (int i = 0; i < history.length(); i++) {
                     JSONObject message = history.getJSONObject(i);
                     if ("system".equals(message.optString("role"))) { context = true; continue; }
-                    if (message.has("_localImage")) media = true;
+                    if (message.has("_localImage") || message.has("_localDocumentCaption")) media = true;
                     selected.put(new JSONObject(message.toString()));
                 }
                 selected = LocalAgentImage.forStorage(selected);

@@ -317,7 +317,7 @@ final class LocalAgentRunner {
         private Runnable toolCancellation;
         private boolean cancellationDispatching;
         private boolean finished;
-        private boolean hasImage;
+        private boolean hasImage, hasPdf;
         private final LocalAgentCheckpoint checkpoints;
         private final String sessionId, userText;
         private final LocalAgentCheckpoint.Snapshot resumeFrom;
@@ -485,9 +485,18 @@ final class LocalAgentRunner {
             }
             Object content = message.opt("content");
             if (content != null && content != JSONObject.NULL && !(content instanceof String)) throw fail(Code.CONFIG, "本机会话只接受文字和用户选择的图片。");
+            if (message.has("_localPdf")) {
+                JSONObject file = message.getJSONObject("_localPdf");
+                String data = file.getString("data");
+                if (!"user".equals(role) || call.hasImage || call.hasPdf || !message.has("_localDocumentCaption")
+                        || !data.startsWith("JVBERi0") || data.length() > 4 * ((LocalAgentAttachment.MAX_PDF_BYTES + 2) / 3))
+                    throw fail(Code.CONFIG, "PDF 附件无效或过大，请重新选择。");
+                imageBytesInJson += data.length();
+                call.hasPdf = true;
+            }
             if (message.has("_localImage")) {
                 JSONArray pages = LocalAgentImage.payloads(message);
-                if (!"user".equals(role) || call.hasImage || pages.length() < 1 || pages.length() > LocalAgentImage.MAX_ATTACHMENT_PAGES)
+                if (!"user".equals(role) || call.hasImage || call.hasPdf || pages.length() < 1 || pages.length() > LocalAgentImage.MAX_ATTACHMENT_PAGES)
                     throw fail(Code.CONFIG, "一次可附一组图片，最多 4 页。");
                 int total = 0;
                 for (int p = 0; p < pages.length(); p++) {
@@ -690,6 +699,29 @@ final class LocalAgentRunner {
         return message;
     }
 
+    private void addPdfPart(JSONArray parts, JSONObject message) throws JSONException {
+        JSONObject file = message.optJSONObject("_localPdf");
+        if (file == null) return;
+        String data = file.getString("data"), name = file.getString("name");
+        JSONObject part;
+        switch (config.provider) {
+        case ANTHROPIC:
+            part = new JSONObject().put("type", "document").put("title", name)
+                    .put("source", new JSONObject().put("type", "base64").put("media_type", "application/pdf").put("data", data));
+            break;
+        case GEMINI:
+            part = new JSONObject().put("inlineData", new JSONObject().put("mimeType", "application/pdf").put("data", data));
+            break;
+        case OPENAI_RESPONSES:
+            part = new JSONObject().put("type", "input_file").put("filename", name).put("file_data", "data:application/pdf;base64," + data);
+            break;
+        default:
+            part = new JSONObject().put("type", "file").put("file", new JSONObject().put("filename", name)
+                    .put("file_data", "data:application/pdf;base64," + data));
+        }
+        parts.put(part);
+    }
+
     private JSONObject modelRequest(JSONArray history, JSONArray definitions) throws JSONException, AgentException {
         if (config.provider == Provider.GEMINI) return geminiRequest(history, definitions);
         if (config.provider == Provider.OPENAI_RESPONSES) return responsesRequest(history, definitions);
@@ -700,7 +732,7 @@ final class LocalAgentRunner {
                 JSONObject original = history.getJSONObject(i), clean = new JSONObject();
                 for (String key : new String[]{"role", "content", "tool_calls", "tool_call_id"}) if (original.has(key)) clean.put(key, original.get(key));
                 JSONArray pages = LocalAgentImage.payloads(original);
-                if (pages.length() > 0) {
+                if (pages.length() > 0 || original.has("_localPdf")) {
                     JSONArray content = new JSONArray();
                     String text = original.optString("content", "");
                     if (!text.isEmpty()) content.put(new JSONObject().put("type", "text").put("text", text));
@@ -709,6 +741,7 @@ final class LocalAgentRunner {
                         content.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject()
                             .put("url", "data:" + image.getString("mimeType") + ";base64," + image.getString("data"))));
                     }
+                    addPdfPart(content, original);
                     clean.put("content", content);
                 }
                 wire.put(clean);
@@ -741,6 +774,7 @@ final class LocalAgentRunner {
                         blocks.put(new JSONObject().put("type", "image").put("source", new JSONObject().put("type", "base64")
                             .put("media_type", image.getString("mimeType")).put("data", image.getString("data"))));
                     }
+                    addPdfPart(blocks, message);
                     JSONArray calls = message.optJSONArray("tool_calls");
                     if (calls != null) for (int c = 0; c < calls.length(); c++) {
                         JSONObject item = calls.getJSONObject(c), function = item.getJSONObject("function");
@@ -814,6 +848,7 @@ final class LocalAgentRunner {
                     parts.put(new JSONObject().put("inlineData", new JSONObject()
                         .put("mimeType", image.getString("mimeType")).put("data", image.getString("data"))));
                 }
+                addPdfPart(parts, message);
             }
             if (parts.length() == 0) continue;
             String nativeRole = "assistant".equals(role) ? "model" : "user";
@@ -973,6 +1008,7 @@ final class LocalAgentRunner {
                 content.put(new JSONObject().put("type", "input_image")
                     .put("image_url", "data:" + image.getString("mimeType") + ";base64," + image.getString("data")));
             }
+            addPdfPart(content, message);
             if (content.length() > 0) input.put(new JSONObject().put("type", "message").put("role", role).put("content", content));
             JSONArray calls = message.optJSONArray("tool_calls");
             if (calls != null) for (int c = 0; c < calls.length(); c++) {
@@ -1100,6 +1136,9 @@ final class LocalAgentRunner {
                 String detail = status == 400 || status == 413 || status == 422 ? errorText(connection) : "";
                 if (rejectsContext(detail)) throw new AgentException(new Failure(Code.LIMIT,
                         "模型的上下文容量不足，已停止本轮。请减少所选资料或新建会话；原记录没有删除。", status), true);
+                if (call.hasPdf && (status == 400 || status == 415 || status == 422)) {
+                    throw new AgentException(new Failure(Code.HTTP, "接口未接收这份 PDF 原件（HTTP " + status + "）。可在「对话选项 → 设备工具 → 阅读 PDF」选页，或换用支持 PDF 的模型。", status));
+                }
                 if (call.hasImage && (status == 400 || status == 422) && rejectsVision(detail)) {
                     throw new AgentException(new Failure(Code.VISION_UNSUPPORTED, "所选模型或接口不支持图片输入，请选择支持视觉的模型。", status));
                 }
@@ -1160,6 +1199,9 @@ final class LocalAgentRunner {
                     : response.errorText.toLowerCase(java.util.Locale.ROOT);
             if (rejectsContext(detail)) throw new AgentException(new Failure(Code.LIMIT,
                     "模型的上下文容量不足，已停止本轮。请减少所选资料或新建会话；原记录没有删除。", status), true);
+            if (call.hasPdf && (status == 400 || status == 415 || status == 422)) {
+                throw new AgentException(new Failure(Code.HTTP, "接口未接收这份 PDF 原件（HTTP " + status + "）。可在「对话选项 → 设备工具 → 阅读 PDF」选页，或换用支持 PDF 的模型。", status));
+            }
             if (call.hasImage && (status == 400 || status == 422) && rejectsVision(detail)) {
                 throw new AgentException(new Failure(Code.VISION_UNSUPPORTED, "所选模型或接口不支持图片输入，请选择支持视觉的模型。", status));
             }

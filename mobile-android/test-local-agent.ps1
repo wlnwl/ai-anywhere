@@ -25,7 +25,7 @@ $sources = @(
     'src/local/ai/anywhere/MikaTaskHistory.java', 'src/local/ai/anywhere/MikaTaskQuery.java', 'src/local/ai/anywhere/MikaTaskTurn.java',
     'src/local/ai/anywhere/MikaTaskConsent.java', 'src/local/ai/anywhere/MikaTaskScope.java', 'tests/MikaTaskToolsTest.java',
     'src/local/ai/anywhere/LocalAgentRunner.java', 'src/local/ai/anywhere/LocalAgentCredentials.java',
-    'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java', 'src/local/ai/anywhere/LocalAgentSystemScreen.java',
+    'src/local/ai/anywhere/LocalAgentImage.java', 'src/local/ai/anywhere/LocalAgentAttachment.java', 'src/local/ai/anywhere/LocalAgentToolCatalog.java', 'src/local/ai/anywhere/LocalAgentSystemScreen.java',
     'src/local/ai/anywhere/LocalAgentOrganizer.java', 'src/local/ai/anywhere/LocalAgentAlarmOptions.java',
     'src/local/ai/anywhere/LocalAgentCheckpoint.java',
     'src/local/ai/anywhere/LocalAgentTaskCenter.java',
@@ -38,7 +38,7 @@ $sources = @(
     'tests/LocalAgentRunnerTest.java', 'tests/LocalAgentCredentialsTest.java', 'tests/LocalAgentImageTest.java',
     'tests/LocalAgentToolCatalogTest.java', 'tests/LocalAgentCheckpointTest.java', 'tests/LocalAgentTaskCenterTest.java', 'tests/LocalAgentQueueTest.java', 'tests/LocalAgentContextTest.java'
 ) | ForEach-Object { Join-Path $PSScriptRoot $_ }
-& (Join-Path $JavaHome 'bin/javac.exe') -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$jsonJar;$AndroidJar" -d $testOutput @sources
+& (Join-Path $JavaHome 'bin/javac.exe') -encoding UTF-8 -source 8 -target 8 -Xlint:-options -sourcepath (Join-Path $PSScriptRoot "src") -classpath "$jsonJar;$AndroidJar;$PSScriptRoot/libs/zxing-core-3.5.3.jar" -d $testOutput @sources
 if ($LASTEXITCODE -ne 0) { throw 'Local Agent test compilation failed.' }
 foreach ($test in @('PhonePerformanceTrendTest', 'PhoneChatDiagnosticsTest', 'MikaClockRequestTest', 'MikaTaskToolsTest', 'LocalAgentRunnerTest', 'LocalAgentCredentialsTest', 'LocalAgentImageTest', 'LocalAgentToolCatalogTest', 'LocalAgentCheckpointTest', 'LocalAgentTaskCenterTest', 'LocalAgentQueueTest', 'LocalAgentContextTest', 'LocalAgentHistoryReadTest', 'LocalAgentTokenUsageTest', 'LocalAgentModelCatalogTest', 'LocalAgentModelProbeTest')) {
     & (Join-Path $JavaHome 'bin/java.exe') "-Djava.io.tmpdir=$temporary" -cp "$testOutput;$jsonJar;$AndroidJar" "local.ai.anywhere.$test"

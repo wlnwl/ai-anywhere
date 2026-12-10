@@ -27,7 +27,7 @@ final class LocalAgentPdfUi {
         Thread thread = new Thread(action, "local-agent-pdf-render"); thread.setDaemon(true); return thread;
     });
     private final MainActivity activity;
-    private final Consumer<LocalAgentImage.Attachment> picked;
+    private final Consumer<LocalAgentAttachment> picked;
     private final TreeMap<Integer, LocalAgentImage.Image> selection = new TreeMap<>();
     private boolean picking;
     private DialogUi.Sheet sheet;
@@ -40,7 +40,7 @@ final class LocalAgentPdfUi {
     private Button previous, next, jump, selectPage;
     private int currentPage;
     private Read task;
-    LocalAgentPdfUi(MainActivity activity, Consumer<LocalAgentImage.Attachment> picked) { this.activity = activity; this.picked = picked; }
+    LocalAgentPdfUi(MainActivity activity, Consumer<LocalAgentAttachment> picked) { this.activity = activity; this.picked = picked; }
     void open() {
         close(); picking = true;
         try { activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), PICK_PDF); }
@@ -51,7 +51,11 @@ final class LocalAgentPdfUi {
         if (!picking) return true;
         picking = false;
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) { activity.notice("已取消选择 PDF，草稿未改变。"); return true; }
-        show(); load(data.getData()); return true;
+        openSelected(data.getData()); return true;
+    }
+    void openSelected(Uri uri) {
+        close();
+        show(); load(uri);
     }
     void close() {
         picking = false;
@@ -93,21 +97,21 @@ final class LocalAgentPdfUi {
         else {
             TreeMap<Integer, LocalAgentImage.Image> proposed = new TreeMap<>(selection);
             proposed.put(currentPage, rendered);
-            try { new LocalAgentImage.Attachment(proposed); }
+            try { new LocalAgentAttachment(proposed); }
             catch (IllegalArgumentException limit) { sheet.setError(limit.getMessage()); return; }
             selection.put(currentPage, rendered);
         }
         sheet.setError(null); updateSelection();
     }
     private void updateSelection() {
-        String pages = selection.isEmpty() ? "" : new LocalAgentImage.Attachment(selection).pageNumbers;
+        String pages = selection.isEmpty() ? "" : new LocalAgentAttachment(selection).pageNumbers;
         selectionLabel.setText(pages.isEmpty() ? "" : "已选第 " + pages + " 页");
         selectionLabel.setVisibility(pages.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
         selectPage.setText(selection.containsKey(currentPage) ? "取消选中当前页" : "选中当前页");
         sheet.setPrimary(selection.isEmpty() ? "将此页加入草稿" : "将选中页加入草稿", () -> {
             if (task != null || (selection.isEmpty() && rendered == null)) return;
             if (selection.isEmpty()) selection.put(currentPage, rendered);
-            LocalAgentImage.Attachment attachment = new LocalAgentImage.Attachment(selection);
+            LocalAgentAttachment attachment = new LocalAgentAttachment(selection);
             close(); if (picked != null) picked.accept(attachment);
         });
     }

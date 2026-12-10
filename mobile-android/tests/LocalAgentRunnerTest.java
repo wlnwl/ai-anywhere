@@ -77,6 +77,7 @@ public final class LocalAgentRunnerTest {
         gemini();
         responses();
         vision();
+        documentAttachments();
         checkpointRecovery();
         checkpointInterruptedTool();
         checkpointWriteFailures();
@@ -1393,6 +1394,97 @@ public final class LocalAgentRunnerTest {
         }
     }
 
+    private static byte[] longPdf() {
+        // Six valid pages and a large content stream exercise the whole-file path and its separate wire budget.
+        StringBuilder pdf = new StringBuilder("%PDF-1.4\n");
+        List<String> objects = new ArrayList<>();
+        objects.add("<< /Type /Catalog /Pages 2 0 R >>");
+        objects.add("<< /Type /Pages /Count 6 /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>");
+        for (int i = 0; i < 6; i++) objects.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 9 0 R >>");
+        String commands = "%" + repeat('x', 800_000) + "\n0 0 10 10 re f\n";
+        objects.add("<< /Length " + commands.length() + " >>\nstream\n" + commands + "endstream");
+        List<Integer> offsets = new ArrayList<>();
+        for (String object : objects) {
+            offsets.add(pdf.length());
+            pdf.append(offsets.size()).append(" 0 obj\n").append(object).append("\nendobj\n");
+        }
+        int xref = pdf.length();
+        pdf.append("xref\n0 10\n0000000000 65535 f \n");
+        for (int offset : offsets) pdf.append(String.format(java.util.Locale.ROOT, "%010d 00000 n \n", offset));
+        pdf.append("trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        return pdf.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static void documentAttachments() throws Exception {
+        byte[] original = longPdf();
+        String pdfName = "六页原件.pdf", docName = "报价单.docx", privateText = "DOC_BODY_ONLY_IN_THIS_REQUEST_3459";
+        String encoded = java.util.Base64.getEncoder().encodeToString(original);
+        JSONArray pdf = user("检查六页");
+        new LocalAgentAttachment(pdfName, original).attach(pdf.getJSONObject(0));
+        JSONArray document = user("总结报价");
+        new LocalAgentAttachment(docName, privateText).attach(document.getJSONObject(0));
+        for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, RESPONSES, ANTHROPIC, GEMINI}) {
+            String who = config.provider.name();
+            try (Fixture server = new Fixture((exchange, request, index) -> {
+                check(!request.toString().contains("_local"), who + " excludes internal attachment keys");
+                if (index == 0) {
+                    JSONArray parts;
+                    if (config == GEMINI) parts = request.getJSONArray("contents").getJSONObject(0).getJSONArray("parts");
+                    else if (config == RESPONSES) parts = request.getJSONArray("input").getJSONObject(0).getJSONArray("content");
+                    else parts = request.getJSONArray("messages").getJSONObject(config == CONFIG ? 1 : 0).getJSONArray("content");
+                    check(parts.length() == 2 && parts.getJSONObject(0).getString("text").contains("检查六页"), who + " receives file and user prompt together");
+                    JSONObject part = parts.getJSONObject(1);
+                    String data;
+                    if (config == ANTHROPIC) {
+                        JSONObject source = part.getJSONObject("source");
+                        check("document".equals(part.getString("type")) && pdfName.equals(part.getString("title"))
+                                && "base64".equals(source.getString("type")) && "application/pdf".equals(source.getString("media_type")), who + " document source");
+                        data = source.getString("data");
+                    } else if (config == GEMINI) {
+                        JSONObject inline = part.getJSONObject("inlineData");
+                        check("application/pdf".equals(inline.getString("mimeType")), who + " inlineData MIME");
+                        data = inline.getString("data");
+                    } else {
+                        check((config == RESPONSES ? "input_file" : "file").equals(part.getString("type")), who + " native file part");
+                        JSONObject file = config == RESPONSES ? part : part.getJSONObject("file");
+                        String url = file.getString("file_data");
+                        String prefix = "data:application/pdf;base64,";
+                        check(pdfName.equals(file.getString("filename")) && url.startsWith(prefix), who + " filename and MIME");
+                        data = url.substring(prefix.length());
+                    }
+                    check(Arrays.equals(original, java.util.Base64.getDecoder().decode(data)), who + " preserves every PDF byte");
+                } else if (index == 1) {
+                    check(request.toString().contains(privateText) && request.toString().contains(docName), who + " current text attachment body and filename");
+                    check(!request.toString().contains(encoded), who + " new turn omits prior PDF bytes");
+                } else {
+                    check(request.toString().contains(docName) && request.toString().contains(pdfName), who + " subsequent history retains both captions");
+                    check(!request.toString().contains(privateText) && !request.toString().contains(encoded), who + " subsequent requests omit attachment contents");
+                }
+                reply(exchange, providerFinal(config, "已阅读"));
+            })) {
+                JSONArray turn = pdf;
+                for (int index = 0; index < 3; index++) {
+                    Capture capture = new Capture();
+                    server.runner(config, new Tools(), 5000, 15000).run(turn, capture);
+                    capture.await(); server.checkErrors();
+                    check(capture.result != null && capture.error == null, who + " attachment turn " + index + " succeeds");
+                    turn = LocalAgentImage.forStorage(capture.result.messages);
+                    if (index == 0) turn.put(document.getJSONObject(0));
+                    else if (index == 1) turn.put(user("下一条纯文本问题").getJSONObject(0));
+                }
+                check(server.requests.get() == 3, who + " sends exactly one request per turn");
+            }
+            try (Fixture server = new Fixture((exchange, request, index) -> send(exchange, 400, "application/json",
+                    "{\"error\":{\"message\":\"This model does not support PDF file input.\"}}"))) {
+                Capture capture = new Capture();
+                server.runner(config, new Tools(), 5000, 15000).run(pdf, capture);
+                capture.await(); server.checkErrors();
+                check(capture.error != null && capture.error.message.contains("PDF") && server.requests.get() == 1,
+                        who + " explains explicit PDF refusal without dropping the file and retrying");
+            }
+        }
+    }
+
     private static void vision() throws Exception {
         BufferedImage pixels = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_RGB);
         Random noise = new Random(42);
@@ -1408,7 +1500,7 @@ public final class LocalAgentRunnerTest {
         selected.put(6, new LocalAgentImage.Image(secondPage.toByteArray(), 64, 64));
         selected.put(0, image);
         JSONArray pages = user("对比这两页");
-        new LocalAgentImage.Attachment(selected).attach(pages.getJSONObject(0));
+        new LocalAgentAttachment(selected).attach(pages.getJSONObject(0));
         String secondData = java.util.Base64.getEncoder().encodeToString(secondPage.toByteArray());
         for (LocalAgentRunner.Config config : new LocalAgentRunner.Config[]{CONFIG, ANTHROPIC, GEMINI, RESPONSES}) {
             try (Fixture server = new Fixture((exchange, request, index) -> {

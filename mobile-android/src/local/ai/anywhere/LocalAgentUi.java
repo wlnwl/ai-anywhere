@@ -34,7 +34,7 @@ import org.json.JSONObject;
 final class LocalAgentUi {
     private static final String KNOWLEDGE_MARKER = "【当前对话主动选用的本机技能与知识】\n";
     private static final String MEMORY_MARKER = "【当前对话主动选用的本机记忆与资料】\n";
-    private static final int PICK_IMAGE = 0x2731;
+    private static final int PICK_IMAGE = 0x2731, PICK_ATTACHMENT = 0x2733;
     private final MainActivity activity;
     private final SharedPreferences store;
     private final LocalAgentCredentials credentials;
@@ -68,13 +68,13 @@ final class LocalAgentUi {
     private LinearLayout recoveryPanel;
     private TextView recoveryText;
     private Button continueTask, copyTask, abandonTask;
-    private Button send, stop, modelButton;
-    private LinearLayout imageRow;
+    private Button send, stop, modelButton, attachButton, removeAttachment;
+    private LinearLayout attachmentRow;
     private ImageView imagePreview;
-    private TextView imageLabel;
-    private LocalAgentImage.Attachment selectedImage;
-    private ImageRead imageRead;
-    private String imagePickerSession;
+    private TextView attachmentLabel;
+    private LocalAgentAttachment selectedAttachment;
+    private AttachmentRead attachmentRead;
+    private String attachmentPickerSession;
     private JSONObject session;
     private String sessionId = "";
     private String deletingSession = "";
@@ -112,7 +112,7 @@ final class LocalAgentUi {
             public boolean visible(){return dialog!=null && dialog.isShowing() && activity.foreground && !sessionId.equals(deletingSession);}
             public boolean running(){return running;}
             public boolean blocked(){return sessionId.equals(deletingSession) || recovery!=null || recoveryReadFailed || center.isRunning(sessionId);}
-            public boolean hasAttachment(){return selectedImage!=null || imageRead!=null;}
+            public boolean hasAttachment(){return selectedAttachment!=null || attachmentRead!=null;}
             public String draft(){return input==null?"":input.getText().toString();}
             public long draftRevision(){return draftRevision;}
             public void clearDraft(long revision){if(input!=null && draftRevision==revision)input.setText("");}
@@ -142,13 +142,13 @@ final class LocalAgentUi {
     void openLinuxCommand(String command) {open(); if(dialog!=null && !sessionId.isEmpty())activity.workspaces.linux.open("local:"+sessionId,command);}
     void openWithDraft(String text) {openResearchDraft(text,null);}
     void openFollowupDraft(String text,Runnable accepted) { openDraft(text,null,accepted); }
-    void openResearchDraft(String text, LocalAgentImage.Attachment attachment) {openDraft(text,attachment,null);}
-    private void openDraft(String text, LocalAgentImage.Attachment attachment, Runnable accepted) {
+    void openResearchDraft(String text, LocalAgentAttachment attachment) {openDraft(text,attachment,null);}
+    private void openDraft(String text, LocalAgentAttachment attachment, Runnable accepted) {
         if (text == null || text.trim().isEmpty()) { open(); return; }
         Runnable accept = () -> {
             stopRun(false); save(); dismissChat(); load("");
             put(session, "draft", text); save(); showChat();
-            if(attachment!=null)showImage(attachment);
+            if(attachment!=null)showAttachment(attachment);
             if(accepted!=null)accepted.run();
         };
         if (!running) { accept.run(); return; }
@@ -163,8 +163,8 @@ final class LocalAgentUi {
         if (goal == null) return;
         open();
         if (taskCenterGoal(goal)) { openTaskCenter(); return; }
-        if (selectedImage != null || imageRead != null) {
-            banner("当前本机对话还有图片或 PDF 草稿。请先发送或移除附件，再从原对话重试手机任务；原目标和附件都已保留。", false);
+        if (selectedAttachment != null || attachmentRead != null) {
+            banner("当前本机对话还有附件草稿。请先发送或移除附件，再从原对话重试手机任务；原目标和附件都已保留。", false);
             return;
         }
         Runnable execute = () -> {
@@ -248,19 +248,26 @@ final class LocalAgentUi {
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         stop = pill("停止当前任务", () -> stopRun(true));
         panel.addView(stop);
-        imageRow = new LinearLayout(activity); imageRow.setGravity(Gravity.CENTER_VERTICAL);
+        attachmentRow = new LinearLayout(activity); attachmentRow.setGravity(Gravity.CENTER_VERTICAL);
         imagePreview = new ImageView(activity); imagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
         imagePreview.setContentDescription("本次选中的图片预览");
-        imageRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        imageLabel = text("", 12, palette.muted); imageRow.addView(imageLabel, new LinearLayout.LayoutParams(0, -2, 1f));
-        imageRow.addView(pill("移除图片", () -> { draftRevision++; clearImage(); updateModelLabel(); }));
+        attachmentRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        attachmentLabel = text("", 12, palette.muted); attachmentRow.addView(attachmentLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        removeAttachment = pill("移除附件", () -> { draftRevision++; clearAttachment(); updateModelLabel(); });
+        attachmentRow.addView(removeAttachment);
         LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.topMargin = dp(4); attLp.bottomMargin = dp(6);
-        panel.addView(imageRow, attLp);
-        imageRow.setVisibility(View.GONE);
+        panel.addView(attachmentRow, attLp);
+        attachmentRow.setVisibility(View.GONE);
         LinearLayout composer = new LinearLayout(activity);
         composer.setGravity(Gravity.BOTTOM);
-        composer.setPadding(dp(12), dp(6), dp(6), dp(6));
+        composer.setPadding(dp(5), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);
+        attachButton = pill("＋", () -> pickAttachment(false));
+        attachButton.setTextSize(22);
+        attachButton.setPadding(0, 0, 0, 0);
+        attachButton.setContentDescription("添加图片或文件");
+        attachButton.setTooltipText("添加图片或文件");
+        composer.addView(attachButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
         input = new EditText(activity);
         input.setTextColor(palette.text); input.setHintTextColor(palette.tertiary); input.setTextSize(16);
         input.setHint("问这部手机，或告诉 Agent 要做什么…");
@@ -288,7 +295,7 @@ final class LocalAgentUi {
         input.setOnFocusChangeListener((view, focused) -> ChatSurfaceUi.styleComposerCard(activity, composer, palette, focused));
         dialog.setOnDismissListener(ignored -> {
             stopRun(false);
-            clearImage(); history = LocalAgentImage.forStorage(history); save();
+            clearAttachment(); history = LocalAgentImage.forStorage(history); save();
             closeSheets();
             dialog = null; input = null; rows = null; scroll = null; status = null;
         });
@@ -338,7 +345,7 @@ final class LocalAgentUi {
         String goal = LocalAgentPhoneTask.goal(draft);
         String text = taskText(draft);
         if (taskCenterGoal(goal)) { openTaskCenter(); return; }
-        if (goal != null && (selectedImage != null || imageRead != null)) {
+        if (goal != null && (selectedAttachment != null || attachmentRead != null)) {
             banner("手机任务快捷命令只执行文字目标。请先发送或移除当前附件，草稿与附件已保留。", false); return;
         }
         if (goal != null && queueUi.queueing()) { queueUi.enqueueDraft(); return; }
@@ -352,7 +359,7 @@ final class LocalAgentUi {
             if (!shown) { addRow("status", notice); save(); render(); }
         }
         LocalAgentPhoneTask clock = LocalAgentPhoneTask.clock(text);
-        if (clock != null && selectedImage == null && imageRead == null) {
+        if (clock != null && selectedAttachment == null && attachmentRead == null) {
             try {
                 if (goal != null || credentials.load() == null) { previewPhoneClock(clock, draft); return; }
             } catch (Exception unavailable) { banner("模型配置无法读取，尚未执行时钟操作。草稿已保留。", true); return; }
@@ -368,7 +375,7 @@ final class LocalAgentUi {
         String appName = LocalAgentPhoneTask.appName(text);
         if (appName != null && (goal != null || text.startsWith("打开应用"))) { openPhoneApp(appName, draft); return; }
         if(queueUi.queueing()){queueUi.enqueueDraft();return;}
-        startMessage(draft,selectedImage,null);
+        startMessage(draft,selectedAttachment,null);
     }
     static PhoneChatDiagnostics.Kind nativeKind(String text) {
         if (LocalAgentReadinessUi.matches(text)) return null;
@@ -376,7 +383,7 @@ final class LocalAgentUi {
         PhoneChatDiagnostics.Kind kind = PhoneChatDiagnostics.match(text);
         return kind == PhoneChatDiagnostics.Kind.NETWORK || !ChatDiagnosticSession.matches(text) ? kind : null;
     }
-    private boolean startMessage(String draft,LocalAgentImage.Attachment attachment,LocalAgentQueue.Claim claim) {
+    private boolean startMessage(String draft,LocalAgentAttachment attachment,LocalAgentQueue.Claim claim) {
         if(NativeWorkspaces.matches(draft)) {banner("请从当前对话打开本机工具，草稿已保留。",false);return false;}
         if (PhoneWebSearch.recognizes(draft)) {
             banner("网页搜索不从自动任务或队列开始。请在当前输入框亲自发送，原目标保留。", false); return false;
@@ -397,9 +404,9 @@ final class LocalAgentUi {
         if (center.isRunning(sessionId)) { banner("这项任务仍在处理或停止收尾，请稍后再发送。", false); return false; }
         if (recovery != null || recoveryReadFailed) { banner("请先继续或放弃上次任务。新草稿会保留。", false); updateControls(); return false; }
         String text = draft.isEmpty() && attachment != null ? "请查看我选择的" + attachment.label() + "。" : taskText(draft);
-        if (text.isEmpty() || (claim==null && imageRead != null)) return false;
-        if (attachment != null && LocalAgentReadinessUi.matches(text)) { banner("手机 Agent 自检只读取本机配置。请先移除图片后发送，草稿和附件已保留。", false); return false; }
-        if (attachment != null && PhonePerformanceQuery.explicit(text) != null) { banner("性能复查命令只读取本机状态。请先移除图片后再发送，草稿与附件已保留。", false); return false; }
+        if (text.isEmpty() || (claim==null && attachmentRead != null)) return false;
+        if (attachment != null && LocalAgentReadinessUi.matches(text)) { banner("手机 Agent 自检只读取本机配置。请先移除附件后发送，草稿和附件已保留。", false); return false; }
+        if (attachment != null && PhonePerformanceQuery.explicit(text) != null) { banner("性能复查命令只读取本机状态。请先移除附件后再发送，草稿与附件已保留。", false); return false; }
         boolean mayReadLocally = attachment == null && (claim == null || claim.item.provider.equals("LOCAL"));
         boolean readiness = mayReadLocally && LocalAgentReadinessUi.matches(text);
         String appKeyword = mayReadLocally ? LocalAgentAppQuery.keyword(text) : null;
@@ -423,8 +430,9 @@ final class LocalAgentUi {
         if (!localRead) {
             try {
                 LocalAgentCredentials.Snapshot models = selectedModels == null ? credentials.snapshot() : selectedModels;
-                LocalAgentCredentials.Profile profile = attachment == null ? models.active() : models.vision();
-                if (attachment != null && profile == null) {
+                boolean visual = attachment != null && attachment.usesVision();
+                LocalAgentCredentials.Profile profile = visual ? models.vision() : models.active();
+                if (visual && profile == null) {
                     banner(visionUnavailable(models) + "。草稿和附件已保留。", false);
                     return false;
                 }
@@ -474,13 +482,13 @@ final class LocalAgentUi {
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
-        addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，图片不保存到聊天记录】"));
+        addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，附件不保存到聊天记录】"));
         if (readiness) put(transcript.optJSONObject(transcript.length() - 1), "agentReadiness", true);
         if ("新对话".equals(session.optString("title"))) {
             put(session, "title", text.substring(0, Math.min(32, text.length())));
             conversationHeading.setText(session.optString("title"));
         }
-        if(claim==null){input.setText("");clearImage();}
+        if(claim==null){input.setText("");clearAttachment();}
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
@@ -522,7 +530,7 @@ final class LocalAgentUi {
         return true;
     }
 
-    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentImage.Attachment attachment, long submittedRevision,LocalAgentQueue.Claim claim,String receipt) {
+    private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentAttachment attachment, long submittedRevision,LocalAgentQueue.Claim claim,String receipt) {
         return new LocalAgentRunner.Listener() {
                 public void onUsage(LocalAgentRunner.Provider provider, String model, LocalAgentTokenUsage usage) {
                     try {
@@ -603,16 +611,16 @@ final class LocalAgentUi {
         } else banner("结果已显示，但聊天保存失败。恢复记录已保留。", true);
         if(recorded)queueUi.completed(claim,sessionId);else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
-    private void failed(String reason, String original, LocalAgentImage.Attachment attachment, long submittedRevision, LocalAgentRunner.Code code) {
+    private void failed(String reason, String original, LocalAgentAttachment attachment, long submittedRevision, LocalAgentRunner.Code code) {
         tools.endTurn();
         refreshRecovery();
         boolean restore = recovery == null && !recoveryReadFailed && activity.foreground && input != null && draftRevision == submittedRevision
-                && input.getText().toString().isEmpty() && selectedImage == null && imageRead == null;
+                && input.getText().toString().isEmpty() && selectedAttachment == null && attachmentRead == null;
         running = false; call = null; sampling = null;
         JSONObject error = row("error", reason);
         if (LocalAgentNetworkUi.isNetworkFailure(code)) put(error, "networkCheck", true);
         transcript.put(error); put(session, "pending", false);
-        if (restore) { input.setText(original); if (attachment != null) showImage(attachment); }
+        if (restore) { input.setText(original); if (attachment != null) showAttachment(attachment); }
         save(); render(); updateControls(); banner(recovery != null || recoveryReadFailed ? "任务已中断，请检查恢复记录。" : "这次任务没有完成，草稿已保留。", true);
     }
     private void stopRun(boolean explicit) {
@@ -668,7 +676,7 @@ final class LocalAgentUi {
     }
     private void copyTask() {
         if (recovery == null || input == null || running) return;
-        if (input.getText().toString().trim().isEmpty() && selectedImage == null) { fill(recovery.userText); return; }
+        if (input.getText().toString().trim().isEmpty() && selectedAttachment == null) { fill(recovery.userText); return; }
         DialogUi.Sheet confirm = sheet("恢复任务", "替换当前草稿？", "原问题只会填入输入框，不会自动发送。当前草稿文字会被替换。");
         String owner = sessionId; String question = recovery.userText;
         confirm.setPrimary("替换草稿", () -> { confirm.dismiss(); if (owner.equals(sessionId) && input != null) fill(question); });
@@ -840,7 +848,7 @@ final class LocalAgentUi {
         if (running || center.isRunning(sessionId) || recovery != null || recoveryReadFailed) {
             banner("请先结束、继续或放弃当前任务，再执行新的手机操作。草稿已保留。", false); return false;
         }
-        if (selectedImage != null || imageRead != null) {
+        if (selectedAttachment != null || attachmentRead != null) {
             banner("这个手机操作不使用附件，请先发送或移除附件。草稿与附件已保留。", false); return false;
         }
         queueUi.pause(); return true;
@@ -914,7 +922,7 @@ final class LocalAgentUi {
         addChatOption(options, "设备工具", null, this::openTools);
         addChatOption(options, "技能与知识", selectedSkills.isEmpty() ? null : "已选 " + selectedSkills.size() + " 项", this::openSkills);
         addChatOption(options, "记忆与资料", selectedMemory.isEmpty() ? null : "已选 " + selectedMemory.size() + " 项", this::openMemory);
-        addChatOption(options, "选择图片", null, this::pickImage);
+        addChatOption(options, "选择图片", null, () -> pickAttachment(true));
         options.setSecondary("关闭", options::dismiss);
         options.show();
     }
@@ -944,16 +952,17 @@ final class LocalAgentUi {
             LocalAgentCredentials.Profile profile = models.active();
             modelButton.setText(profile == null ? "选用模型" : profile.name);
             modelButton.setContentDescription(profile == null ? "选用模型" : "模型设置，" + profile.name + "，" + profile.config.model);
-            if (selectedImage != null) {
-                LocalAgentCredentials.Profile visual = models.vision();
-                String destination = visual == null ? visionUnavailable(models) : "图片模型 · " + visual.name + "（" + visual.config.model + "）";
-                LocalAgentImage.Image first = selectedImage.images.get(0);
-                String selection = selectedImage.pageNumbers.isEmpty() ? first.width + " × " + first.height : selectedImage.label();
-                imageLabel.setText(selection + "\n" + destination);
+            if (selectedAttachment != null) {
+                boolean visual = selectedAttachment.usesVision();
+                LocalAgentCredentials.Profile recipient = visual ? models.vision() : profile;
+                String destination = recipient != null
+                        ? (visual ? "图片模型 · " : "文字模型 · ") + recipient.name + "（" + recipient.config.model + "）"
+                        : visual ? visionUnavailable(models) : "请先选用模型";
+                attachmentLabel.setText(selectedAttachment.description() + "\n" + destination);
             }
             if (transcript.length() == 0 && rows != null) render();
         } catch (Exception error) {
-            if (selectedImage != null) imageLabel.setText(selectedImage.label() + "\n无法读取图片模型配置");
+            if (selectedAttachment != null) attachmentLabel.setText(selectedAttachment.label() + "\n无法读取模型配置");
             modelButton.setText("重新配置模型");
             modelButton.setContentDescription("重新配置模型");
             banner("模型凭据暂不可读，请重新配置。", true);
@@ -1034,8 +1043,8 @@ final class LocalAgentUi {
         });
     }
     private boolean protectAttachment(DialogUi.Sheet from) {
-        if (selectedImage == null && imageRead == null) return false;
-        DialogUi.Sheet info = sheet("保留草稿", "当前草稿有图片", "请先发送或移除图片后切换对话。文字草稿会保留，图片不会自动发送或保存到磁盘。");
+        if (selectedAttachment == null && attachmentRead == null) return false;
+        DialogUi.Sheet info = sheet("保留草稿", "当前草稿有附件", "请先发送或移除附件后切换对话。文字草稿会保留。");
         info.setPrimary("返回当前草稿", () -> { info.dismiss(); from.dismiss(); }); info.show(); return true;
     }
     private void switchToTask(LocalAgentTaskCenter.Entry entry, DialogUi.Sheet from) {
@@ -1212,9 +1221,10 @@ final class LocalAgentUi {
         if (send == null || input == null) return;
         boolean active = center.isRunning(sessionId);
         boolean adding=queueUi.queueing();
-        boolean enabled = adding ? imageRead==null && selectedImage==null && !input.getText().toString().trim().isEmpty()
-                : !running && !active && recovery == null && !recoveryReadFailed && imageRead == null && (selectedImage != null || !input.getText().toString().trim().isEmpty());
+        boolean enabled = adding ? attachmentRead==null && selectedAttachment==null && !input.getText().toString().trim().isEmpty()
+                : !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null && (selectedAttachment != null || !input.getText().toString().trim().isEmpty());
         enabled=enabled && !sessionId.equals(deletingSession);
+        attachButton.setEnabled(!adding && !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null);
         send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
         send.setContentDescription(adding?"加入待办队列":"发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
         recoveryPanel.setVisibility(!running && (active || recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
@@ -1252,7 +1262,7 @@ final class LocalAgentUi {
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
     private void closeSheets() { activity.phoneWebSearch.cancelOwner(dialog); activity.wechatMessages.cancelOwner(dialog); readinessUi.close(); fileShareUi.close(); if(textPreview!=null)textPreview.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
-    private void dismissChat() { clearImage(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
+    private void dismissChat() { clearAttachment(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); readinessUi.pause(); fileShareUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
     void resume() { tools.onResume(); readinessUi.resume(); fileShareUi.resume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
@@ -1265,60 +1275,90 @@ final class LocalAgentUi {
         if (textPreview != null && textPreview.onActivityResult(request, result, data)) return true;
         if (networkUi.onActivityResult(request, result, data)) return true;
         if (pdf != null && pdf.onActivityResult(request, result, data)) return true;
-        if (request != PICK_IMAGE) return tools.onActivityResult(request, result, data);
-        String owner = imagePickerSession; imagePickerSession = null;
+        if (request != PICK_IMAGE && request != PICK_ATTACHMENT) return tools.onActivityResult(request, result, data);
+        String owner = attachmentPickerSession;
+        attachmentPickerSession = null;
         if (result != android.app.Activity.RESULT_OK || data == null || data.getData() == null || dialog == null || !sessionId.equals(owner)) return true;
-        if (imageRead != null) imageRead.cancel();
-        ImageRead task = new ImageRead(); imageRead = task; updateControls(); banner("正在处理所选图片…", false);
+        if (attachmentRead != null) attachmentRead.cancel();
+        AttachmentRead task = new AttachmentRead();
+        attachmentRead = task;
+        updateControls();
+        banner("正在读取附件…", false);
+        android.net.Uri uri = data.getData();
         task.thread = new Thread(() -> {
             try {
-                LocalAgentImage.Image image = LocalAgentImage.read(activity.getApplicationContext(), data.getData(), task);
+                LocalAgentAttachment attachment = request == PICK_IMAGE
+                        ? new LocalAgentAttachment("", LocalAgentImage.read(activity, uri, task))
+                        : LocalAgentPickedFile.read(activity, uri, task);
                 activity.syncHandler.post(() -> {
-                    if (imageRead != task || task.isCancelled() || dialog == null || !sessionId.equals(owner)) return;
-                    imageRead = null; showImage(image);
+                    if (attachmentRead != task || task.isCancelled() || dialog == null || !sessionId.equals(owner)) return;
+                    attachmentRead = null;
+                    if (attachment == null) {
+                        banner("整份 PDF 超过当前附件上限，请选择需要发送的页面。", false);
+                        updateControls();
+                        openPdf(uri);
+                    } else showAttachment(attachment);
                 });
             } catch (Exception error) {
-                activity.syncHandler.post(() -> { if (imageRead == task) { imageRead = null; updateControls(); banner("这张图片无法读取或超过限制，请重新选择。", true); } });
+                activity.syncHandler.post(() -> {
+                    if (attachmentRead != task) return;
+                    attachmentRead = null;
+                    updateControls();
+                    String reason = error instanceof java.io.IOException ? error.getMessage() : null;
+                    banner(reason == null || reason.isEmpty() ? "附件读取失败，请重新选择。" : reason, true);
+                });
             }
-        }, "local-agent-image");
-        task.thread.start(); return true;
+        }, "local-agent-attachment");
+        task.thread.start();
+        return true;
     }
-    private void pickImage() {
-        if (dialog == null) return;
+    private void pickAttachment(boolean imagesOnly) {
+        if (dialog == null || attachmentRead != null) return;
         draftRevision++;
-        imagePickerSession = sessionId;
-        try { activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_IMAGE); }
-        catch (ActivityNotFoundException | SecurityException error) { imagePickerSession = null; banner("系统图片选择器不可用。", true); }
+        attachmentPickerSession = sessionId;
+        // Some Android document providers label Word and TXT as generic binary data.
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(imagesOnly ? "image/*" : "*/*");
+        try { activity.startActivityForResult(intent, imagesOnly ? PICK_IMAGE : PICK_ATTACHMENT); }
+        catch (ActivityNotFoundException | SecurityException error) {
+            attachmentPickerSession = null;
+            banner("系统文件选择器不可用。", true);
+        }
     }
-    private void openPdf() {
+    private void openPdf() { openPdf(null); }
+    private void openPdf(android.net.Uri selected) {
         if (dialog == null) return;
         draftRevision++;
         Dialog owner = dialog; String id = sessionId;
         if (pdf != null) pdf.close();
-        pdf = new LocalAgentPdfUi(activity, image -> {
+        pdf = new LocalAgentPdfUi(activity, attachment -> {
             if (dialog != owner || !id.equals(sessionId)) return;
-            clearImage(); showImage(image);
+            clearAttachment(); showAttachment(attachment);
         });
-        pdf.open();
+        if (selected == null) pdf.open();
+        else pdf.openSelected(selected);
     }
-    private void showImage(LocalAgentImage.Image image) {
-        showImage(new LocalAgentImage.Attachment(image));
-    }
-    private void showImage(LocalAgentImage.Attachment attachment) {
-        selectedImage = attachment;
-        LocalAgentImage.Image image = attachment.images.get(0);
-        imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(image.jpeg, 0, image.jpeg.length));
-        imageRow.setVisibility(View.VISIBLE);
+    private void showAttachment(LocalAgentAttachment attachment) {
+        selectedAttachment = attachment;
+        imagePreview.setImageDrawable(null);
+        imagePreview.setVisibility(attachment.images.isEmpty() ? View.GONE : View.VISIBLE);
+        if (!attachment.images.isEmpty()) {
+            LocalAgentImage.Image first = attachment.images.get(0);
+            imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(first.jpeg, 0, first.jpeg.length));
+        }
+        removeAttachment.setText(attachment.images.isEmpty() ? "移除附件" : "移除图片");
+        attachmentRow.setVisibility(View.VISIBLE);
+        status.setVisibility(View.GONE);
         updateModelLabel();
     }
-    private void clearImage() {
-        if (imageRead != null) { imageRead.cancel(); imageRead = null; }
-        selectedImage = null; imagePickerSession = null;
+    private void clearAttachment() {
+        if (attachmentRead != null) { attachmentRead.cancel(); attachmentRead = null; }
+        selectedAttachment = null; attachmentPickerSession = null;
         if (imagePreview != null) imagePreview.setImageDrawable(null);
-        if (imageRow != null) imageRow.setVisibility(View.GONE);
+        if (attachmentRow != null) attachmentRow.setVisibility(View.GONE);
         updateControls();
     }
-    private static final class ImageRead implements LocalAgentRunner.Cancellation {
+    private static final class AttachmentRead implements LocalAgentRunner.Cancellation {
         private volatile boolean cancelled;
         private Runnable hook;
         Thread thread;

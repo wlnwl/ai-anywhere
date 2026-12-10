@@ -11,13 +11,13 @@ import java.util.function.BiConsumer;
 /** User-operated entry points. References enter a new editable draft, never an automatic run. */
 final class AssistWorkspace {
   private final MainActivity activity;
-  private final BiConsumer<String, LocalAgentImage.Attachment> draft;
+  private final BiConsumer<String, LocalAgentAttachment> draft;
   private DialogUi.Sheet sheet;
   private LocalAgentPdfUi pdf;
   private LocalAgentBrowser browser;
   private long generation;
 
-  AssistWorkspace(MainActivity activity, BiConsumer<String, LocalAgentImage.Attachment> draft) {
+  AssistWorkspace(MainActivity activity, BiConsumer<String, LocalAgentAttachment> draft) {
     this.activity = activity;
     this.draft = draft;
   }

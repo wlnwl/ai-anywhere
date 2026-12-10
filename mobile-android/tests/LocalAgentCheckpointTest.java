@@ -63,7 +63,7 @@ public final class LocalAgentCheckpointTest {
             JSONObject assistant = new JSONObject().put("role", "assistant").put("content", "x")
                     .put("_localGemini", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("thoughtSignature", "opaque-image-state"))));
             image = store.save(image, new JSONArray().put(user).put(assistant), "TOOL_DONE", "", "", 1, 1, 1, "");
-            check(image.mediaOmitted && !image.canResume() && image.notice().contains("重新选图"), "interrupted media cannot silently become text-only task");
+            check(image.mediaOmitted && !image.canResume() && image.notice().contains("重新选择附件"), "interrupted media cannot silently become text-only task");
             check(!image.messages().toString().contains("SECRET_IMAGE_BYTES") && !image.messages().toString().contains("opaque-image-state"), "media and opaque provider state are absent from stored task");
             image = store.save(image, new JSONArray().put(user), "COMPLETE", "", "", 2, 1, 1, "finished result");
             check(image.canResume() && image.finalText().equals("finished result"), "complete image task can restore final local result");

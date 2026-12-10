@@ -27,13 +27,14 @@ $sources+=Join-Path $PSScriptRoot 'tests/ChatMessageAccessibilityServiceTest.jav
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentReadinessTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentFileShareTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentTextPreviewTest.java'
+$sources+=Join-Path $PSScriptRoot 'tests/LocalAgentDocumentTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/PhoneNetworkStatusTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/PhoneChatDiagnosticsTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentNetworkUiTest.java'
 $sources+=Join-Path $PSScriptRoot 'tests/LocalAgentMikaUiTest.java'
 & "$JavaHome/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -Xlint:-options -classpath "$JsonJar;$AndroidJar;$zxing" -d $output @sources
 if($LASTEXITCODE -ne 0){throw 'Local Agent UI compilation failed.'}
-foreach($test in @('LocalAgentUiHistoryTest','LocalAgentModelEditorTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest','LocalAgentCalendarTest','LocalAgentAppsTest','LocalAgentPhoneTaskTest','WechatMessageRequestTest','PhoneMessageRequestTest','PhoneWebSearchTest','CurrentChatAppResolverTest','WechatMessageAccessibilityServiceTest','ChatMessageAccessibilityServiceTest','LocalAgentReadinessTest','LocalAgentFileShareTest','LocalAgentTextPreviewTest','PhoneNetworkStatusTest','PhoneChatDiagnosticsTest','LocalAgentNetworkUiTest','LocalAgentMikaUiTest')) {
+foreach($test in @('LocalAgentUiHistoryTest','LocalAgentModelEditorTest','LocalAgentLifecycleTest','LocalAgentFolderSearchTest','LocalAgentUsageLedgerTest','LocalAgentCalendarTest','LocalAgentAppsTest','LocalAgentPhoneTaskTest','WechatMessageRequestTest','PhoneMessageRequestTest','PhoneWebSearchTest','CurrentChatAppResolverTest','WechatMessageAccessibilityServiceTest','ChatMessageAccessibilityServiceTest','LocalAgentReadinessTest','LocalAgentFileShareTest','LocalAgentTextPreviewTest','LocalAgentDocumentTest','PhoneNetworkStatusTest','PhoneChatDiagnosticsTest','LocalAgentNetworkUiTest','LocalAgentMikaUiTest')) {
     & "$JavaHome/bin/java.exe" -cp "$output;$JsonJar;$AndroidJar;$zxing" "local.ai.anywhere.$test"
     if($LASTEXITCODE -ne 0){throw "$test failed."}
 }

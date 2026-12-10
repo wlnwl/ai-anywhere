@@ -13,12 +13,22 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** Local Android rendering, including image-only pages. Only a selected page JPEG can leave this class. */
+/** Reads an explicitly selected PDF for text extraction, page rendering or model file input. */
 final class LocalAgentPdf {
     static final class Document implements AutoCloseable {
         private final File source;
         final int pageCount;
         Document(File source, int pageCount) { this.source = source; this.pageCount = pageCount; }
+        ParcelFileDescriptor openDescriptor() throws IOException {
+            return ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY);
+        }
+        byte[] originalForModel(LocalAgentRunner.Cancellation task) throws IOException {
+            if (source.length() > LocalAgentAttachment.MAX_PDF_BYTES) return null;
+            task.throwIfCancelled();
+            byte[] bytes = java.nio.file.Files.readAllBytes(source.toPath());
+            task.throwIfCancelled();
+            return bytes;
+        }
         @Override public void close() { source.delete(); }
     }
     static Document open(Context context, Uri uri, LocalAgentRunner.Cancellation cancellation) throws IOException {
@@ -49,7 +59,7 @@ final class LocalAgentPdf {
         if (document == null || index < 0 || index >= document.pageCount) throw new IOException("PDF 页码无效。");
         cancellation.throwIfCancelled();
         Bitmap bitmap = null;
-        try (ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(document.source, ParcelFileDescriptor.MODE_READ_ONLY);
+        try (ParcelFileDescriptor descriptor = document.openDescriptor();
                 PdfRenderer renderer = new PdfRenderer(descriptor); PdfRenderer.Page page = renderer.openPage(index)) {
             LocalAgentPdfPolicy.Size size = LocalAgentPdfPolicy.size(page.getWidth(), page.getHeight());
             cancellation.throwIfCancelled();

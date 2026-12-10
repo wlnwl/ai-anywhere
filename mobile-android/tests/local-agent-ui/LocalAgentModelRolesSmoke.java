@@ -224,8 +224,8 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         stage = "selected_image_vision_b_and_actual_tool";
         attachImage();
         check(
-                ((TextView) field(chat, "imageLabel")).getText().toString().contains(VISION_NAME)
-                        && ((TextView) field(chat, "imageLabel"))
+                ((TextView) field(chat, "attachmentLabel")).getText().toString().contains(VISION_NAME)
+                        && ((TextView) field(chat, "attachmentLabel"))
                                 .getText()
                                 .toString()
                                 .contains(VISION),
@@ -234,7 +234,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         expect(VISION, "QA 请看这张合成图片", 1, "QA 视觉和时钟工具完成", false, true);
         send("QA 请看这张合成图片", "QA 视觉和时钟工具完成");
         check(
-                field(chat, "selectedImage") == null,
+                field(chat, "selectedAttachment") == null,
                 "successful image turn consumes only its draft attachment");
         stage = "next_text_returns_to_a";
         expect(MAIN, "QA 下一条只发普通文字", 0, "QA 已回主模型", false, false);
@@ -267,24 +267,24 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         stage = "off_preserves_unsent_image_and_text";
         attachImage();
         setDraft(DRAFT);
-        Object image = field(chat, "selectedImage");
+        Object image = field(chat, "selectedAttachment");
         String history = field(chat, "history").toString();
         chooseRoles(null, "关闭图片与 PDF", null, true);
         check(
-                ((TextView) field(chat, "imageLabel")).getText().toString().contains("关闭"),
+                ((TextView) field(chat, "attachmentLabel")).getText().toString().contains("关闭"),
                 "existing attachment visibly changes to disabled before Send");
         clickSend();
         quiet("OFF rejects image transmission");
         check(
-                image == field(chat, "selectedImage")
+                image == field(chat, "selectedAttachment")
                         && DRAFT.equals(draft())
                         && history.equals(field(chat, "history").toString()),
                 "OFF retains attachment, draft and history");
         stage = "deleted_visual_profile_never_falls_back";
         chooseRoles(null, "使用独立配置", VISION_NAME, true);
         check(
-                ((TextView) field(chat, "imageLabel")).getText().toString().contains(VISION_NAME)
-                        && ((TextView) field(chat, "imageLabel"))
+                ((TextView) field(chat, "attachmentLabel")).getText().toString().contains(VISION_NAME)
+                        && ((TextView) field(chat, "attachmentLabel"))
                                 .getText()
                                 .toString()
                                 .contains(VISION),
@@ -306,7 +306,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         clickSend();
         quiet("deleted visual target does not silently use main");
         check(
-                image == field(chat, "selectedImage") && DRAFT.equals(draft()),
+                image == field(chat, "selectedAttachment") && DRAFT.equals(draft()),
                 "deleted target keeps retry draft");
         stage = "explicit_follow_main_restores_image_use";
         chooseRoles(null, "使用主模型", null, true);
@@ -551,7 +551,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             }
             ui(
                     () -> {
-                        setField(chat, "imagePickerSession", field(chat, "sessionId"));
+                        setField(chat, "attachmentPickerSession", field(chat, "sessionId"));
                         check(
                                 (Boolean)
                                         method(
@@ -569,7 +569,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                         return null;
                     });
             waitFor(
-                    () -> field(chat, "imageRead") == null && field(chat, "selectedImage") != null,
+                    () -> field(chat, "attachmentRead") == null && field(chat, "selectedAttachment") != null,
                     "actual content URI decoded into an unsent image draft");
             check(!(Boolean) field(chat, "running"), "selecting image alone does not send");
         } finally {
@@ -685,7 +685,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                         return null;
                     });
             check(
-                    ((List<?>) field(field(chat, "selectedImage"), "images")).size() == 2
+                    ((List<?>) field(field(chat, "selectedAttachment"), "images")).size() == 2
                             && field(reader, "document") == null,
                     "two rendered images attached and PDF source closed");
         } finally {

@@ -40,7 +40,7 @@ public final class NavigationProbe extends Instrumentation {
             activity = startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName("local.ai.anywhere", "local.ai.anywhere.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             chat = field(activity, "localAgentUi");
             chats = activity.getSharedPreferences("local_agent_chats", 0); previousId = chats.getString("selected", "");
-            check(!(Boolean)field(chat, "running") && field(chat, "selectedImage") == null, "no active task or media replaced");
+            check(!(Boolean)field(chat, "running") && field(chat, "selectedAttachment") == null, "no active task or media replaced");
             ui(() -> { method(chat, "open").invoke(chat); method(chat, "newChat").invoke(chat); return null; });
             ownedId = (String)field(chat, "sessionId");
             check(!ownedId.equals(previousId), "isolated new native chat");
