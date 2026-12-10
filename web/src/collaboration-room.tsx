@@ -8,6 +8,7 @@ import { roomAssistantReplyColors } from './reply-colors';
 import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
 import { useSendPlane } from './send-plane';
+import { MessageReceipt } from './message-receipt';
 import { RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
@@ -26,6 +27,7 @@ type RoomProps = {
   project: CollabProject;
   space?: ProjectWorkspace;
   agents: RoomAgent[];
+  online?: boolean;
   busy: boolean;
   viewerId?: string;
   memberName?(id: string): string;
@@ -56,7 +58,7 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
+function RoomConversation({ project, space, agents, online = true, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const persistentDraft = !!draftKey && !space && isResearchProject(project);
   const [text, setDraftText] = useState(() => {
@@ -157,6 +159,19 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const choices = draft ? agents.filter(agent => matchesQuery(agent, draft.query)) : [];
   const activeOption = choices[activeChoice] ?? choices[0];
   const messages = useMemo(() => (project.roomMessages ?? []).filter(message => message.workspaceId === space?.id), [project.roomMessages, space?.id]);
+  const receiptBatch = useRef('');
+  useEffect(() => {
+    if (!online) { receiptBatch.current = ''; return; }
+    if (!request || !viewerId) return;
+    const ids = messages.filter(message => message.authorId !== viewerId && !message.targetDeviceIds.length &&
+      !message.publicationId && !message.receivedAt).map(message => message.id);
+    if (!ids.length) { receiptBatch.current = ''; return; }
+    const batch = ids.join(',');
+    if (receiptBatch.current === batch) return;
+    receiptBatch.current = batch;
+    void request('collab.room.received', { projectId: project.id, workspaceId: space?.id, messageIds: ids })
+      .catch(() => { if (receiptBatch.current === batch) receiptBatch.current = ''; });
+  }, [messages, online, project.id, request, space?.id, viewerId]);
   const recentStart = Math.max(0, messages.length - roomPageSize);
   // The relay trims its oldest messages. Keep the remaining history visible if the anchor expires.
   const start = firstThreadId
@@ -479,15 +494,19 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
             tasks={project.tasks.filter(task => task.publicationId === publication.id)} viewerId={viewerId}
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
+          const ownMessage = !!viewerId && message.authorId === viewerId;
+          const content = <>{message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
+            {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}</>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
-          <div className="room-post" ref={latestFlight.current?.id === message.id ? showArrival : undefined} tabIndex={message.text ? 0 : undefined}
+          <div className={ownMessage ? 'room-post room-post-outgoing' : 'room-post'} ref={latestFlight.current?.id === message.id ? showArrival : undefined} tabIndex={message.text ? 0 : undefined}
             onContextMenu={event => openMessageMenu(event, message, message.authorName, message.text)}>
             <span className="room-avatar human" aria-hidden="true">{[...message.authorName][0]}</span>
             <div className="room-post-body"><div className="room-byline"><strong>{message.authorName}</strong>
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
               {assign && message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
-              {message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
-              {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}
+              {ownMessage ? <div className="room-outgoing-content">{content}
+                <MessageReceipt state={message.receivedAt ? 'received' : 'sent'} />
+              </div> : content}
             </div>
           </div>
           <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={replies.get(message.id) ?? []} />
@@ -548,7 +567,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           publishButton.current?.focus({ preventScroll: true });
         });
       }} /> : <form className="room-composer has-border-beam" onSubmit={send}>
-        <ComposerBorderBeam />
+        <ComposerBorderBeam running={online && [...replies.values()].some(thread => thread.some(task => task.status === 'running'))} />
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
           placeholder={coordinatorRoom ? t('把任务要求告诉总指挥…', 'Give the coordinator your task…')

@@ -176,6 +176,7 @@ type TelemetryControlProps = {
   permissionLabel?: string;
   codexReplies?: { view: CodexItemsView; change: (view: CodexItemsView) => void };
   canLoadQuota?: boolean;
+  quotaProvider?: 'codex' | 'antigravity';
   loadQuota?: (signal: AbortSignal) => Promise<RateLimits>;
   onOpenWorkspace?: () => void;
   onOpenAccounts?: () => void;
@@ -191,6 +192,7 @@ export function ContextTelemetryControl({
   permissionLabel,
   codexReplies,
   canLoadQuota,
+  quotaProvider = 'codex',
   loadQuota,
   onOpenWorkspace,
   onOpenAccounts,
@@ -204,6 +206,8 @@ export function ContextTelemetryControl({
   const tone = percent === null ? null : contextRingTone(percent);
   const windowLabel = contextUsage?.contextWindow ? formatCompactTokens(contextUsage.contextWindow) : '';
   const usedLabel = contextUsage?.tokens !== undefined ? formatCompactTokens(contextUsage.tokens) : '';
+  const agyQuota = quotaProvider === 'antigravity';
+  const quotaTitle = agyQuota ? t('agy 剩余额度', 'agy remaining quota') : t('账号配额', 'Quota limits');
 
   const refreshQuota = useCallback(async () => {
     if (!online || !canLoadQuota || !loadQuota) return;
@@ -248,15 +252,15 @@ export function ContextTelemetryControl({
         className={`account-trigger suite-vial-trigger${executionState === 'running' ? ' running' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={detail ? t(`上下文与用量面板：${detail}`, `Context & usage panel: ${detail}`) : t('上下文、额度与主题面板', 'Context, quota & themes')}
-        title={detail || t('上下文、额度与外观', 'Context, quota & themes')}
+        aria-label={agyQuota ? quotaTitle : detail ? t(`上下文与用量面板：${detail}`, `Context & usage panel: ${detail}`) : t('上下文、额度与主题面板', 'Context, quota & themes')}
+        title={agyQuota ? quotaTitle : detail || t('上下文、额度与外观', 'Context, quota & themes')}
         onClick={() => setOpen(v => !v)}
       >
         <span className="suite-vial" aria-hidden="true">
           <i style={{ height: `${Math.max(percent === null ? 16 : 8, fillPercent)}%`, background: tone?.color || 'var(--appearance-accent, #0a84ff)' }} />
         </span>
         <span className="suite-vial-text">
-          {percent !== null ? `${percent}%` : usedLabel || t('面板', 'Suite')}
+          {agyQuota ? t('额度', 'Quota') : percent !== null ? `${percent}%` : usedLabel || t('面板', 'Suite')}
         </span>
       </button>
 
@@ -299,18 +303,20 @@ export function ContextTelemetryControl({
             )}
           </div>
 
-          {canLoadQuota && online && (
+          {(agyQuota || (canLoadQuota && online)) && (
             <div className="suite-section suite-quota-wrap">
               <div className="suite-section-head">
-                <strong>{t('账号配额', 'Quota limits')}</strong>
+                <strong>{quotaTitle}</strong>
                 <div className="suite-inline-actions">
-                  <button type="button" className="suite-mini-btn" onClick={() => void refreshQuota()}>{t('刷新', 'Refresh')}</button>
+                  <button type="button" className="suite-mini-btn" disabled={!online || !canLoadQuota || quota.status === 'loading'} onClick={() => void refreshQuota()}>{t('刷新', 'Refresh')}</button>
                   {onOpenAccounts && (
                     <button type="button" className="suite-mini-btn" onClick={() => { setOpen(false); onOpenAccounts(); }}>{t('账号', 'Accounts')}</button>
                   )}
                 </div>
               </div>
-              <AccountQuota state={quota} />
+              {!online ? <p role="status">{t('设备离线，连接后可读取额度。', 'Device offline. Reconnect to check quota.')}</p>
+                : !canLoadQuota ? <p role="status">{t('此连接器尚未提供额度查询。', 'This connector does not support quota queries.')}</p>
+                : <AccountQuota state={quota} provider={quotaProvider} />}
             </div>
           )}
 

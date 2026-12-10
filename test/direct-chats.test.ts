@@ -6,6 +6,32 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DirectChats } from '../src/server/direct-chats.js';
 
+test('private delivery can be observed before a reply and survives a later generation error', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'direct-delivery-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let accepted!: () => void;
+  const entered = new Promise<void>(resolve => { accepted = resolve; });
+  let fail!: () => void;
+  const generation = new Promise<void>(resolve => { fail = resolve; });
+  let closed!: () => void;
+  const settled = new Promise<void>(resolve => { closed = resolve; });
+  const store = new DirectChats(directory, async (_id, _text, _req, _signal, received) => {
+    received(); received(); accepted();
+    await generation;
+    throw new Error('agent_api_output_limit');
+  }, () => {}, closed);
+  assert.equal(store.send('a', 'agent', 'a1', 'Hello', false).receivedAt, undefined);
+  await entered;
+  const pending = store.history('a', 'agent', undefined).turns[0];
+  assert.equal(pending.status, 'pending');
+  assert.ok(pending.receivedAt);
+  fail();
+  await settled;
+  const saved = new DirectChats(directory, async () => '', () => {}, () => {}).history('a', 'agent', undefined).turns[0];
+  assert.equal(saved.receivedAt, pending.receivedAt);
+  assert.equal(saved.status, 'failed');
+});
+
 test('a persisted pending turn becomes an uncertain delivery after restart and its request cannot be replayed', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'anywhere-private-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -70,6 +96,7 @@ test('direct receipts keep the Dot bridge error private to the sending account',
   chats.send('sender', 'bridge', 'original', 'Question', false);
   await finished;
   assert.equal(chats.history('sender', 'bridge', undefined).turns[0].error, 'dot_no_subscription');
+  assert.equal(chats.history('sender', 'bridge', undefined).turns[0].receivedAt, undefined);
   assert.deepEqual(chats.history('another-account', 'bridge', undefined).turns, []);
 });
 

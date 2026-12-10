@@ -28,10 +28,11 @@ final class BorderBeamCard extends LinearLayout {
     private static final int SAMPLES = 360;
     private static final double PERIOD = 2.75, TAU = 2 * Math.PI;
     private static final float[][] PALETTES = {
-            {1f, .93f, .8f, 1f, .4f, .14f, .86f, .1f, .08f},
-            {.9f, .97f, 1f, .3f, .58f, 1f, .62f, .18f, 1f},
-            {.92f, 1f, .9f, .16f, .92f, .58f, 0f, .46f, .72f}
+            {.55f, 1f, 1f, .23f, .62f, 1f, .72f, .32f, 1f, 1f, .28f, .58f, 1f, .76f, .22f},
+            {1f, .9f, .45f, 1f, .53f, .21f, 1f, .27f, .55f, .67f, .32f, 1f, .23f, .76f, 1f},
+            {.72f, 1f, .48f, .18f, .91f, .58f, .14f, .8f, 1f, .46f, .42f, 1f, .99f, .36f, .78f}
     };
+    private static final float[] COLOR_STOPS = {0f, .1f, .27f, .51f, .85f};
     private final float density;
     private final Beam beam = new Beam();
     private boolean framePending;
@@ -50,6 +51,12 @@ final class BorderBeamCard extends LinearLayout {
     private double time, offset = .18, shown = .18, target = -1, switched = -10, tapped = -10;
     private long lastFrame;
     private int paletteIndex;
+    private boolean taskRunning;
+    private double travelSeconds, speed = Double.NaN;
+
+    void setTaskRunning(boolean running) {
+        taskRunning = running;
+    }
 
     BorderBeamCard(Context context) {
         super(context);
@@ -136,7 +143,7 @@ final class BorderBeamCard extends LinearLayout {
             }
         } else if (action == MotionEvent.ACTION_UP) {
             if (!moved) {
-                System.arraycopy(palette, 0, from, 0, 9);
+                System.arraycopy(palette, 0, from, 0, palette.length);
                 paletteIndex = (paletteIndex + 1) % PALETTES.length;
                 switched = tapped = time;
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
@@ -159,7 +166,13 @@ final class BorderBeamCard extends LinearLayout {
         lastFrame = now;
         if (!reduced) {
             time += elapsed;
-            double u = time / PERIOD, auto = u + .022 * Math.sin(TAU * u * 2);
+            // Integrate the rate change; keep the palette and tap effects on the real clock.
+            double targetSpeed = taskRunning ? 1 : 1.0 / 3;
+            double difference = Double.isNaN(speed) ? 0 : speed - targetSpeed;
+            double decay = Math.exp(-5 * elapsed);
+            travelSeconds += targetSpeed * elapsed + difference * (1 - decay) / 5;
+            speed = targetSpeed + difference * decay;
+            double u = travelSeconds / PERIOD, auto = u + .022 * Math.sin(TAU * u * 2);
             if (target >= 0) {
                 double delta = target - fract(shown);
                 shown += (delta - Math.floor(delta + .5)) * (1 - Math.exp(-dt * 11));
@@ -176,8 +189,9 @@ final class BorderBeamCard extends LinearLayout {
     }
 
     private int color(float u) {
-        int a = u < .10f ? 0 : 3, b = a + 3;
-        float mix = u < .10f ? u / .10f : unit((u - .10f) / .75f);
+        int band = u < .1f ? 0 : u < .27f ? 1 : u < .51f ? 2 : 3;
+        int a = band * 3, b = a + 3;
+        float mix = unit((u - COLOR_STOPS[band]) / (COLOR_STOPS[band + 1] - COLOR_STOPS[band]));
         return Color.rgb(Math.round(255*(palette[a] + (palette[b] - palette[a])*mix)),
                 Math.round(255*(palette[a+1] + (palette[b+1] - palette[a+1])*mix)),
                 Math.round(255*(palette[a+2] + (palette[b+2] - palette[a+2])*mix)));
@@ -270,7 +284,7 @@ final class BorderBeamCard extends LinearLayout {
             advance();
             double phase=fract(shown);
             float k=reduced?0:unit(1-(time-tapped)/.9), flare=k*k;
-            float boost=1+.35f*grab+.9f*flare, breathe=(float)(.5+.5*Math.sin(TAU*time/PERIOD+1));
+            float boost=1+.35f*grab+.9f*flare, breathe=(float)(.5+.5*Math.sin(TAU*travelSeconds/PERIOD+1));
             int i=(int)(phase*SAMPLES);
             float f=(float)(phase*SAMPLES-i), hx=x[i]+(x[i+1]-x[i])*f, hy=y[i]+(y[i+1]-y[i])*f;
             int head=color(0), mid=color(.10f), tail=color(1);

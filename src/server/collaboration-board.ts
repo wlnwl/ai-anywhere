@@ -73,6 +73,21 @@ function useCallerSnapshot(reply: CollabTask, caller: CollabTask) {
   reply.botReasoningEffort = caller.botReasoningEffort;
 }
 
+function recordRoomReceipt(project: CollabProject, task: CollabTask, at: number) {
+  if (!task.roomMessageId || task.roomParentTaskId || task.roomReturnForTaskId) return false;
+  const message = project.roomMessages?.find(row => row.id === task.roomMessageId);
+  const target = task.roomBotId ?? task.targetDeviceId;
+  if (!message || message.receivedAt || !target || !message.targetDeviceIds.includes(target)
+    || message.receivedTargetIds?.includes(target)) return false;
+  const received = message.receivedTargetIds ??= [];
+  received.push(target);
+  if (message.targetDeviceIds.every(id => received.includes(id))) {
+    message.receivedAt = at;
+    delete message.receivedTargetIds;
+  }
+  return true;
+}
+
 function roomSize(project: CollabProject, replies: CollabTask[]) {
   return Buffer.byteLength(JSON.stringify(project.roomMessages ?? [])) + Buffer.byteLength(JSON.stringify(replies)) +
     replies.filter(task => task.status === 'queued' || task.status === 'running').length * RESULT_BYTES;
@@ -396,12 +411,23 @@ export class CollaborationBoard {
     }
     this.state = saved;
     let recovered = false;
-    for (const project of saved.projects) for (const task of project.tasks) {
-      if (task.status !== 'running') continue;
-      failTask(task, RELAY_RESTARTED);
-      enqueueReview(project, task);
-      delete saved.claims[task.id];
-      recovered = true;
+    for (const project of saved.projects) {
+      const legacyReceipts: { task: CollabTask; at: number }[] = [];
+      for (const task of project.tasks) {
+        // Older API workers reported "received" while locally claiming. Only their
+        // successful reply proves delivery; native milestones came from the connector.
+        const at = (!task.targetDeviceId?.startsWith('api:') && task.roomProgress?.events[0]?.at)
+          || (task.status === 'completed' && task.updatedAt);
+        if (at && task.roomMessageId) legacyReceipts.push({ task, at });
+        if (task.status !== 'running') continue;
+        failTask(task, RELAY_RESTARTED);
+        enqueueReview(project, task);
+        delete saved.claims[task.id];
+        recovered = true;
+      }
+      for (const { task, at } of legacyReceipts.sort((a, b) => a.at - b.at)) {
+        if (recordRoomReceipt(project, task, at)) recovered = true;
+      }
     }
     if (recovered) this.commit(saved);
   }
@@ -1025,6 +1051,26 @@ export class CollaborationBoard {
     this.trimRoom(state,project,id);
     this.commit(state);
     return { project };
+  }
+
+  acknowledgeRoomMessages(payload: Payload, accountId: string) {
+    const project = getProject(this.state, payload.projectId);
+    const workspace = projectWorkspace(project, payload.workspaceId);
+    const ids = payload.messageIds;
+    if (!Array.isArray(ids) || ids.length > COLLAB_ROOM_MAX_MESSAGES ||
+        ids.some(id => typeof id !== 'string' || id.length !== 36)) throw new Error('collab_room_invalid_id');
+    const requested = new Set(ids);
+    const delivered = new Set(project.roomMessages?.filter(message =>
+      requested.has(message.id) && message.authorId !== accountId && message.workspaceId === workspace?.id &&
+      !message.publicationId && !message.targetDeviceIds.length && !message.receivedAt).map(message => message.id));
+    if (!delivered.size) return false;
+    const state = structuredClone(this.state);
+    const now = Date.now();
+    for (const message of getProject(state, project.id).roomMessages!) {
+      if (delivered.has(message.id)) message.receivedAt = now;
+    }
+    this.commit(state);
+    return true;
   }
 
   private trimRoom(state: BoardState, project: CollabProject, id:string) {
@@ -1714,9 +1760,11 @@ export class CollaborationBoard {
     if (!task.roomMessageId || !task.roomProgress || !kind) throw new Error('collab_invalid_room_progress');
     if (task.roomProgress.events.some(event => event.kind === kind)) return false;
     const state = structuredClone(this.state);
-    const current = getTask(getProject(state, payload.projectId), task.id);
+    const project = getProject(state, payload.projectId);
+    const current = getTask(project, task.id);
     current.updatedAt = Date.now();
     current.roomProgress!.events.push({ kind, at: current.updatedAt });
+    recordRoomReceipt(project, current, current.updatedAt);
     this.commit(state);
     return true;
   }
@@ -1935,6 +1983,7 @@ export class CollaborationBoard {
       task.storedWorktreePatch = true;
     }
     task.updatedAt = Date.now();
+    if (!deviceId.startsWith('api:') || status === 'completed') recordRoomReceipt(project, task, task.updatedAt);
     if (task.publicationId) {
       const pub = project.publications!.find((p) => p.id === task.publicationId)!;
       if (task.publicationRole === 'planner' && task.id === pub.plannerTaskId) {

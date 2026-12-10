@@ -62,6 +62,7 @@ export type TimelineKind = 'user' | 'assistant' | 'progress' | 'system' | 'error
 export type ImageAttachment = { path: string; name: string; source?: 'generated' | 'local' };
 export type VisualizationArtifact = { path: string; name: string; source: 'visualize' };
 export type TimelineItem = {
+  deliveryState?: 'sent' | 'received';
   pendingSubmissionId?: string;
   receiptOnly?: boolean;
   compactionProgress?: { startedAt: number; status: 'inProgress' | 'completed' };
@@ -92,11 +93,11 @@ export function visibleReplyItems(items: TimelineItem[], view?: CodexItemsView) 
   return items.filter(item => item.kind !== 'progress' || item.attachment || item.visualization || item.questions || item.questionReplies);
 }
 
-export function acknowledgeOptimisticUser(items: TimelineItem[], id: string, sentAt: number) {
+export function acknowledgeOptimisticUser(items: TimelineItem[], id: string, sentAt: number): TimelineItem[] {
   // History may arrive before the send response and adopt the optimistic ID.
   // Never replace its persisted timestamp with the later receipt time.
   return items.map(item => item.id === id && item.kind === 'user' && item.transient
-    ? { ...item, completedAt: sentAt } : item);
+    ? { ...item, completedAt: sentAt, deliveryState: 'received' } : item);
 }
 
 export function isDuplicateFinalProgress(progressText: string, assistantText: string) {
@@ -223,6 +224,7 @@ export function historyItems(turns: Turn[], source?: string) {
         kind,
         text: displayText,
         historyTurnId,
+        ...(kind === 'user' && { deliveryState: 'received' as const }),
         ...(historySource ? { historySource } : {}),
         attachment,
         ...(visualization ? { visualization } : {}),

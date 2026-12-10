@@ -6,10 +6,13 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONArray;
@@ -304,13 +307,49 @@ final class AccountUi {
             quotaPanel.addView(ui.label(quotaUnavailable(quotaError)));
             return;
         }
-        List<String> details = quotaDetails(quotaData);
+        List<QuotaRow> details = quotaDetails(quotaData);
         if (details.isEmpty()) quotaPanel.addView(ui.label(quotaUnavailable(quotaData.optString("unavailableReason", "no_windows"))));
-        else for (String detail : details) quotaPanel.addView(ui.label(detail));
+        for (QuotaRow detail : details) {
+            if (detail.remaining < 0) {
+                quotaPanel.addView(ui.label(detail.label));
+                continue;
+            }
+            LinearLayout row = new LinearLayout(activity);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setContentDescription(detail.label);
+            row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            View ring = new View(activity) {
+                final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas canvas) {
+                    float inset = ui.dp(3);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(ui.dp(3));
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setColor(ui.accentColor());
+                    paint.setAlpha(55);
+                    canvas.drawArc(inset, inset, getWidth()-inset, getHeight()-inset, 0, 360, false, paint);
+                    paint.setAlpha(255);
+                    canvas.drawArc(inset, inset, getWidth()-inset, getHeight()-inset, -90,
+                            (float) (3.6 * detail.remaining), false, paint);
+                }
+            };
+            row.addView(ring, ui.dp(28), ui.dp(28));
+            TextView label = ui.label(detail.label);
+            label.setPadding(ui.dp(10), ui.dp(6), 0, ui.dp(6));
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+            quotaPanel.addView(row);
+        }
     }
 
-    static List<String> quotaDetails(JSONObject data) {
-        List<String> details = new ArrayList<>();
+    static final class QuotaRow {
+        final String label;
+        final double remaining;
+        QuotaRow(String label, double remaining) { this.label = label; this.remaining = remaining; }
+    }
+
+    static List<QuotaRow> quotaDetails(JSONObject data) {
+        List<QuotaRow> details = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         JSONObject byId = data.optJSONObject("rateLimitsByLimitId");
         List<String> ids = new ArrayList<>();
@@ -331,31 +370,30 @@ final class AccountUi {
         return "暂时无法读取当前账号的额度，请检查电脑端登录和网络后刷新。";
     }
 
-    private static void addQuotaLimit(List<String> details, Set<String> seen, JSONObject limit, String fallbackId) {
+    private static void addQuotaLimit(List<QuotaRow> details, Set<String> seen, JSONObject limit, String fallbackId) {
         if (limit == null) return;
         String id = jsonString(limit, "limitId");
         if (id.isEmpty()) id = fallbackId;
         if (seen.contains(id)) return;
-        String primary = quotaWindow(limit.optJSONObject("primary"), "主要窗口");
-        String secondary = quotaWindow(limit.optJSONObject("secondary"), "次要窗口");
         String name = displayText(jsonString(limit, "limitName"));
         if (name.isEmpty()) name = id.equals("codex") ? "Codex" : displayText(id);
-        if (primary.isEmpty() && secondary.isEmpty()) {
+        int before = details.size();
+        addQuotaWindow(details, name, limit.optJSONObject("primary"), "主要窗口");
+        addQuotaWindow(details, name, limit.optJSONObject("secondary"), "次要窗口");
+        if (details.size() == before) {
             if (limit.has("unavailableReason")) {
                 seen.add(id);
-                details.add(name + "\n" + quotaUnavailable(limit.optString("unavailableReason")));
+                details.add(new QuotaRow(name + "\n" + quotaUnavailable(limit.optString("unavailableReason")), -1));
             }
             return;
         }
         seen.add(id);
-        String windows = primary.isEmpty() ? secondary : secondary.isEmpty() ? primary : primary + "\n" + secondary;
-        details.add(name + "\n" + windows);
     }
 
-    private static String quotaWindow(JSONObject window, String fallbackLabel) {
-        if (window == null || !(window.opt("usedPercent") instanceof Number)) return "";
+    private static void addQuotaWindow(List<QuotaRow> details, String name, JSONObject window, String fallbackLabel) {
+        if (window == null || !(window.opt("usedPercent") instanceof Number)) return;
         double used = window.optDouble("usedPercent", Double.NaN);
-        if (!Double.isFinite(used) || used < 0) return "";
+        if (!Double.isFinite(used) || used < 0) return;
         double remaining = 100 - Math.min(100, used);
         String percent = remaining > 0 && remaining < 0.1 ? "<0.1" : new DecimalFormat("0.#").format(remaining);
         long minutes = window.optLong("windowDurationMins", 0);
@@ -366,7 +404,7 @@ final class AccountUi {
         if (resetsAt > 0 && resetsAt <= 8_640_000_000_000L) {
             text += " · " + RESET_TIME.format(Instant.ofEpochSecond(resetsAt).atZone(ZoneId.systemDefault())) + " 重置";
         }
-        return text;
+        details.add(new QuotaRow(name + "\n" + text, remaining));
     }
 
     private void addSessionChoices(JSONObject session, String activeId, String activePlan) {

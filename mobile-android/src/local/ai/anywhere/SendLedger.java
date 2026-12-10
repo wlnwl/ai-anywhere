@@ -33,6 +33,13 @@ final class SendLedger {
         private String acceptedTurnId = "";
         String state = PENDING;
         String detail = "";
+        private boolean acknowledged;
+        long receiptChangedAt;
+
+        int receiptLevel() {
+            if (ACCEPTED.equals(state) || CONFIRMED.equals(state)) return 2;
+            return acknowledged ? 1 : 0;
+        }
         private final Set<String> baselineUserIds;
 
         private Entry(String id, String deviceId, String threadId, String text, String imagePath,
@@ -150,7 +157,11 @@ final class SendLedger {
 
     synchronized void acknowledge(String id) {
         Entry entry = submissions.get(id);
-        if (entry != null && PENDING.equals(entry.state)) entry.state = RECEIPT;
+        if (entry != null && PENDING.equals(entry.state)) {
+            entry.state = RECEIPT;
+            entry.acknowledged = true;
+            entry.receiptChangedAt = System.currentTimeMillis();
+        }
     }
 
     synchronized void succeed(String id) {
@@ -168,6 +179,7 @@ final class SendLedger {
         Entry entry = submissions.get(id);
         if (entry != null && !CONFIRMED.equals(entry.state)) {
             if (!turnId.isEmpty()) entry.acceptedTurnId = turnId;
+            if (entry.receiptLevel() != 2) entry.receiptChangedAt = System.currentTimeMillis();
             entry.state = ACCEPTED;
             entry.detail = "";
         }

@@ -62,6 +62,7 @@ final class LocalAgentUi {
     private Dialog dialog;
     private AppPalette palette;
     private LinearLayout rows;
+    private BorderBeamCard composer;
     private ScrollView scroll;
     private EditText input;
     private TextView status, conversationHeading;
@@ -261,7 +262,7 @@ final class LocalAgentUi {
         LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.topMargin = dp(4); attLp.bottomMargin = dp(6);
         panel.addView(attachmentRow, attLp);
         attachmentRow.setVisibility(View.GONE);
-        LinearLayout composer = new BorderBeamCard(activity);
+        composer = new BorderBeamCard(activity);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(5), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);
@@ -493,8 +494,11 @@ final class LocalAgentUi {
         long activeRun = ++runId;
         String activeSession = sessionId;
         addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，附件不保存到聊天记录】"));
+        flightRow = null;
         if (human && claim==null && send!=null) {
             flightRow=transcript.optJSONObject(transcript.length()-1);
+            // The local execution queue has accepted this row. A provider response is a separate receipt.
+            put(flightRow, "sentAt", System.currentTimeMillis());
             send.begin(Long.toString(activeRun),input,input.getText().toString());
         }
         if (readiness) put(transcript.optJSONObject(transcript.length() - 1), "agentReadiness", true);
@@ -506,7 +510,8 @@ final class LocalAgentUi {
         long submittedRevision = claim==null?draftRevision:-1;
         put(session, "pending", true);
         save(); render(); updateControls();
-        banner(readiness ? "正在读取手机 Agent 配置与权限 · 不执行提权或连接验证" : trendFocus != null ? "正在做约 3 秒短时复查… 可随时停止" : appKeyword != null ? "正在查找本机可启动应用…" : localRead ? "正在读取这部手机的实际状态…" : "正在连接已配置的模型…", false);
+        if (localRead) banner(readiness ? "正在读取手机 Agent 配置与权限 · 不执行提权或连接验证" : trendFocus != null ? "正在做约 3 秒短时复查… 可随时停止" : appKeyword != null ? "正在查找本机可启动应用…" : "正在读取这部手机的实际状态…", false);
+        else if (status != null) status.setVisibility(View.GONE);
         if (localRead) {
             final PhoneChatDiagnostics.Kind sampleKind = kind;
             sampling = new Thread(() -> {
@@ -547,6 +552,9 @@ final class LocalAgentUi {
     private LocalAgentRunner.Listener listener(long activeRun, String activeSession, String draft, LocalAgentAttachment attachment, long submittedRevision,LocalAgentQueue.Claim claim,String receipt) {
         return new LocalAgentRunner.Listener() {
                 public void onUsage(LocalAgentRunner.Provider provider, String model, LocalAgentTokenUsage usage) {
+                    activity.syncHandler.post(() -> {
+                        if (current(activeRun, activeSession) && markLocalReceipt()) { save(); render(); }
+                    });
                     try {
                         usageLedger.record(provider, model, usage);
                     } catch (java.io.IOException failedWrite) {
@@ -555,6 +563,10 @@ final class LocalAgentUi {
                 }
                 public void onStatus(String text) { activity.syncHandler.post(() -> {
                     if (!current(activeRun, activeSession)) return;
+                    if (isModelRoundNotice(text)) {
+                        if (status != null) status.setVisibility(View.GONE);
+                        return;
+                    }
                     banner(text, false);
                     JSONObject last = transcript.optJSONObject(transcript.length() - 1);
                     if (last == null || !"event".equals(last.optString("role")) || !text.equals(last.optString("text"))) { addRow("event", text); save(); render(); }
@@ -572,10 +584,15 @@ final class LocalAgentUi {
         }
     }
 
+    private boolean markLocalReceipt() {
+        if (flightRow == null || flightRow.has("receivedAt")) return false;
+        put(flightRow, "receivedAt", System.currentTimeMillis());
+        return true;
+    }
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
     private void finishResult(long activeRun,String activeSession,String answer,JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
         if(current(activeRun,activeSession)){
-            if(send!=null)send.confirm(Long.toString(activeRun));
+            markLocalReceipt();
             completed(answer,messages,claim,receipt,network);return;
         }
         if(claim==null && receipt.isEmpty()){refreshAfterStop(activeRun,activeSession);return;}
@@ -1193,6 +1210,7 @@ final class LocalAgentUi {
             JSONArray index = array(store.getString("index", "[]")); index.put(id); store.edit().putString("index", index.toString()).apply();
         }
         sessionId = id;
+        flightRow = null;
         JSONArray storedHistory = session.optJSONArray("history");
         history = storedHistory == null ? new JSONArray() : LocalAgentImage.forStorage(storedHistory);
         transcript = session.optJSONArray("transcript"); if (transcript == null) transcript = new JSONArray();
@@ -1218,6 +1236,9 @@ final class LocalAgentUi {
     }
     private void addRow(String role, String text) { transcript.put(row(role, text)); }
     void refreshProcessView() { if (dialog != null && dialog.isShowing()) render(); }
+    private static boolean isModelRoundNotice(String text) {
+        return text.startsWith("正在请求模型（第 ") && text.endsWith(" 轮）…");
+    }
     private void render() {
         if (rows == null) return;
         rows.removeAllViews();
@@ -1229,6 +1250,7 @@ final class LocalAgentUi {
         for (int i = 0; i < transcript.length(); i++) {
             JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
             String role = item.optString("role"), value = item.optString("text");
+            if (role.equals("event") && isModelRoundNotice(value)) continue;
             if ((role.equals("event") || role.equals("tool")) && !activity.showFullProcess()) continue;
             boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
             TextView body = text(value, event ? 12 : 16, own ? palette.userText : error ? palette.error : event ? palette.muted : palette.text);
@@ -1237,8 +1259,19 @@ final class LocalAgentUi {
             if (!event && !error) ReplyText.applyLinks(activity, body, value, own ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
             LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
             if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
-            rows.addView(body, layout);
-            if(item==flightRow && send!=null)send.arrive(Long.toString(runId),body);
+            if (own && item.optLong("sentAt") > 0) {
+                LinearLayout card = new LinearLayout(activity);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
+                card.setPadding(dp(14), dp(11), dp(14), dp(6));
+                body.setBackground(null);
+                body.setPadding(0, 0, 0, 0);
+                card.addView(body, new LinearLayout.LayoutParams(-1, -2));
+                long receivedAt = item.optLong("receivedAt");
+                MessageReceipt.append(card, "", receivedAt > 0, receivedAt > 0 ? receivedAt : item.optLong("sentAt"), palette.userMeta);
+                rows.addView(card, layout);
+                if (item == flightRow && send != null) send.arrive(Long.toString(runId), card);
+            } else rows.addView(body, layout);
             if (role.equals("network") || item.optBoolean("networkCheck"))
                 rows.addView(pill("网络检查与设置", this::openNetwork));
             if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));
@@ -1248,6 +1281,7 @@ final class LocalAgentUi {
     private void updateControls() {
         if (send == null || input == null) return;
         boolean active = center.isRunning(sessionId);
+        composer.setTaskRunning(running || active);
         boolean adding=queueUi.queueing();
         boolean enabled = adding ? attachmentRead==null && selectedAttachment==null && !input.getText().toString().trim().isEmpty()
                 : !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null && (selectedAttachment != null || !input.getText().toString().trim().isEmpty());

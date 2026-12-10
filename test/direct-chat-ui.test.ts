@@ -75,9 +75,17 @@ test('private assistant picker, delivery recovery and history are scoped by chan
     assert.equal(sendCalls[1].channelId, 'd1');
     assert.equal(sendCalls[1].text, '    return result;\n');
     assert.match(document.querySelector('[role=log]')!.textContent!, /等待助手回复/);
+    const ownBubble = () => document.querySelector(`[data-timeline-id="${sendCalls[1].clientMessageId}"] .message.user`)!;
+    assert.equal(ownBubble().querySelectorAll('[data-receipt=sent] path').length, 1);
+    assert.equal(document.querySelector('[data-timeline-id="a"] [data-receipt=received]')?.querySelectorAll('path').length, 2, 'older completed turn proves receipt');
+    latest = latest.map(turn => turn.status === 'pending' ? { ...turn, receivedAt: 5 } : turn);
+    revision++; await render();
+    assert.equal(ownBubble().querySelectorAll('[data-receipt=received] path').length, 2);
+    assert.equal(document.querySelector('.direct-reply [data-receipt]'), null);
     latest = latest.map(turn => turn.status === 'pending' ? {...turn, updatedAt:6, status:'failed', error:'botark_native_busy'} : turn);
     revision++; await render();
     assert.match(document.querySelector('[role=log]')!.textContent!, /本次回复失败.*botark_native_busy/);
+    assert.equal(ownBubble().querySelectorAll('[data-receipt=received] path').length, 2, 'a later reply failure does not undo confirmed receipt');
     assert.match(document.querySelector('[role=log]')!.textContent!, /Earlier question/);
     await pick('Muse · PC'); await pick('Dot 1 · VPS');
     await act(async () => { late!(); });

@@ -13,6 +13,8 @@ export type DirectTurn = {
   clientMessageId: string;
   text: string;
   status: 'pending' | 'completed' | 'failed';
+  /** First receipt from the addressed executor or provider. Independent of reply success. */
+  receivedAt?: number;
   createdAt: number;
   updatedAt: number;
   reply?: string;

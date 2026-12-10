@@ -47,7 +47,7 @@ export type ConnectorStatus = {
   activeTurn: boolean;
   capabilities: { networkAccess: boolean; fullAccess: boolean; defaultPermissionMode?: PermissionMode; fileUpload?: boolean; sessionArchive?: boolean; sessionDelete?: boolean;
     sessionArchivePendingApproval?: boolean; sessionRestore?: boolean; desktopNativeImages?: boolean; desktopNativeState?: boolean;
-    legacySessionAppServer?: boolean; dot?: boolean; antigravity?: boolean; accountControl?: boolean; turnSteer?: boolean;
+    legacySessionAppServer?: boolean; dot?: boolean; antigravity?: boolean; accountControl?: boolean; accountQuota?: boolean; turnSteer?: boolean;
     turnReceiptGeneration?: string; nativeImages?: boolean };
 };
 export type SessionPermissionConfig = {

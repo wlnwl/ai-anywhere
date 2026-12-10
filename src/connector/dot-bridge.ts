@@ -46,7 +46,7 @@ export class DotBridge {
     return { requestId: `${upstreamId}.${this.sign('read', deviceId, upstreamId)}` };
   }
 
-  async read(deviceId: string, requestId: unknown, signal?: AbortSignal): Promise<DotResult> {
+  async read(deviceId: string, requestId: unknown, signal?: AbortSignal, onReceived?: () => void): Promise<DotResult> {
     const upstreamId = this.unwrap(deviceId, requestId);
     const path = `api/messages/${upstreamId}`;
     const [status, page] = await Promise.all([
@@ -66,6 +66,7 @@ export class DotBridge {
         messages.push({ id: item.id, kind: item.kind, text: item.text.slice(0, MAX_REPLY_LENGTH) });
       }
     }
+    if (status.delivery_status === 'accepted' || messages.length) onReceived?.();
     if (messages.some(item => item.kind === 'reply')) return { state: 'completed', messages };
     if (status.reply_status === 'replied') {
       if (typeof status.reply !== 'string') throw new Error('dot_invalid_response');
@@ -81,12 +82,15 @@ export class DotBridge {
     return { state: 'pending', messages };
   }
 
-  async waitForReply(caller: string, text: string, attempt: string, signal: AbortSignal) {
+  async waitForReply(caller: string, text: string, attempt: string, signal: AbortSignal, onReceived?: () => void) {
     signal.throwIfAborted();
     const { requestId } = await this.send(caller, text, attempt, signal);
     for (;;) {
       signal.throwIfAborted();
-      const result = await this.read(caller, requestId, signal);
+      const result = await this.read(caller, requestId, signal, () => {
+        onReceived?.();
+        onReceived = undefined;
+      });
       if (result.state === 'completed') {
         const reply = result.messages.find(message => message.kind === 'reply')?.text.trim();
         if (!reply) throw new Error('dot_empty_reply');

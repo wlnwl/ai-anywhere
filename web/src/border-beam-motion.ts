@@ -1,14 +1,18 @@
 // Motion and palettes from https://stringers.io/motion/code/expo/border-beam-card.tsx
 const PERIOD = 2.75;
 const TAU = 2 * Math.PI;
+// Five simultaneous colors along the comet, from its bright head to its tail.
 const palettes = [
-  [1, .93, .8, 1, .4, .14, .86, .1, .08],
-  [.9, .97, 1, .3, .58, 1, .62, .18, 1],
-  [.92, 1, .9, .16, .92, .58, 0, .46, .72],
+  [.55, 1, 1, .23, .62, 1, .72, .32, 1, 1, .28, .58, 1, .76, .22],
+  [1, .9, .45, 1, .53, .21, 1, .27, .55, .67, .32, 1, .23, .76, 1],
+  [.72, 1, .48, .18, .91, .58, .14, .8, 1, .46, .42, 1, .99, .36, .78],
 ];
 
 export class BorderBeamMotion {
   dragTarget: number | null = null;
+  private lastSeconds = 0;
+  private travelSeconds = 0;
+  private speed?: number;
   private offset = .18;
   private shown = .18;
   private grab = 0;
@@ -31,9 +35,17 @@ export class BorderBeamMotion {
     this.switchedAt = this.flaredAt = seconds;
   }
 
-  frame(seconds: number, delta: number) {
+  frame(seconds: number, delta: number, running: boolean) {
     const dt = Math.min(.05, Math.max(0, delta));
-    const turns = seconds / PERIOD;
+    // Integrate the changing speed without jumping phase. Gesture and flare clocks stay in real seconds.
+    const elapsed = Math.max(0, seconds - this.lastSeconds);
+    const targetSpeed = running ? 1 : 1 / 3;
+    const difference = (this.speed ?? targetSpeed) - targetSpeed;
+    const decay = Math.exp(-5 * elapsed);
+    this.travelSeconds += targetSpeed * elapsed + difference * (1 - decay) / 5;
+    this.speed = targetSpeed + difference * decay;
+    this.lastSeconds = seconds;
+    const turns = this.travelSeconds / PERIOD;
     const auto = turns + .022 * Math.sin(TAU * turns * 2);
     if (this.dragTarget !== null) {
       let distance = this.dragTarget - (this.shown - Math.floor(this.shown));

@@ -27,6 +27,10 @@ export class ProjectBotDirectChats {
     for (const name of readdirSync(directory).filter(name => name.endsWith('.json'))) {
       const row: RecordRow = JSON.parse(readFileSync(join(directory, name), 'utf8'));
       if (row.id + '.json' !== name) throw new Error('direct_history_unavailable');
+      if (!row.turn.receivedAt && (row.turn.status === 'completed' ||
+          (!row.bot.routeId.startsWith('api:') && row.milestones?.length))) {
+        row.turn.receivedAt = row.turn.updatedAt;
+      }
       this.records.set(row.id, row);
       if (row.turn.status !== 'pending') continue;
       if (row.claimId) this.fail(row, 'direct_delivery_unknown', false);
@@ -135,14 +139,20 @@ export class ProjectBotDirectChats {
     const kind = ROOM_REPLY_MILESTONES.find(value => value === payload.kind);
     if (!kind) throw new Error('collab_invalid_progress');
     if (row.turn.status !== 'pending' || row.milestones?.includes(kind)) return false;
-    this.save({ ...row, milestones: [...(row.milestones ?? []), kind], turn: { ...row.turn, updatedAt: Date.now() } });
+    const at = Date.now();
+    this.save({ ...row, milestones: [...(row.milestones ?? []), kind], turn: { ...row.turn, receivedAt: row.turn.receivedAt ?? at, updatedAt: at } });
     return true;
   }
 
   finish(routeId: string, identity: string, payload: Payload) {
-    const row = this.receipt(routeId, identity, payload);
+    let row = this.receipt(routeId, identity, payload);
     if (payload.status !== 'completed' && payload.status !== 'failed') throw new Error('collab_invalid_status');
     if (row.turn.status !== 'pending') return { ok: true };
+    // A failed result from a bound connector still proves it received the
+    // assignment. The relay-side API runner may fail before contacting its model.
+    if (!row.turn.receivedAt && (!routeId.startsWith('api:') || payload.status === 'completed')) {
+      row = { ...row, turn: { ...row.turn, receivedAt: Date.now() } };
+    }
     const result = payload.result;
     if (typeof result !== 'string' || !result.trim()) this.fail(row, 'direct_reply_empty');
     else if (payload.status === 'failed') this.fail(row, result.slice(0, 2000));

@@ -6,7 +6,7 @@ import { ConversationTimeline, type TimelineBubbleArrival } from '../web/src/con
 import { useSendPlane } from '../web/src/send-plane.js';
 import type { TimelineItem } from '../web/src/history-utils.js';
 
-test('assigning a new thread ID rebinds the delivery ticks without replaying bubble arrival', async t => {
+test('Codex receipt follows the message through confirmation and a new thread ID, without replaying arrival', async t => {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
   for (const [key, value] of Object.entries({
     window, document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
@@ -25,12 +25,12 @@ test('assigning a new thread ID rebinds the delivery ticks without replaying bub
   ];
   const springs: HTMLElement[] = [];
   const mounts: HTMLElement[] = [];
-  function Chat({ threadId }: { threadId: string | null }) {
+  function Chat({ threadId, stage }: { threadId: string | null; stage?: 'sent' | 'received' }) {
     const plane = useSendPlane('same selection');
     const [arrival, setArrival] = useState<TimelineBubbleArrival | null>(null);
     return createElement(Fragment, null,
       createElement(ConversationTimeline, {
-        key: String(threadId), threadId, environmentId: 'pc', timeline: items, bubbleArrival: arrival,
+        key: String(threadId), threadId, environmentId: 'pc', timeline: [items[0], {...items[1], deliveryState: stage}], bubbleArrival: arrival,
         messageListRef: { current: null }, messageContentRef: { current: null },
         creatingNewSession: false, initialHistoryLoaded: true, nextCursor: null, historyLoading: false,
         olderHistoryError: false, olderHistoryAutoLoadEnabled: false, knownAttachments: {}, attachmentUrls: {},
@@ -53,7 +53,6 @@ test('assigning a new thread ID rebinds the delivery ticks without replaying bub
       } }, plane.icon), plane.overlay);
   }
   const bubble = () => document.querySelector<HTMLElement>('[data-timeline-id="sent"] .message.user')!;
-  const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   try {
     await act(async () => root.render(createElement(Chat, { threadId: null })));
     const icon = document.querySelector('.send-plane-icon')!;
@@ -61,18 +60,21 @@ test('assigning a new thread ID rebinds the delivery ticks without replaying bub
     Object.defineProperties(button, { clientWidth: { value: 36 }, clientHeight: { value: 36 } });
     Object.defineProperty(icon, 'getBoundingClientRect', { value: () => ({ left: 200, top: 200, width: 17, height: 17 }) });
     await act(async () => { button.dispatchEvent(new window.Event('click', { bubbles: true })); });
-    await act(async () => { await wait(710); });
+    assert.equal(document.querySelector('[data-receipt]'), null, 'animation alone cannot acknowledge either stage');
+    assert.equal(button.querySelectorAll('svg').length, 1, 'the button only contains its plane');
+    await act(async () => root.render(createElement(Chat, { threadId: null, stage: 'sent' })));
     const first = bubble();
-    assert.ok(first.querySelector('.send-plane-delivery'));
-    await act(async () => root.render(createElement(Chat, { threadId: 'server-id' })));
-    await act(async () => { await wait(10); });
+    assert.equal(first.querySelectorAll('[data-receipt=sent] path').length, 1);
+    await act(async () => root.render(createElement(Chat, { threadId: null, stage: 'received' })));
+    assert.equal(first.querySelectorAll('[data-receipt=received] path').length, 2);
+    await act(async () => root.render(createElement(Chat, { threadId: 'server-id', stage: 'received' })));
     const replacement = bubble();
     assert.notEqual(first, replacement);
     assert.deepEqual(mounts, [first, replacement]);
     assert.deepEqual(springs, [first]);
-    assert.ok(replacement.querySelector('.send-plane-delivery'));
-    assert.equal(first.querySelector('.send-plane-delivery'), null);
-    assert.equal(document.querySelectorAll('.send-plane-delivery').length, 1);
+    assert.equal(replacement.querySelectorAll('[data-receipt=received] path').length, 2);
+    assert.equal(document.contains(first), false);
+    assert.equal(document.querySelectorAll('[data-receipt]').length, 1);
   } finally {
     await act(async () => root.unmount());
   }

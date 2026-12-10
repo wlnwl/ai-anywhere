@@ -29,3 +29,25 @@ test('Codex quota distinguishes loading, unavailable and empty results', () => {
   assert.match(render({ status: 'unavailable' }), /暂时无法读取额度/);
   assert.match(render({ status: 'ready', limits: { rateLimits: null, rateLimitsByLimitId: {} } }), /暂无可显示的额度/);
 });
+
+test('agy groups each real bucket under its model group, with separate empty, depleted and full rings', () => {
+  const bucket = (limitId: string, limitName: string, usedPercent: number | null, windowDurationMins: number) => ({
+    limitId, limitName, primary: usedPercent === null ? null : { usedPercent, windowDurationMins, resetsAt: null }, secondary: null,
+  });
+  const html = render({ status: 'ready', limits: { provider: 'antigravity', rateLimits: null, rateLimitsByLimitId: {
+    'gemini-weekly': bucket('gemini-weekly', 'Gemini Models', 67.8, 10080),
+    'gemini-5h': bucket('gemini-5h', 'Gemini Models', 6.6, 300),
+    '3p-5h': bucket('3p-5h', 'Claude and GPT models', 100, 300),
+    '3p-weekly': bucket('3p-weekly', 'Claude and GPT models', null, 10080),
+    'other-5h': bucket('other-5h', 'Other', 0, 300),
+  } } });
+  assert.equal((html.match(/Gemini Models/g) || []).length, 1);
+  assert.equal((html.match(/class="agy-quota-track"/g) || []).length, 5);
+  assert.equal((html.match(/class="agy-quota-arc"/g) || []).length, 3);
+  assert.match(html, /5 小时<strong>剩余 93.4%/);
+  assert.match(html, /每周<strong>剩余 32.2%/);
+  assert.match(html, /剩余 0%/);
+  assert.match(html, /剩余 100%/);
+  assert.match(html, /每周<strong>未获取/);
+  assert.doesNotMatch(html, /Codex/);
+});

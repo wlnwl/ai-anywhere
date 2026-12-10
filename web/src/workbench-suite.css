@@ -289,6 +289,18 @@
   background: transparent;
 }
 .suite-quota-wrap .account-dialog-quota > h3 { display: none; }
+.suite-quota-wrap p[role="status"] { margin: 0; color: var(--appearance-muted); font-size: 12px; }
+.agy-quota-groups { display: grid; gap: 12px; }
+.agy-quota-group + .agy-quota-group { padding-top: 10px; border-top: 1px solid var(--appearance-border, #354053); }
+.agy-quota-group h4 { margin: 0 0 7px; font-size: 12px; }
+.agy-quota-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px; }
+.agy-quota-reading { display: flex; align-items: center; gap: 6px; }
+.agy-quota-reading svg { flex: none; width: 30px; height: 30px; fill: none; stroke-width: 3; }
+.agy-quota-track { stroke: var(--appearance-border, #354053); }
+.agy-quota-arc { stroke: var(--appearance-accent, #8187fb); }
+.agy-quota-reading span, .agy-quota-window small { color: var(--appearance-muted); font-size: 11px; }
+.agy-quota-reading strong { display: block; color: var(--appearance-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+.agy-quota-window small { display: block; margin-top: 3px; }
 
 .suite-stat-grid {
   display: grid;

@@ -62,7 +62,8 @@ public class MainActivity extends Activity {
  private TextView appTitle, deviceLabel;
  private LinearLayout deviceControl;
  private Button sessionsButton, moreButton, localAgentButton;
- private LinearLayout composer;
+ private BorderBeamCard composer;
+ private String workingThread = "";
  private FrameLayout canvas;
  private Button welcomeAction;
  private Button workspaceButton, assistantsButton, promptsButton, imageButton;
@@ -1037,6 +1038,11 @@ public class MainActivity extends Activity {
        boolean ok=frame.optBoolean("ok");
        JSONObject result=frame.optJSONObject("data");
        String acceptedTurn=result == null ? "" : result.optString("turnId", "");
+       String resultThread = result == null ? "" : result.optString("threadId", "");
+       if (ok && (resultThread.isEmpty() || (!id.equals(newSessionRequestId) && !resultThread.equals(target)))) {
+         ok = false;
+         error = "desktop_delivery_unknown";
+       }
        boolean uncertain=images.ownsTurn(id) ? !frame.optBoolean("definitelyNotSent") : deliveryUncertain(error);
        images.turnResult(id,ok,uncertain, ok ? "" : uncertain ? error : sendError(error),
                !ok && !uncertain && ("legacy_session_busy".equals(error) || "thread_active_writer_conflict".equals(error)));
@@ -1066,7 +1072,7 @@ public class MainActivity extends Activity {
        }
        attachmentDraftText.remove(id);sendDraftKeys.remove(id);
        if(selectedDeviceId.equals(device)&&thread.equals(target)) {
-         if(ok) sendButton.confirm(id); else sendButton.reject(id);
+         if (!ok) sendButton.reject(id);
          renderConversation(false);
          notice(ok?"指令已送达，正在同步回复…":uncertain?"送达待核实，请先同步记录":sendError(error));
          scheduleHistory(150);
@@ -1135,6 +1141,8 @@ public class MainActivity extends Activity {
        JSONObject document=(JSONObject)data;
        if(document.has("id")&&!thread.equals(document.optString("id"))){notice("会话返回不匹配，已忽略旧记录");scheduleHistory(HISTORY_RETRY_INTERVAL_MS);return;}
        currentManaged="appServer".equals(document.optString("executionRoute"));
+       JSONObject latest = document.optJSONArray("turns") == null ? null : document.optJSONArray("turns").optJSONObject(0);
+       if (latest != null && latest.has("status")) workingThread = activeThreadStatus(latest.optString("status")) ? thread : "";
        List<ConversationHistory.Message> rows=ConversationHistory.parse(document);
        boolean earlierChanged="codex".equals(agentId)&&!showFullProcess()&&earlierSummary.updateHead(document,rows);
        String signature=historyFingerprint(rows);
@@ -1263,6 +1271,7 @@ public class MainActivity extends Activity {
    showApprovalStatus(false,null);activeApproval=null;promptedApprovalId="";dismissApprovalDialog();
    resetAgentStatus(); images.interrupted();
    ready=false;selectingDevice=false;generation++;
+   workingThread=""; updateComposerWork();
    earlierSummary.clear();
    sessionPages.cancel();
    taskInbox.clear();
@@ -1847,6 +1856,7 @@ public class MainActivity extends Activity {
    saveComposerDraft();
    generation++;thread=item.optString("id");conversationTitle=item.optString("title",item.optString("name","会话"));
    currentManaged="appServer".equals(item.optString("executionRoute"));
+   workingThread = activeThreadStatus(item.optString("status")) ? thread : "";
    contextTokens=-1;contextWindow=0;
    models.select(thread,ready);
    prefs.edit().putString("thread:"+selectedDeviceId,thread).putString("title:"+selectedDeviceId,conversationTitle).apply();
@@ -1954,6 +1964,12 @@ public class MainActivity extends Activity {
      if(!target.isEmpty())adoptNewSession(target,newSessionPendingText);
    }
    if(!target.isEmpty()&&!target.equals(thread))return;
+   if (!thread.isEmpty() && thread.equals(target)) {
+     if ("turn.started".equals(event) || "turn.delta".equals(event) || "turn.reasoning".equals(event)) workingThread = thread;
+     else if ("turn.ended".equals(event) || "turn.error".equals(event) || "turn.final".equals(event)) workingThread = "";
+     else if ("desktop.state".equals(event) && payload.has("status")) workingThread = activeThreadStatus(payload.optString("status")) ? thread : "";
+     updateComposerWork();
+   }
    if(thread.isEmpty())return;
    if(event.equals("approval.requested")&&payload!=null) {
      String approvalId=payload.optString("approvalId");
@@ -1996,6 +2012,8 @@ public class MainActivity extends Activity {
  }
 
  private void updateConversationHeader() {
+   updateComposerWork();
+
    bindComposerDraft();
    appTitle.setText(thread.isEmpty() || conversationTitle.trim().isEmpty() ? "AI Anywhere" : conversationTitle);
    String host = prefs.getString("deviceName:" + selectedDeviceId, selectedDeviceId);
@@ -2008,7 +2026,16 @@ public class MainActivity extends Activity {
    updateDeviceIndicator();
  }
 
+ private void updateComposerWork() {
+   if (composer != null) composer.setTaskRunning(ready && !thread.isEmpty() && thread.equals(workingThread));
+ }
+
+ private static boolean activeThreadStatus(String status) {
+   return "inProgress".equals(status) || "active".equals(status) || "waiting".equals(status) || "running".equals(status);
+ }
+
  private void showNoConversation() {
+   updateComposerWork();
    showHistoryPlaceholder("尚未选择会话", ready ? "打开会话列表或新建会话，开始发送指令。" : "在会话列表中打开记录，继续发送消息。");
    LinearLayout actions = new LinearLayout(this);
    actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -2104,15 +2131,19 @@ public class MainActivity extends Activity {
  void showPendingSends() {
    for(SendLedger.Entry entry:sends.entries(selectedDeviceId,thread)) {
      if(entry.state.equals("confirmed"))continue;
-     String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"电脑已收到，等待确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
+     String label=entry.state.equals("pending")?"发送中…":entry.state.equals("receipt")?"已发出，等待电脑确认…":entry.state.equals("accepted")?"已发送，等待记录同步":entry.state.equals("failed")?sendError(entry.detail):"结果待确认，请先同步记录，勿重复发送";
      int count=body.getChildCount();
-     addMessage("user",entry.text,label);
+     addMessage("user", entry.text, label, "", "", entry.receiptLevel(), entry.receiptChangedAt);
      if(body.getChildCount()>count)sendButton.arrive(entry.id,body.getChildAt(count));
    }
  }
 
  void addMessage(String kind,String value,String state) {addMessage(kind,value,state,"","");}
  void addMessage(String kind,String value,String state,String imagePath,String imageName) {
+   // User rows in a device history snapshot are already present on that device.
+   addMessage(kind, value, state, imagePath, imageName, kind.equals("user") ? 2 : 0, 0);
+ }
+ void addMessage(String kind,String value,String state,String imagePath,String imageName,int receipt,long changedAt) {
    if(value==null)value="";
    if ("user".equals(kind)) value = ProcessDisplay.user(ChatDiagnosticSession.visibleText(value), showFullProcess());
    if ("assistant".equals(kind)) value = ProcessDisplay.reply(value, showFullProcess());
@@ -2152,6 +2183,12 @@ public class MainActivity extends Activity {
      badge.setPadding(dp(15),0,dp(15),dp(9));
      badge.setTag(state.startsWith("发送失败") ? HistoryTone.ERROR : user ? HistoryTone.USER_META : HistoryTone.MUTED);
      card.addView(badge);
+   }
+   if (user && receipt > 0) {
+     LinearLayout footer = new LinearLayout(this);
+     footer.setPadding(dp(12), 0, dp(12), dp(6));
+     MessageReceipt.append(footer, "", receipt == 2, changedAt, palette.userMeta);
+     card.addView(footer);
    }
    colorHistory(card);
    LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(user ? -2 : -1, -2);

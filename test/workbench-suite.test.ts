@@ -293,6 +293,42 @@ test('ContextTelemetryControl renders context vial, turn stage, quota limits, an
   }
 });
 
+test('agy quota opens without account-switch permission, refreshes, and distinguishes offline from 0%', async () => {
+  const env = installDom();
+  const root = createRoot(env.document.getElementById('root')!);
+  let reads = 0;
+  const loadQuota = async () => ({
+    provider: 'antigravity', rateLimits: null,
+    rateLimitsByLimitId: { 'gemini-5h': {
+      limitId: 'gemini-5h', limitName: 'Gemini Models', secondary: null,
+      primary: { usedPercent: ++reads === 1 ? 96 : 100, windowDurationMins: 300, resetsAt: null },
+    } },
+  });
+  const render = (online: boolean) => act(async () => root.render(createElement(ContextTelemetryControl, {
+    online, executionState: 'idle', contextUsage: null, progress: {}, quotaProvider: 'antigravity', canLoadQuota: true, loadQuota,
+  })));
+  try {
+    await render(true);
+    const trigger = env.document.querySelector<HTMLButtonElement>('[aria-label="agy 剩余额度"]')!;
+    assert.equal(trigger.textContent, '额度');
+    await act(async () => trigger.click());
+    const quota = env.document.querySelector('.suite-quota-wrap')!;
+    assert.match(quota.textContent!, /剩余 4%/);
+    assert.doesNotMatch(quota.textContent!, /账号/);
+    const refresh = quota.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => refresh.click());
+    assert.match(quota.textContent!, /剩余 0%/);
+    await render(false);
+    assert.match(quota.textContent!, /设备离线/);
+    assert.doesNotMatch(quota.textContent!, /剩余 0%/);
+    assert.equal(refresh.disabled, true);
+    assert.equal(reads, 2);
+  } finally {
+    await act(async () => root.unmount());
+    env.cleanup();
+  }
+});
+
 test('WorkspaceSuiteControl reports direct responders, online workers, tasks, and PromptChips emits selections', async () => {
   const env = installDom();
   const root = createRoot(env.document.getElementById('root')!);

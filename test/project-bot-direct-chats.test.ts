@@ -32,6 +32,7 @@ test('project Bot conversations serialize a dialog, carry role and private conte
   assert.equal(store.claim('codex', 'wrong', caps), null);
   const claim = () => store.claim('codex', 'key', caps);
   const assigned = claim()!;
+  assert.equal(store.history('a', 'p1', 'planner').turns[0].receivedAt, undefined);
   assert.equal(assigned.task.roomBotId, 'planner');
   assert.equal(assigned.task.botModel, 'role-model');
   assert.equal(assigned.task.botReasoningEffort, 'high');
@@ -53,8 +54,11 @@ test('project Bot conversations serialize a dialog, carry role and private conte
   assert.throws(() => store.finish('codex', 'wrong', message), /claim_mismatch/);
   assert.throws(() => store.finish('codex', 'key', { ...message, claimId: 'wrong' }), /claim_mismatch/);
   assert.ok(store.roomMilestone('codex', 'key', { ...message, kind: 'started' }));
+  const receivedAt = store.history('a', 'p1', 'planner').turns[0].receivedAt;
+  assert.ok(receivedAt);
   assert.equal(store.roomMilestone('codex', 'key', { ...message, kind: 'started' }), false);
   store.finish('codex', 'key', message);
+  assert.equal(store.history('a', 'p1', 'planner').turns[0].receivedAt, receivedAt);
   store.finish('codex', 'key', { ...message, result: 'late duplicate' });
   const followup = claim()!;
   assert.deepEqual(followup.previousResults.map(item => JSON.parse(item)), [{ user: 'pin Tuesday', assistant: 'Tuesday @reviewer' }]);

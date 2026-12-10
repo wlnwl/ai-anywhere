@@ -4372,6 +4372,7 @@ directional-keys`),
           timer: null,
           frame,
           acknowledged: false,
+          onAcknowledged: options.onAcknowledged,
           send: () => {
             transfer?.abort();
             const attempt = options.onUploadProgress ? new AbortController() : null;
@@ -4410,7 +4411,10 @@ directional-keys`),
     handle(message) {
       if (message.type === "ack" && message.requestId) {
         const pending2 = this.pending.get(message.requestId);
-        if (pending2) pending2.acknowledged = true;
+        if (pending2 && !pending2.acknowledged) {
+          pending2.acknowledged = true;
+          pending2.onAcknowledged?.();
+        }
         return true;
       }
       if (message.type !== "response" || !message.requestId) return false;
@@ -5210,7 +5214,7 @@ ${visibleText}` };
   }
   var chatActions = {
     direct: ["direct.channels", "direct.history", "direct.send"],
-    research: ["collab.list", "collab.room.send", "collab.createProject", "collab.configureMember"],
+    research: ["collab.list", "collab.room.send", "collab.room.received", "collab.createProject", "collab.configureMember"],
     phoneAgent: ["phoneAgent.models", "phoneAgent.complete"]
   };
   function chatRequest(area, action, payload, requestId, accountId, origin) {

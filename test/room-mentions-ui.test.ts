@@ -135,12 +135,32 @@ test('the room advertises direct replies for muse and dot without @ and submits 
   const project: CollabProject = { id: 'proj', name: 'Proj', createdAt: 1, context: '', members: [], roomMessages: [], tasks: [] };
   const writes: Record<string, unknown>[] = [];
   try {
-    await act(async () => {
+    const renderRoom = (next: CollabProject, online = true) => act(async () => {
       root.render(createElement(CollaborationRoom, {
-        project, agents: routes, busy: false, assign() {}, configure() {},
+        project: next, viewerId: 'self', online, agents: routes, busy: false, assign() {}, configure() {},
         commit: async (_action, payload) => { writes.push(payload); return project; },
       }));
     });
+    const own = { id: 'my-message', authorId: 'self', authorName: 'You', text: 'Ready?', createdAt: 1, targetDeviceIds: ['codex'] };
+    const other = { ...own, id: 'other-message', authorId: 'other', authorName: 'Other', receivedAt: 4 };
+    const task = { id:'claim', title:'Work', instructions:'', fileIds:[], deviceId:'codex', targetDeviceId:'codex', roomMessageId:own.id, result:'', createdAt:1, updatedAt:2 };
+    await renderRoom({ ...project, roomMessages: [own, other], tasks: [{ ...task, status: 'queued' }] });
+    const activity = () => document.querySelector('.room-composer [data-beam-activity]')?.getAttribute('data-beam-activity');
+    assert.equal(document.querySelectorAll('.room-post [data-receipt=sent] path').length, 1);
+    const outgoing = document.querySelector('.room-post-outgoing')!;
+    assert.equal(outgoing.querySelector('.room-byline strong')?.textContent, 'You');
+    assert.ok(outgoing.querySelector('.room-outgoing-content [data-receipt=sent]'));
+    assert.equal(document.querySelectorAll('.room-post-outgoing').length, 1);
+    assert.ok(outgoing.parentElement?.querySelector('.room-response'), 'agent replies stay in the original thread');
+    assert.equal(document.querySelector('.room-post [data-receipt=received]'), null, 'other member messages do not show my delivery state');
+    assert.equal(activity(), 'idle');
+    const active: CollabProject = { ...project, roomMessages: [{ ...own, receivedAt: 3 }, other], tasks: [{ ...task, status: 'running' }] };
+    await renderRoom(active);
+    assert.equal(document.querySelectorAll('.room-post [data-receipt=received] path').length, 2);
+    assert.equal(activity(), 'running');
+    await renderRoom(active, false);
+    assert.equal(activity(), 'idle');
+    await renderRoom(project);
     const auto = document.querySelector('.room-targets-auto');
     assert.ok(auto);
     assert.match(auto.textContent!, /Muse · muse · test-transit/);

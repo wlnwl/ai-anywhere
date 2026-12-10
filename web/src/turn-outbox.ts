@@ -5,6 +5,7 @@ import type { QuestionReply } from '../../src/shared/async-questions';
 export type OutgoingTurn = {
   id: string; itemId: string; account: string; environment: string; threadId: string | null; shownThreadId?: string;
   generation?: string; state: 'checking' | 'unknown' | 'rejected'; submittedAt: number; verifyOnly?: boolean;
+  acknowledged?: true;
   prompt: string; visible: string; turnText: string; projectCwd: string; hasAttachment: boolean;
   image?: { path: string }; attachment?: ImageAttachment; questions?: QuestionReply[];
 };
@@ -50,7 +51,13 @@ export function withOutgoingRows(timeline: TimelineItem[], pending: OutgoingTurn
   if (!pending.length) return timeline;
   const result = [...timeline];
   for (const row of pending) {
-    if (result.some(item => item.id === row.itemId && item.transient)) continue;
+    const index = result.findIndex(item => item.id === row.itemId && item.kind === 'user' && item.transient);
+    if (index >= 0) {
+      if (row.acknowledged && row.state !== 'rejected' && !result[index].deliveryState) {
+        result[index] = { ...result[index], deliveryState: 'sent' };
+      }
+      continue;
+    }
     // The canonical transcript may already include this send under a server-assigned item ID.
     // Without that ID, never attach a status by comparing text or render a second copy of the message.
     const receiptOnly = row.state !== 'rejected';

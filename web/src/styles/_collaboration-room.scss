@@ -158,6 +158,33 @@
 .room-thread { width: min(100%, 920px); margin-inline: auto; }
 .room-post { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; }
 .room-post-body { min-width: 0; }
+.room-post-outgoing {
+  width: fit-content;
+  max-width: min(92%, 80ch);
+  margin-inline-start: auto;
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+.room-post-outgoing > .room-avatar { grid-area: 1 / 2; }
+.room-post-outgoing > .room-post-body { grid-area: 1 / 1; }
+.room-post-outgoing .room-byline { justify-content: flex-end; }
+.workspace-page .room-post-outgoing .room-assign { margin-inline-start: 0; }
+.room-post-outgoing + .room-thread-receipt { justify-content: flex-end; margin-inline: 0 40px; }
+.room-thread > .room-response {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(92%, 80ch);
+  margin-inline-start: 0;
+}
+.room-outgoing-content {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline-start: auto;
+  margin-top: 4px;
+  padding: 5px 10px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--appearance-control, var(--workspace-chrome));
+}
 .room-post .progress-markdown { padding: 0; color: inherit; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; }
 .room-post .progress-markdown > :first-child { margin-top: 4px; }
 .room-post .progress-markdown > :last-child { margin-bottom: 0; }

@@ -11,6 +11,7 @@ interface BotArkRequest {
   text: string;
   requestId: string;
   signal: AbortSignal;
+  onReceived?: () => void;
 }
 
 interface SyncedMessage {
@@ -31,7 +32,7 @@ interface Snapshot {
 // Both desktop adapters track the active send per account, even across its bots.
 const busyAccounts = new Set<string>();
 
-export async function runBotArkAgent({ baseUrl, deviceToken, botId, accountId, platform, text, requestId, signal }: BotArkRequest): Promise<string> {
+export async function runBotArkAgent({ baseUrl, deviceToken, botId, accountId, platform, text, requestId, signal, onReceived }: BotArkRequest): Promise<string> {
   signal.throwIfAborted();
   const base = baseUrl.replace(/\/+$/, '');
   const key = JSON.stringify([base, accountId]);
@@ -85,6 +86,7 @@ export async function runBotArkAgent({ baseUrl, deviceToken, botId, accountId, p
       if (index !== -1) {
         const own = current.messages[index];
         if (own.role !== 'user' || own.text !== prompt) throw new Error('botark_request_mismatch');
+        if (own.delivery === 'sent' && onReceived) { onReceived(); onReceived = undefined; }
         if (own.delivery === 'failed' || own.delivery === 'no-reply') throw new Error('botark_turn_' + own.delivery.replace('-', '_'));
         for (const message of current.messages.slice(index + 1)) {
           if (message.role === 'user') throw new Error('botark_turn_interleaved');

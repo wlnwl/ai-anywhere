@@ -16,6 +16,7 @@ import { CodePreview } from './code-preview';
 import { isSvgFilePath, SvgPreview } from './svg-preview';
 import { isHtmlFilePath, HtmlPreview } from './html-preview';
 import { MessageMarkdown } from './message-markdown';
+import { MessageReceipt } from './message-receipt';
 import { QuestionReplyContent } from './question-reply-content';
 import { elapsedLabel } from './live-activity';
 import { t } from './i18n';
@@ -608,6 +609,7 @@ function MessageBubbleComponent({
             </div>
           </section>
         )}
+        {item.kind === 'user' && item.deliveryState && <MessageReceipt state={item.deliveryState} />}
         {imageExpanded && imageSource && item.attachment && (
           <div
             className="image-lightbox"
@@ -790,6 +792,7 @@ export function messagePresentationEqual(left: TimelineItem, right: TimelineItem
     && left.kind === right.kind
     && left.text === right.text
     && left.transient === right.transient
+    && left.deliveryState === right.deliveryState
     && left.completedAt === right.completedAt
     && equalOptionalRecord(left.attachment, right.attachment)
     && equalOptionalRecord(left.visualization, right.visualization)

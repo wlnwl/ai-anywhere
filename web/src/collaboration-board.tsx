@@ -589,7 +589,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     writeLocation(dock.primary, runId, runExecution);
   }
   if (researchPanel) return <div className="workspace-room-pane">
-    <CollaborationRoom project={project} viewerId={viewerId} memberName={name} agents={roomAgents} researchPanel={researchPanel}
+    <CollaborationRoom project={project} viewerId={viewerId} memberName={name} agents={roomAgents} online={relayOnline} researchPanel={researchPanel}
       busy={busy} commit={commitRoom} loadPatch={loadPatch} request={request} />
   </div>;
   const developerTools = <WorkspaceDeveloperTools key={JSON.stringify([project.id, space?.id])} project={project} space={space} requestHost={hostRequest}
@@ -651,7 +651,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
               <button type="button" onClick={connectAgent}>{t('连接执行设备', 'Connect a worker')}</button></div>
           </section>}
         room={<div className="workspace-room-pane">
-          <CollaborationRoom project={project} space={space} viewerId={viewerId} memberName={name} loadPatch={loadPatch} busy={busy} commit={commitRoom}
+          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} commit={commitRoom}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
             openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention} requestedMessage={requestedMessage} messageOpened={messageOpened}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />

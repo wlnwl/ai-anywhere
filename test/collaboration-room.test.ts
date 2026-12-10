@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,71 @@ const agents = [
   { id: 'agy', name: 'AGY', aliases: [], webSearch: false },
 ];
 const identity = (route: string) => route + '-approved';
+
+test('signed-in peers acknowledge only received discussion messages from the same room', t => {
+  const root = mkdtempSync(join(tmpdir(), 'team-receipt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'board.json');
+  const board = new CollaborationBoard(path, () => []);
+  const projectId = board.edit('collab.createProject', { name: 'Team receipts' }, identity).project.id;
+  board.edit('collab.configureMember', { projectId, deviceId: 'codex', enabled: true, workspace: '/repo' }, identity);
+  const space = board.edit('collab.createWorkspace', { projectId, createId: 'workspace:' + randomUUID(),
+    routeId: 'codex', name: 'Discussion' }, identity, agents).workspace!;
+  const [room, workspace, targeted] = [randomUUID(), randomUUID(), randomUUID()];
+  const author = { id: 'alice', name: 'Alice' };
+  for (const payload of [{messageId: room}, {messageId: workspace, workspaceId: space.id},
+      {messageId: targeted, targetDeviceIds: ['codex']}]) {
+    board.sendRoomMessage({ projectId, text: 'Hello', ...payload }, author, agents, identity);
+  }
+  const ack = { projectId, messageIds: [room, workspace, targeted, randomUUID()] };
+  assert.equal(board.acknowledgeRoomMessages(ack, 'alice'), false);
+  assert.equal(board.acknowledgeRoomMessages(ack, 'bob'), true);
+  assert.equal(board.acknowledgeRoomMessages(ack, 'bob'), false);
+  const received = () => new CollaborationBoard(path, () => []).list().projects[0].roomMessages!.map(m => !!m.receivedAt);
+  assert.deepEqual(received(), [true, false, false]);
+  assert.equal(board.acknowledgeRoomMessages({ ...ack, workspaceId: space.id }, 'bob'), true);
+  assert.deepEqual(received(), [true, true, false]);
+});
+
+test('a room send waits for every original recipient and retains genuine delivery across failures and restart', t => {
+  const root = mkdtempSync(join(tmpdir(), 'room-delivery-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'board.json');
+  const board = new CollaborationBoard(path, () => []);
+  const projectId = board.edit('collab.createProject', { name: 'Receipts' }, identity).project.id;
+  const targets = [agents[0], { id: 'api:test', name: 'API', aliases: [], webSearch: false }];
+  for (const agent of targets) board.edit('collab.configureMember', {
+    projectId, deviceId: agent.id, enabled: true, workspace: '/repo',
+  }, identity);
+  const messageId = randomUUID();
+  board.sendRoomMessage({ projectId, messageId, text: 'Confirm', targetDeviceIds: targets.map(a => a.id) },
+    { id: 'alice', name: 'Alice' }, targets, identity);
+  const [native, api] = targets.map(a => {
+    const task = board.claim(a.id, identity(a.id)).assignment!;
+    return { projectId, taskId: task.task.id, claimId: task.claimId };
+  });
+  const message = () => board.list().projects[0].roomMessages![0];
+  assert.equal(message().receivedAt, undefined, 'relay claims are not endpoint receipts');
+  board.roomMilestone('codex', identity('codex'), { ...native, kind: 'received' });
+  assert.deepEqual(message().receivedTargetIds, ['codex']);
+  assert.equal(message().receivedAt, undefined);
+  board.finish('codex', identity('codex'), { ...native, status: 'failed', result: 'generation failed' });
+  assert.equal(message().receivedAt, undefined);
+  board.roomMilestone('api:test', identity('api:test'), { ...api, kind: 'received' });
+  const receivedAt = message().receivedAt;
+  assert.ok(receivedAt);
+  board.finish('api:test', identity('api:test'), { ...api, status: 'failed', result: 'truncated reply' });
+  assert.equal(new CollaborationBoard(path, () => []).list().projects[0].roomMessages![0].receivedAt, receivedAt);
+
+  // Pre-receipt releases wrote a synthetic 'received' milestone for an API
+  // task before contacting the provider. It cannot upgrade an old failed send.
+  const legacy = JSON.parse(readFileSync(path, 'utf8'));
+  delete legacy.projects[0].roomMessages[0].receivedAt;
+  writeFileSync(path, JSON.stringify(legacy));
+  const historical = new CollaborationBoard(path, () => []).list().projects[0].roomMessages![0];
+  assert.equal(historical.receivedAt, undefined);
+  assert.deepEqual(historical.receivedTargetIds, ['codex']);
+});
 
 test('room timing is limited to the current claim, survives reload and never accepts worker timestamps or output', t => {
   const dir = mkdtempSync(join(tmpdir(), 'aia-room-progress-'));

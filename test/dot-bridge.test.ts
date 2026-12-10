@@ -60,9 +60,11 @@ test('Dot bridge repeats the same idempotency key and returns replies only to th
   await assert.rejects(restarted.read('device-b', requestId), { message: 'dot_request_not_found' });
   await assert.rejects(restarted.read('device-a', requestId + 'x'), { message: 'dot_request_not_found' });
   assert.equal(requests.length, 3);
-  assert.deepEqual(await restarted.read('device-a', requestId), {
+  let observed = 0;
+  assert.deepEqual(await restarted.read('device-a', requestId, undefined, () => observed++), {
     state: 'pending', messages: [{ id: 'msg_progress', kind: 'progress', text: 'Working' }],
   });
+  assert.equal(observed, 1, 'signed upstream receipt precedes the final reply');
   complete = true;
   assert.deepEqual(await restarted.read('device-a', requestId), {
     state: 'completed', messages: [{ id: 'msg_progress', kind: 'progress', text: 'Working' },

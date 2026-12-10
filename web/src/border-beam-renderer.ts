@@ -89,11 +89,14 @@ function rgba(palette: readonly number[], index: number, alpha: number) {
 }
 
 function beamColor(palette: readonly number[], u: number, alpha: number) {
-  const from = u < 0.1 ? 0 : 3;
-  const t = u < 0.1 ? u / 0.1 : Math.min(1, (u - 0.1) / 0.75);
+  const band = u < .1 ? 0 : u < .27 ? 1 : u < .51 ? 2 : 3;
+  const from = band * 3;
+  const t = Math.min(1, (u - colorStops[band]) / (colorStops[band + 1] - colorStops[band]));
   const channel = (i: number) => Math.round((palette[from + i] * (1 - t) + palette[from + i + 3] * t) * 255);
   return `rgba(${channel(0)},${channel(1)},${channel(2)},${Math.min(1, alpha)})`;
 }
+
+const colorStops = [0, .1, .27, .51, .85];
 
 export class BorderBeamRenderer {
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -205,11 +208,11 @@ export class BorderBeamRenderer {
     // Retain the host's real surface and content underneath the two transparent light fields.
     ctx.save();
     ctx.clip(this.outside, 'evenodd');
-    glow(230, [[0, 3, 0.115 * boost], [0.45, 6, 0.042 * boost], [1, 6, 0]]);
+    glow(230, [[0, 3, 0.115 * boost], [0.45, 12, 0.042 * boost], [1, 12, 0]]);
     ctx.restore();
     ctx.save();
     ctx.clip(this.path);
-    glow(150, [[0, 3, 0.2 * boost], [0.4, 6, 0.07 * boost], [1, 6, 0]]);
+    glow(150, [[0, 3, 0.2 * boost], [0.4, 12, 0.07 * boost], [1, 12, 0]]);
     ctx.restore();
     ctx.lineWidth = 1;
     ctx.strokeStyle = rgba(palette, 3, 0.05 + 0.04 * frame.breathe + 0.5 * frame.flare);

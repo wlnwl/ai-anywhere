@@ -648,6 +648,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     payload: Record<string, unknown>,
     options: RequestOptions = {},
   ): Promise<T> => requestManagerRef.current!.request<T>(action, payload, options), []);
+  const loadAccountQuota = useCallback((signal: AbortSignal) =>
+    request<RateLimits>('account.rateLimits.read', {}, { signal, timeoutMs: 25_000 }), [request]);
   const openAccounts = useCallback(() => {
     if (secureChannelRef.current?.isReady()) setAccountEnvironmentId(environmentIdRef.current);
   }, []);
@@ -2102,6 +2104,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               }
               setMessageDelivery({ id: row.id, environmentId: row.environment, threadId: id,
                 selectionVersion: selectedRequestRef.current, status: 'confirmed' });
+              setTimeline(current => acknowledgeOptimisticUser(current, row.itemId, Date.now()));
               void loadHistory(id, null, selectedRequestRef.current);
             }
             void refreshSessions();
@@ -2301,6 +2304,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         }),
       }, { requestId: delivery.id, reconcileOnDisconnect: true, onRequestId: requestId => {
         if (!isExistingSession) pendingNewRequestRef.current = requestId;
+      }, onAcknowledged: () => {
+        const row = outgoingRef.current.find(item => item.id === delivery.id);
+        if (row) updateOutgoing(row.id, { ...row, acknowledged: true });
       } });
       const sentAt = Date.now();
       const receipt = confirmedDelivery(delivery, data.threadId);
@@ -3036,6 +3042,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
           <div className="topbar-actions">
             <ChatOutlineButton outline={chatOutline} />
             <ContextTelemetryControl
+              key={environmentId}
               online={online}
               executionState={executionState}
               contextUsage={contextUsage}
@@ -3044,8 +3051,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               effortLabel={modelConfig?.reasoningEffort}
               permissionLabel={permissionConfig?.mode}
               codexReplies={isCodex ? { view: codexItemsView, change: changeCodexItemsView } : undefined}
-              canLoadQuota={accountControlAvailable}
-              loadQuota={signal => request<RateLimits>('account.rateLimits.read', {}, { signal, timeoutMs: 15_000 })}
+              quotaProvider={isCodex ? 'codex' : 'antigravity'}
+              canLoadQuota={connectorStatus?.capabilities.accountQuota ?? (isCodex && accountControlAvailable)}
+              loadQuota={loadAccountQuota}
               onOpenWorkspace={supportsCollaboration ? () => window.open('/workspace', '_blank', 'noopener') : undefined}
               onOpenAccounts={accountControlAvailable ? openAccounts : undefined}
             />
@@ -3204,7 +3212,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
             </div>
           )}
           <div className="composer has-border-beam">
-            <ComposerBorderBeam />
+            <ComposerBorderBeam running={online && executionState === 'running' && (!ownedTurnThreadId || ownedTurnThreadId === (threadId || NEW_TURN_KEY))
+              && (messageDelivery?.status !== 'sending' || !!activeTurnIdRef.current)} />
             <input
               ref={attachmentInputRef}
               className="image-input"

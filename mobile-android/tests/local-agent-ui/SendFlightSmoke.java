@@ -8,6 +8,9 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 import android.widget.Button;
 import android.widget.EditText;
 import java.io.File;
@@ -52,8 +55,8 @@ public final class SendFlightSmoke extends Instrumentation {
             SystemClock.sleep(160); gesture(MotionEvent.ACTION_UP,-65);
             SystemClock.sleep(130); capture("flight");
             long until=SystemClock.uptimeMillis()+5000;
-            while(ui(() -> ((Number)field(send,"acknowledged")).longValue())==0 && SystemClock.uptimeMillis()<until)SystemClock.sleep(30);
-            check(ui(() -> ((Number)field(send,"acknowledged")).longValue())>0,"no real local handler completion");
+            while(!hasReceived() && SystemClock.uptimeMillis()<until)SystemClock.sleep(30);
+            check(hasReceived(),"local completion should mark the outgoing bubble");
             boolean reduced=Settings.Global.getFloat(activity.getContentResolver(),
                     Settings.Global.ANIMATOR_DURATION_SCALE,1f)==0f;
             check(ui(() -> (Boolean)field(send,"reduced"))==reduced,"motion did not follow system preference");
@@ -62,20 +65,11 @@ public final class SendFlightSmoke extends Instrumentation {
             ui(() -> { input.setText("/手机自检"); return null; });
             gesture(MotionEvent.ACTION_DOWN,0); gesture(MotionEvent.ACTION_UP,0);
             SystemClock.sleep(240); check(users()==before+2,"tap should submit exactly one message");
-            // A late unrelated ack must not confirm the current message; a failed send must clear the animation.
-            ui(() -> {
-                Method begin=send.getClass().getDeclaredMethod("begin",String.class,EditText.class,String.class);
-                begin.setAccessible(true); begin.invoke(send,"qa-unknown",input,"");
-                Method confirm=send.getClass().getDeclaredMethod("confirm",String.class);
-                confirm.setAccessible(true); confirm.invoke(send,"qa-old");
-                check(((Number)field(send,"acknowledged")).longValue()==0,"foreign ack accepted");
-                Method reject=send.getClass().getDeclaredMethod("reject",String.class);
-                reject.setAccessible(true); reject.invoke(send,"qa-unknown");
-                check("".equals(field(send,"key")),"rejected send still active");
-                return null;
-            });
+            verifyRoundFeedback();
             verifyAssistantReceipts(activity);
-            result.putString("result","PASS: disabled, cancelled drag, single drag/tap dispatch, local acceptance, stale ack, rejection, assistant failed/pending/completed turns, reduced="+reduced);
+            verifyRoomReceipts(activity);
+            verifyAgyQuota(activity);
+            result.putString("result","PASS: single and double anchored to own bubbles, refresh, foreign and partial receipts, model rounds, work/idle, click, drag, cancel, reduced="+reduced);
             finish(Activity.RESULT_OK,result);
         } catch(Throwable e) { result.putString("failure",android.util.Log.getStackTraceString(e)); finish(Activity.RESULT_CANCELED,result); }
     }
@@ -88,26 +82,133 @@ public final class SendFlightSmoke extends Instrumentation {
         });
         waitForIdleSync();
         ui(() -> {
-            Button button=(Button)field(assistant,"send");
-            EditText draft=(EditText)field(assistant,"input");
-            Method begin=button.getClass().getDeclaredMethod("begin",String.class,EditText.class,String.class);
             Method remember=assistant.getClass().getDeclaredMethod("rememberTurn",JSONObject.class);
-            begin.setAccessible(true); remember.setAccessible(true);
-            JSONObject turn=new JSONObject().put("clientMessageId","qa-assistant");
-            begin.invoke(button,"qa-assistant",draft,"");
-            remember.invoke(assistant,turn.put("status","failed"));
-            check("".equals(field(button,"key")) && ((Number)field(button,"acknowledged")).longValue()==0,
-                    "a failed assistant turn displayed send confirmation");
-            for(String status : new String[]{"pending","completed"}) {
-                begin.invoke(button,"qa-assistant",draft,"");
-                check(((Number)field(button,"acknowledged")).longValue()==0,"confirmation before receipt");
-                remember.invoke(assistant,turn.put("status",status));
-                check(((Number)field(button,"acknowledged")).longValue()>0,"valid assistant receipt missing");
-                remember.invoke(assistant,turn.put("status","failed"));
-                check("".equals(field(button,"key")),"later failure did not clear the pending confirmation");
+            Method render=assistant.getClass().getDeclaredMethod("render",boolean.class);
+            remember.setAccessible(true); render.setAccessible(true);
+            JSONObject turn=new JSONObject().put("clientMessageId","qa-assistant")
+                    .put("text","收件状态测试").put("createdAt",System.currentTimeMillis()-60000);
+            View list=(View)field(assistant,"messages");
+            for(String state:new String[]{"pending","failed","pending","completed"}) {
+                remember.invoke(assistant,turn.put("status",state));
+                render.invoke(assistant,false);
+                String mark=state.equals("completed")?"对方已收到":"已发出";
+                check(findReceipt(list,mark)!=null,"expected assistant receipt: "+state);
+            }
+            remember.invoke(assistant,turn.put("status","failed").put("receivedAt",System.currentTimeMillis()));
+            render.invoke(assistant,false);
+            check(findReceipt(list,"对方已收到")!=null,"response failure revoked previous delivery");
+            render.invoke(assistant,false);
+            check(findReceipt(list,"对方已收到")!=null,"history refresh lost receipt");
+            return null;
+        });
+        waitForIdleSync(); capture("assistant-received");
+        ui(() -> {call(assistant,"closeChat");return null;});
+    }
+
+    private boolean hasReceived() throws Exception {
+        return ui(()-> findReceipt((View)field(chat,"rows"),"对方已收到")!=null);
+    }
+
+    private static View findReceipt(View root,String label) {
+        if (label.contentEquals(root.getContentDescription()==null?"":root.getContentDescription())) return root;
+        if(root instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++) {
+                View node=findReceipt(group.getChildAt(i),label); if(node!=null)return node;
+            }
+        }
+        return null;
+    }
+
+    private void verifyRoundFeedback() throws Exception {
+        Object listener=ui(()->{
+            set(chat,"running",true);
+            call(chat,"updateControls");
+            check((Boolean)field(field(chat,"composer"),"taskRunning"),"running task left the border idle");
+            Method create=null;
+            for(Method m:chat.getClass().getDeclaredMethods()) if(m.getName().equals("listener"))create=m;
+            create.setAccessible(true);
+            return create.invoke(chat,field(chat,"runId"),field(chat,"sessionId"),"",null,-1L,null,"");
+        });
+        Object beam=field(chat,"composer");
+        boolean reduced=ui(()->(Boolean)field(beam,"reduced"));
+        double before=ui(()->(Double)field(beam,"travelSeconds"));
+        SystemClock.sleep(1100);
+        if(reduced) check(before==ui(()->(Double)field(beam,"travelSeconds")),"reduced motion still animated the border");
+        else check(ui(()->(Double)field(beam,"speed"))>.8,"busy border did not accelerate");
+        Method status=listener.getClass().getDeclaredMethod("onStatus",String.class); status.setAccessible(true);
+        for(String line:new String[]{"正在请求模型（第 1/6 轮）…","执行工具 1/6：测试工具","正在请求模型（第 2/6 轮）…"}) {
+            status.invoke(listener,line); waitForIdleSync();
+            ui(()->{
+                TextView banner=(TextView)field(chat,"status");
+                if(line.startsWith("执行"))check(banner.getVisibility()==View.VISIBLE&&line.contentEquals(banner.getText()),"tool feedback hidden");
+                else check(banner.getVisibility()!=View.VISIBLE&&!((JSONArray)field(chat,"transcript")).toString().contains(line),"model round leaked");
+                return null;
+            });
+        }
+        ui(()->{set(chat,"running",false);call(chat,"updateControls");
+            check(!(Boolean)field(field(chat,"composer"),"taskRunning"),"completed task left border running");return null;});
+        SystemClock.sleep(900);
+        if(!reduced) check(ui(()->(Double)field(beam,"speed"))<.55,"idle border did not slow down");
+    }
+
+    private void verifyRoomReceipts(Activity activity)throws Exception {
+        Object room=field(activity,"researchRoom");
+        ui(()->{
+            set(room,"account","qa-owner");set(room,"ready",true);
+            Method open=room.getClass().getDeclaredMethod("open",boolean.class);
+            open.setAccessible(true);open.invoke(room,false);return null;
+        });waitForIdleSync();
+        ui(()->{
+            Method add=room.getClass().getDeclaredMethod("addDiscussionCard",JSONObject.class,java.util.List.class,java.util.Map.class);
+            add.setAccessible(true);ViewGroup list=(ViewGroup)field(room,"transcript");
+            JSONObject message=new JSONObject().put("id","fixture").put("text","多人会话回执")
+                .put("authorName","演示成员").put("createdAt",1).put("targetDeviceIds",new JSONArray().put("agent-a").put("agent-b"));
+            JSONObject task = new JSONObject().put("id","qa-task").put("targetDeviceId","agent-a")
+                    .put("roomAgentName","QA Agent").put("status","completed").put("result","已收到");
+            for(String user:new String[]{"other","qa-owner","qa-owner"}) {
+                list.removeAllViews();
+                message.put("authorId",user);
+                add.invoke(room,message,java.util.Collections.singletonList(task),java.util.Collections.emptyMap());
+                ViewGroup thread=(ViewGroup)list.getChildAt(0);
+                check(thread.getChildCount()==2,"reply detached from its root message");
+                android.widget.LinearLayout.LayoutParams post=(android.widget.LinearLayout.LayoutParams)thread.getChildAt(0).getLayoutParams();
+                android.widget.LinearLayout.LayoutParams reply=(android.widget.LinearLayout.LayoutParams)thread.getChildAt(1).getLayoutParams();
+                boolean own=user.equals("qa-owner");
+                check(own ? post.getMarginStart()>0 && post.getMarginEnd()==0 : post.getMarginEnd()>0 && post.getMarginStart()==0,"message on wrong side");
+                check(reply.getMarginStart()==0 && reply.getMarginEnd()>0,"agent reply on wrong side");
+                if(user.equals("other"))check(findReceipt(list,"已发出")==null&&findReceipt(list,"对方已收到")==null,"another user's message gained ticks");
+                else if(message.has("receivedAt"))check(findReceipt(list,"对方已收到")!=null,"missing room receipt");
+                else {check(findReceipt(list,"已发出")!=null&&findReceipt(list,"对方已收到")==null,"partial delivery gained double ticks");message.put("receivedAt",1);}
             }
             return null;
         });
+        waitForIdleSync(); capture("room-received");
+    }
+
+    private void verifyAgyQuota(Activity activity)throws Exception {
+        ui(()->{
+            Object account=field(activity,"accounts");
+            Method open=account.getClass().getDeclaredMethod("openQuota",String.class);
+            open.setAccessible(true);open.invoke(account,"agy");
+            JSONObject entry=new JSONObject().put("limitName","Gemini").put("primary",
+                    new JSONObject().put("usedPercent",50.2).put("windowDurationMins",10080));
+            JSONObject unknown=new JSONObject().put("limitName","Claude").put("unavailableReason","missing_window");
+            set(account,"quotaLoaded",true);
+            set(account,"quotaData",new JSONObject().put("rateLimitsByLimitId",new JSONObject().put("gemini",entry).put("unknown",unknown)));
+            call(account,"renderQuota");
+            ViewGroup panel=(ViewGroup)field(account,"quotaPanel");
+            check(panel.getChildCount()==3,"unexpected quota rows");
+            ViewGroup row=(ViewGroup)panel.getChildAt(1);
+            check(row.getChildCount()==2 && row.getContentDescription().toString().contains("49.8%"),"missing percentage ring");
+            check(panel.getChildAt(2) instanceof TextView && ((TextView)panel.getChildAt(2)).getText().toString().contains("没有数据"),"missing quota shown as a ring");
+            return null;
+        });
+        waitForIdleSync();capture("agy-quota");
+    }
+
+    private static void set(Object owner,String name,Object value)throws Exception {
+        Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);f.set(owner,value);
     }
 
     private int users() throws Exception {

@@ -34,6 +34,9 @@ export type CollabRoomMessage = {
   authorName: string;
   text: string;
   targetDeviceIds: string[];
+  /** All addressed agents confirmed delivery, or another member received an unaddressed discussion post. */
+  receivedAt?: number;
+  receivedTargetIds?: string[];
   explicitTargetDeviceIds?: string[];
   clientSentAt?: number;
   publicationId?: string;

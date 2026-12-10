@@ -3,7 +3,7 @@ import { BEAM_PADDING, BorderBeamRenderer } from './border-beam-renderer';
 import { BorderBeamMotion } from './border-beam-motion';
 
 // A decorative layer inside the existing composer, behind its editable content and menus.
-export function ComposerBorderBeam() {
+export function ComposerBorderBeam({ running }: { running: boolean }) {
   const layerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -25,7 +25,7 @@ export function ComposerBorderBeam() {
       const delta = previousTime === null ? 0 : (now - previousTime) / 1000;
       previousTime = now;
       elapsed += delta;
-      renderer.draw(motion.frame(elapsed, delta));
+      renderer.draw(motion.frame(elapsed, delta, layer?.dataset.beamActivity === 'running'));
       raf = requestAnimationFrame(animate);
     }
     function updatePlayback() {
@@ -33,7 +33,7 @@ export function ComposerBorderBeam() {
       previousTime = null;
       if (!sized || document.hidden || !visible) return;
       if (reduce.matches) {
-        renderer.draw({ ...motion.frame(elapsed, 0), grab: 0, flareK: 0, flare: 0, boost: 1 });
+        renderer.draw({ ...motion.frame(elapsed, 0, false), grab: 0, flareK: 0, flare: 0, boost: 1 });
       } else {
         raf = requestAnimationFrame(animate);
       }
@@ -99,7 +99,7 @@ export function ComposerBorderBeam() {
       window.removeEventListener('resize', measure);
     };
   }, []);
-  return <div className="composer-border-beam" ref={layerRef} aria-hidden="true"
+  return <div className="composer-border-beam" ref={layerRef} aria-hidden="true" data-beam-activity={running ? 'running' : 'idle'}
     style={{ '--beam-padding': BEAM_PADDING + 'px' } as CSSProperties}>
     <canvas ref={canvasRef} data-border-beam="" />
     <span className="beam-horizontal-edges" /><span className="beam-vertical-edges" />

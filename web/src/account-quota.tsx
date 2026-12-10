@@ -12,6 +12,8 @@ type Limit = {
   secondary: LimitWindow | null;
 };
 export type RateLimits = {
+  provider?: string;
+  unavailableReason?: string;
   rateLimits: Limit | null;
   rateLimitsByLimitId: Record<string, Limit> | null;
 };
@@ -53,7 +55,51 @@ function quotaGroups(limits: RateLimits) {
   });
 }
 
-export function AccountQuota({ state }: { state: QuotaState }) {
+function AntigravityQuota({ state }: { state: QuotaState }) {
+  const limits = state.status === 'ready' ? state.limits : null;
+  const groups = new Map<string, { id: string; minutes: number | null; window: LimitWindow | null }[]>();
+  for (const [id, limit] of Object.entries(limits?.rateLimitsByLimitId || {})) {
+    const name = limit.limitName || id;
+    const windows = groups.get(name) || [];
+    const minutes = limit.primary?.windowDurationMins
+      ?? (id.endsWith('-weekly') ? 10080 : id.endsWith('-5h') ? 300 : null);
+    windows.push({ id, minutes, window: limit.primary });
+    groups.set(name, windows);
+  }
+  if (!groups.size) {
+    const notice = state.status === 'loading' ? t('正在读取额度…', 'Loading limits…')
+      : limits?.unavailableReason === 'authentication_required' ? t('请在这台电脑上登录 agy 后刷新。', 'Sign into agy on this computer and refresh.')
+      : t('暂未获取额度，请刷新后重试。', 'Quota unavailable. Refresh to try again.');
+    return <p role="status">{notice}</p>;
+  }
+  return <div className="agy-quota-groups">
+    {[...groups].map(([name, windows]) => <section className="agy-quota-group" key={name}>
+      <h4>{name}</h4>
+      <div className="agy-quota-windows">{windows.sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity)).map(({ id, minutes, window }) => {
+        const remaining = window && Number.isFinite(window.usedPercent) ? Math.max(0, Math.min(100, 100 - window.usedPercent)) : null;
+        const label = minutes === 10080 ? t('每周', 'Weekly') : minutes === 300 ? t('5 小时', '5-hour') : minutes ? windowLabel(minutes, 'primary') : id;
+        const formatted = remaining === null ? t('未获取', 'Unavailable') : percentage.format(remaining / 100);
+        const reset = window?.resetsAt ? new Date(window.resetsAt * 1000) : null;
+        return <div className="agy-quota-window" key={id}>
+          <div className="agy-quota-reading">
+            <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+              <circle className="agy-quota-track" cx="16" cy="16" r="12" />
+              {remaining !== null && remaining > 0 && <circle className="agy-quota-arc" cx="16" cy="16" r="12"
+                pathLength="100" strokeDasharray={`${remaining} 100`} transform="rotate(-90 16 16)" />}
+            </svg>
+            <span>{label}<strong>{remaining === null ? formatted : t(`剩余 ${formatted}`, `${formatted} remaining`)}</strong></span>
+          </div>
+          {reset && Number.isFinite(reset.getTime()) && <small>{t('重置于', 'Resets')} <time dateTime={reset.toISOString()}>{resetDate.format(reset)}</time></small>}
+        </div>;
+      })}</div>
+    </section>)}
+  </div>;
+}
+
+export function AccountQuota({ state, provider }: { state: QuotaState; provider?: 'codex' | 'antigravity' }) {
+  if (provider === 'antigravity' || (state.status === 'ready' && state.limits.provider === 'antigravity')) {
+    return <AntigravityQuota state={state} />;
+  }
   const groups = state.status === 'ready' ? quotaGroups(state.limits) : [];
   const notice = state.status === 'loading'
     ? t('正在读取额度…', 'Loading limits…')

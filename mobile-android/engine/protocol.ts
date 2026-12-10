@@ -106,7 +106,7 @@ function isRelayReady() {
 type ChatArea = 'direct' | 'research' | 'phoneAgent';
 const chatActions = {
   direct: ['direct.channels', 'direct.history', 'direct.send'],
-  research: ['collab.list', 'collab.room.send', 'collab.createProject', 'collab.configureMember'],
+  research: ['collab.list', 'collab.room.send', 'collab.room.received', 'collab.createProject', 'collab.configureMember'],
   phoneAgent: ['phoneAgent.models', 'phoneAgent.complete'],
 };
 

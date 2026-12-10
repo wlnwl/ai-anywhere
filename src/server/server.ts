@@ -156,7 +156,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const channels = accounts ? options.agentChannels ?? new AgentChannels(registryPath ? registryPath + '.agents.json' : null) : null;
   const testingChannels = new Set<string>();
   const directChats: DirectChats | null = channels ? new DirectChats(registryPath ? registryPath + '.direct' : null,
-    (id, text, requestId, signal) => channels.runDirect(id, text, requestId, signal), notifyDirect, () => apiWorkers?.wake()) : null;
+    (id, text, requestId, signal, onReceived) => channels.runDirect(id, text, requestId, signal, onReceived), notifyDirect, () => apiWorkers?.wake()) : null;
   const botDirect = accounts ? new ProjectBotDirectChats(registryPath ? registryPath + '.bot-direct' : null,
     (projectId, botId) => board.botDirectTarget(projectId, botId, agentCatalog(projectId), approvedIdentityForRoute),
     (accountId, projectId, botId) => notifyAccountDirect(accountId, 'project-bot:' + projectId + ':' + botId)) : null;
@@ -694,6 +694,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (action === 'collab.replyWorkerEvent') {
               data = board.replyWorkerEvent(payload, meta.account?.accountId ?? meta.device.id);
               changed = true;
+            } else if (action === 'collab.room.received') {
+              changed = !!meta.account && board.acknowledgeRoomMessages(payload, meta.account.accountId);
+              data = { ok: true };
             } else if (action === 'collab.roomAttachmentGrant') {
               const projectId = payload.projectId;
               if (typeof projectId !== 'string' || !board.projectExists(projectId)) throw new Error('collab_project_not_found');

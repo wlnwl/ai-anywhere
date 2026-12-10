@@ -1,7 +1,7 @@
 import { createRef, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  checkAtMs, checkPath, clamp, deliveryAtMs, dockAtMs, flightMs, flightPoint, flightProgress,
+  checkAtMs, clamp, dockAtMs, flightMs, flightPoint, flightProgress,
   planePath, PlaneSpring, trailDots,
 } from './send-plane-motion';
 
@@ -10,8 +10,7 @@ type Origin = {
   x: number; y: number; flipX: number; flipY: number; radius: number; host: Element; started: number;
   ghost?: { text: string; x: number; y: number; width: number; font: string; color: string };
 };
-type Attempt = { started: number; confirmed: boolean; docked: boolean; bubble: HTMLElement | null; ticksStarted?: number };
-type Delivery = { node: HTMLElement; started: number };
+type Attempt = { started: number; confirmed: boolean; docked: boolean; bubble: HTMLElement | null };
 export type SendPlaneReceipt = { confirm(): void; fail(): void; arrive(node: HTMLElement): void };
 const silentReceipt: SendPlaneReceipt = { confirm() {}, fail() {}, arrive() {} };
 
@@ -43,36 +42,6 @@ function arrivalKeyframes(width: number, height: number) {
   return frames;
 }
 
-const tickA = [[0, 4.125], [3.25, 7.5], [8.84, 0.375]];
-const tickB = [[4.94, 5.55], [7.41, 7.5], [13, 0.375]];
-const tickLengths = [tickA, tickB].map(([a, b, c]) =>
-  Math.hypot(b[0] - a[0], b[1] - a[1]) + Math.hypot(c[0] - b[0], c[1] - b[1]));
-const tickSplit = tickLengths[0] / (tickLengths[0] + tickLengths[1]);
-
-function DeliveryTicks({ started }: { started: number }) {
-  const [ref] = useState(() => createRef<SVGSVGElement>());
-  useLayoutEffect(() => {
-    const elapsed = Math.max(0, performance.now() - started);
-    if (!ref.current || elapsed >= 340 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const animations = Array.from(ref.current.children).map((path, i) => {
-      const hidden = String(tickLengths[i] + 2);
-      const animation = path.animate?.([
-        { strokeDashoffset: hidden, offset: 0 },
-        { strokeDashoffset: i ? hidden : '0', offset: tickSplit },
-        { strokeDashoffset: '0', offset: 1 },
-      ], { duration: 340, easing: 'cubic-bezier(0,0,0.58,1)' });
-      if (animation) animation.currentTime = elapsed;
-      return animation;
-    });
-    return () => animations.forEach(a => a?.cancel());
-  }, [ref, started]);
-  return <svg ref={ref} className="send-plane-delivery" viewBox="0 0 15 9.5" aria-hidden="true"
-    fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-    {[tickA, tickB].map((points, i) => <path key={i} strokeDasharray={`${tickLengths[i]} ${tickLengths[i] + 4}`}
-      d={points.map(([x, y], index) => `${index ? 'L' : 'M'}${x + 1} ${y + 1}`).join(' ')} />)}
-  </svg>;
-}
-
 // The business handler owns the send. This director only observes gestures and
 // visualizes one attempt at a time; a late ACK cannot finish another attempt.
 class SendPlaneDirector {
@@ -90,13 +59,11 @@ class SendPlaneDirector {
   private checkTimer = 0;
   private dockTimer = 0;
   private overlayTimer = 0;
-  private deliveryTimer = 0;
   private arrival: Animation | undefined;
   private pointer: { id: number; x: number; y: number } | null = null;
   private reduce: MediaQueryList | null = null;
 
-  constructor(private readonly setOrigin: (value: Origin | null) => void,
-    private readonly setDelivered: (value: Delivery | null) => void) {}
+  constructor(private readonly setOrigin: (value: Origin | null) => void) {}
 
   launch(text?: string): SendPlaneReceipt {
     const button = this.button.current;
@@ -107,7 +74,6 @@ class SendPlaneDirector {
     const now = performance.now();
     const attempt: Attempt = this.attempt = { started: now, confirmed: false, docked: false, bubble: null };
     this.arrival?.cancel();
-    this.setDelivered(null);
     this.charge.to(0, 0.3, 0.55, now);
     this.ready.reset(this.reduce?.matches ? 1 : 0);
     this.sent.reset(0);
@@ -154,12 +120,10 @@ class SendPlaneDirector {
             delay: Math.max(0, attempt.started + 70 - performance.now()), fill: 'backwards',
           });
         }
-        this.showDelivery(attempt);
       },
       confirm: () => {
         if (this.attempt !== attempt || attempt.confirmed) return;
         attempt.confirmed = true;
-        this.showDelivery(attempt);
         const time = performance.now();
         const showAt = Math.max(attempt.started + checkAtMs, time);
         this.checkTimer = window.setTimeout(() => {
@@ -176,23 +140,10 @@ class SendPlaneDirector {
         if (this.attempt !== attempt || attempt.confirmed) return;
         this.clearTimers();
         this.arrival?.cancel();
-        this.setDelivered(null);
         this.dock();
         this.attempt = null;
       },
     };
-  }
-
-  private showDelivery(attempt: Attempt) {
-    if (!attempt.confirmed || !attempt.bubble) return;
-    const node = attempt.bubble;
-    window.clearTimeout(this.deliveryTimer);
-    this.deliveryTimer = window.setTimeout(() => {
-      if (this.attempt === attempt && attempt.bubble === node && node.isConnected) {
-        attempt.ticksStarted ??= performance.now();
-        this.setDelivered({ node, started: attempt.ticksStarted });
-      }
-    }, this.reduce?.matches ? 0 : Math.max(0, attempt.started + deliveryAtMs - performance.now()));
   }
 
   private scheduleDock(delay: number) {
@@ -231,11 +182,9 @@ class SendPlaneDirector {
       icon.dataset.phase = this.phase;
       icon.style.setProperty('--send-plane-pull', String(1 - 0.06 * c));
       const rest = icon.children[0] as SVGSVGElement;
-      rest.style.opacity = String(clamp(r));
+      rest.style.opacity = String(clamp(Math.max(r, s)));
       rest.style.transform = `translate(${-11 + (10 - 3.4 * c) * r}px,${11 + (-10 + 3.4 * c) * r}px) scale(${Math.max(0.01, 0.4 + (0.6 - 0.1 * c) * r)}) rotate(${-18 + (18 - 4 * c) * r}deg)`;
-      const check = icon.children[1] as SVGSVGElement;
-      check.style.opacity = String(clamp(s));
-      check.style.transform = `scale(${Math.max(0.01, 0.2 + 0.8 * s)}) rotate(${-30 * (1 - s)}deg)`;
+      if (s > r) rest.style.transform = `scale(${Math.max(0.01, 0.2 + 0.8 * s)}) rotate(${-30 * (1 - s)}deg)`;
     }
     const elapsed = this.attempt ? now - this.attempt.started : flightMs;
     const inFlight = !reduced && !!this.attempt && !this.attempt.docked && elapsed < flightMs;
@@ -269,7 +218,6 @@ class SendPlaneDirector {
     window.clearTimeout(this.checkTimer);
     window.clearTimeout(this.dockTimer);
     window.clearTimeout(this.overlayTimer);
-    window.clearTimeout(this.deliveryTimer);
   }
 
   connect() {
@@ -346,7 +294,6 @@ class SendPlaneDirector {
       this.reduce?.removeEventListener?.('change', onPreference);
       this.clearTimers();
       this.arrival?.cancel();
-      this.setDelivered(null);
       cancelFrame(this.frame);
       this.frame = 0;
       this.attempt = this.pointer = null;
@@ -363,8 +310,7 @@ class SendPlaneDirector {
 export function useSendPlane(scope?: string) {
   const glowId = useId();
   const [origin, setOrigin] = useState<Origin | null>(null);
-  const [delivered, setDelivered] = useState<Delivery | null>(null);
-  const [director] = useState(() => new SendPlaneDirector(setOrigin, setDelivered));
+  const [director] = useState(() => new SendPlaneDirector(setOrigin));
   useLayoutEffect(() => director.connect(), [director, scope]);
   const flightLayer = useRef<SVGSVGElement>(null);
   const ghostLayer = useRef<HTMLSpanElement>(null);
@@ -383,10 +329,8 @@ export function useSendPlane(scope?: string) {
   const launch = useCallback((text?: string) => director.launch(text), [director]);
   const icon = <span className="send-plane-icon" data-phase="ready" ref={director.icon} aria-hidden="true">
     <svg viewBox="0 0 24 24" className="send-plane-rest"><Glyph /></svg>
-    <svg viewBox="0 0 16 16" className="send-plane-check"><path d={checkPath}
-      fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
   </span>;
-  const overlay = <>{origin && createPortal(<><svg ref={flightLayer} className="send-plane-flight" aria-hidden="true" focusable="false">
+  const overlay = origin && createPortal(<><svg ref={flightLayer} className="send-plane-flight" aria-hidden="true" focusable="false">
     <g transform={`translate(${origin.x} ${origin.y}) scale(${origin.flipX} ${origin.flipY})`}>
       <circle ref={director.ripple} r={origin.radius} fill="none" stroke="#8fa9ff" strokeWidth="1.2" opacity="0" />
       <g ref={director.trail} fill="#8fa9ff" opacity="0">
@@ -405,8 +349,6 @@ export function useSendPlane(scope?: string) {
     </g>
   </svg>{origin.ghost && <span className="send-plane-ghost" ref={ghostLayer} aria-hidden="true" key={origin.started}
     style={{ left: origin.ghost.x, top: origin.ghost.y, width: origin.ghost.width, font: origin.ghost.font, color: origin.ghost.color }}
-    onAnimationEnd={event => { event.currentTarget.hidden = true; }}>{origin.ghost.text}</span>}</>, origin.host)}
-    {delivered && createPortal(<DeliveryTicks started={delivered.started} />, delivered.node)}
-  </>;
+    onAnimationEnd={event => { event.currentTarget.hidden = true; }}>{origin.ghost.text}</span>}</>, origin.host);
   return { ref: director.button, launch, icon, overlay };
 }

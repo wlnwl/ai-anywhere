@@ -7,6 +7,7 @@ import { formatDate, makeId } from './app-utils';
 import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
 import { useSendPlane } from './send-plane';
+import { MessageReceipt } from './message-receipt';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
@@ -47,7 +48,9 @@ function mergeTurns(current: DirectTurn[], incoming: DirectTurn[]) {
   for (const turn of incoming) {
     const previous = turns.get(turn.clientMessageId);
     if (!previous || turn.updatedAt > previous.updatedAt || (turn.updatedAt === previous.updatedAt && previous.status === 'pending')) {
-      turns.set(turn.clientMessageId, turn);
+      turns.set(turn.clientMessageId, previous?.receivedAt && !turn.receivedAt ? { ...turn, receivedAt: previous.receivedAt } : turn);
+    } else if (turn.receivedAt && !previous.receivedAt) {
+      turns.set(turn.clientMessageId, { ...previous, receivedAt: turn.receivedAt });
     }
   }
   return [...turns.values()].sort((a, b) => a.createdAt - b.createdAt);
@@ -245,11 +248,15 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
             <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>
               <div className="message user" ref={latestFlight.current?.id === turn.clientMessageId ? showArrival : undefined}
-                tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}</div></div>
+                tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}
+                <MessageReceipt state={turn.receivedAt || turn.status === 'completed' ? 'received' : 'sent'} />
+              </div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
               {turn.status === 'completed' ? <div className="message assistant" data-assistant-reply="" tabIndex={turn.reply ? 0 : undefined}
                 onContextMenu={event => openMenu(event, turn, name, turn.reply || '')}><MessageMarkdown text={turn.reply || ''} /></div>
-                : turn.status === 'pending' ? <span className="direct-pending">{t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
+                : turn.status === 'pending' ? <span className="direct-pending">{turn.receivedAt
+                  ? t('对方已收到，等待助手回复…', 'Received by the assistant. Waiting for a reply…')
+                  : t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
                   : <div className="message error">{t('本次回复失败', 'Reply failed')} · {botArkReplyError(turn.error ?? '', channel.provider)
                     ?? errorText(turn.error || t('未返回错误原因', 'No reason supplied'))}</div>}
             </div>
@@ -262,7 +269,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       {sendError && <p role="alert" className="direct-note">{sendError}</p>}
       {!online && <p role="status" className="direct-note">{t('中继已断开，正在重连…', 'Relay disconnected. Reconnecting…')}</p>}
       <form className="composer has-border-beam" onSubmit={send}>
-        <ComposerBorderBeam />
+        <ComposerBorderBeam running={online && !!history?.turns.some(turn => turn.status === 'pending' && turn.receivedAt)} />
         <textarea ref={input} aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
           rows={1} value={draft} maxLength={textLimit}
           disabled={sending} onChange={e => { editDraft(e.currentTarget.value); setMenuNotice(''); }}

@@ -49,7 +49,7 @@ final class AssistantChats {
     private TextView headerSubtitle;
     private TextView status;
     private EditText input;
-    private LinearLayout composerCard;
+    private BorderBeamCard composerCard;
     private SendFlightButton send;
     private ScrollView scroll;
     private LinearLayout messages;
@@ -514,6 +514,7 @@ final class AssistantChats {
         boolean retryMode = uncertain && sendId.isEmpty();
         input.setEnabled(!uncertain);
         boolean pendingTurn = turns.values().stream().anyMatch(row -> "pending".equals(row.optString("status")));
+        composerCard.setTaskRunning(online && authorized && pendingTurn);
         boolean enabled = online && authorized && historyLoaded && sendId.isEmpty()
                 && (uncertain || !input.getText().toString().trim().isEmpty())
                 && !pendingTurn;
@@ -621,10 +622,7 @@ final class AssistantChats {
     private void rememberTurn(JSONObject turn) {
         String id = turn.optString("clientMessageId");
         turns.put(id, turn);
-        if (send == null) return;
-        String status = turn.optString("status");
-        if ("failed".equals(status)) send.reject(id);
-        else if ("pending".equals(status) || "completed".equals(status)) send.confirm(id);
+        if (send != null && "failed".equals(turn.optString("status"))) send.reject(id);
     }
 
     private void reconcile() {
@@ -662,7 +660,7 @@ final class AssistantChats {
         } else {
             for (JSONObject row : ordered) {
                 long createdAt = row.optLong("createdAt", 0L);
-                addUserBubble(ProcessDisplay.user(ChatDiagnosticSession.visibleText(row.optString("text")), activity.showFullProcess()), createdAt,row.optString("clientMessageId"));
+                addUserBubble(ProcessDisplay.user(ChatDiagnosticSession.visibleText(row.optString("text")), activity.showFullProcess()), createdAt, row);
                 String state = row.optString("status");
                 pending |= "pending".equals(state);
                 addAssistantBubble(state, ProcessDisplay.reply(row.optString("reply"), activity.showFullProcess()), row.optString("error"),
@@ -741,12 +739,12 @@ final class AssistantChats {
         messages.addView(box, boxLp);
     }
 
-    private void addUserBubble(String text, long createdAt, String clientId) {
+    private void addUserBubble(String text, long createdAt, JSONObject turn) {
         if (text == null || text.isEmpty()) return;
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
-        send.arrive(clientId,card);
+        send.arrive(turn.optString("clientMessageId"), card);
         card.setPadding(dp(15), dp(10), dp(15), dp(10));
 
         TextView body = new TextView(activity);
@@ -758,17 +756,10 @@ final class AssistantChats {
         ReplyText.applyLinks(activity, body, text, palette.isObsidianMist ? palette.glow : palette.userText);
         card.addView(body, new LinearLayout.LayoutParams(-2, -2));
 
-        String stamp = ChatSurfaceUi.formatTime(createdAt);
-        if (!stamp.isEmpty()) {
-            TextView meta = new TextView(activity);
-            meta.setText(stamp);
-            meta.setTextSize(10.5f);
-            meta.setTextColor(palette.userMeta);
-            meta.setGravity(Gravity.END);
-            LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
-            metaLp.topMargin = dp(4);
-            card.addView(meta, metaLp);
-        }
+        long receivedAt = turn.optLong("receivedAt");
+        boolean received = receivedAt > 0 || "completed".equals(turn.optString("status"));
+        MessageReceipt.append(card, ChatSurfaceUi.formatTime(createdAt), received,
+                received ? (receivedAt > 0 ? receivedAt : turn.optLong("updatedAt")) : createdAt, palette.userMeta);
 
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
         layout.gravity = Gravity.END;

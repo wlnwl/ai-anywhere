@@ -15,7 +15,16 @@ test('new-session event correlation is registered before send and excludes anoth
       return true;
     },
   });
-  const pending = manager.request('turn.start', { text: 'New task' }, { onRequestId: id => { pendingNewRequest = id; } });
+  let acknowledgements = 0;
+  const pending = manager.request('turn.start', { text: 'New task' }, {
+    onRequestId: id => { pendingNewRequest = id; }, onAcknowledged: () => { acknowledgements++; },
+  });
+  assert.equal(acknowledgements, 0);
+  manager.handle({ type: 'ack', requestId: 'previous-request' });
+  assert.equal(acknowledgements, 0);
+  manager.handle({ type: 'ack', requestId: 'new-task-request' });
+  manager.handle({ type: 'ack', requestId: 'new-task-request' });
+  assert.equal(acknowledgements, 1);
   manager.handle({ type: 'response', requestId: 'new-task-request', ok: true, data: { threadId: 'new-task' } });
   assert.deepEqual(await pending, { threadId: 'new-task' });
 });

@@ -7,7 +7,6 @@ import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PathMeasure;
 import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
@@ -32,15 +31,14 @@ import android.widget.EditText;
 final class SendFlightButton extends Button {
     private static final PathInterpolator FLIGHT = new PathInterpolator(.32f,.04f,.24f,1);
     private static final PathInterpolator OUT = new PathInterpolator(0,0,.58f,1);
-    private static final int SKY = 0xff8fa9ff, GREEN = 0xff34d399;
+    private static final int SKY = 0xff8fa9ff;
     private static final float[] STARS = trail();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint ghostPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Path plane = new Path(), mark = new Path(), ticks = new Path(), partial = new Path();
-    private final PathMeasure checkMeasure = new PathMeasure();
+    private final Path plane = new Path();
     private final float density;
     private final Flight flight = new Flight();
-    private final Spring charge = new Spring(0), ready = new Spring(1), sent = new Spring(0);
+    private final Spring charge = new Spring(0), ready = new Spring(1);
     private final int[] rootXY = new int[2], buttonXY = new int[2];
     private final RadialGradient glow = new RadialGradient(0,0,17,
             new int[]{0xd92e5bff,0x612e5bff,0x002e5bff},new float[]{0,.45f,1},Shader.TileMode.CLAMP);
@@ -48,10 +46,10 @@ final class SendFlightButton extends Button {
     private final Runnable frame = () -> { invalidate(); flight.invalidateSelf(); };
     private final Runnable abandonPress = this::cancelPress;
     private ViewGroup overlay;
-    private boolean tracking, retry, docked, reduced, checkStarted;
-    private float downX, downY, lightFrom, lightTo, ghostX, ghostY, ghostWidth, firstTick, secondTick;
+    private boolean tracking, retry, docked, reduced;
+    private float downX, downY, lightFrom, lightTo, ghostX, ghostY, ghostWidth;
     private int ink = Color.WHITE, idlePlate = 0xff222838;
-    private long lightAt, launch, acknowledged, arrival;
+    private long lightAt, launch, arrival;
     private String key = "", ghost = "";
     private EditText editor;
 
@@ -60,11 +58,6 @@ final class SendFlightButton extends Button {
         density = getResources().getDisplayMetrics().density;
         plane.moveTo(21.7f,2.3f); plane.lineTo(2.6f,9.5f); plane.lineTo(9.6f,12.4f); plane.close();
         plane.moveTo(21.7f,2.3f); plane.lineTo(11.6f,14.4f); plane.lineTo(14.5f,21.4f); plane.close();
-        mark.moveTo(-4.8f,.6f); mark.lineTo(-1.4f,4); mark.lineTo(4.9f,-3.7f);
-        ticks.moveTo(0,4.125f); ticks.lineTo(3.25f,7.5f); ticks.lineTo(8.84f,.375f);
-        ticks.moveTo(4.94f,5.55f); ticks.lineTo(7.41f,7.5f); ticks.lineTo(13,.375f);
-        checkMeasure.setPath(ticks,false); firstTick=checkMeasure.getLength();
-        checkMeasure.nextContour(); secondTick=checkMeasure.getLength();
         setStateListAnimator(null);
     }
 
@@ -122,7 +115,7 @@ final class SendFlightButton extends Button {
     void begin(String id, EditText field, String preview) {
         if (id==null || id.isEmpty() || !isAttachedToWindow()) return;
         clear(); key=id; editor=field; launch=now(); reduced=reduceMotion(); docked=false;
-        ready.snap(reduced?1:0); sent.snap(0); charge.to(0,.3,.55,launch);
+        ready.snap(reduced?1:0); charge.to(0,.3,.55,launch);
         attachOverlay();
         if (overlay!=null) {
             if (!reduced && field!=null && preview!=null) {
@@ -136,12 +129,6 @@ final class SendFlightButton extends Button {
         }
         invalidate();
     }
-    void confirm(String id) {
-        if (key.isEmpty() || !key.equals(id) || acknowledged!=0) return;
-        acknowledged=now();
-        if (docked) { ready.snap(0); docked=false; attachOverlay(); }
-        invalidate(); flight.invalidateSelf();
-    }
     private void attachOverlay() {
         if (overlay==null && getRootView() instanceof ViewGroup) {
             overlay=(ViewGroup)getRootView();
@@ -151,8 +138,8 @@ final class SendFlightButton extends Button {
     }
     void reject(String id) { if (!key.isEmpty() && key.equals(id)) clear(); }
     void clear() {
-        releaseOverlay(); launch=acknowledged=arrival=0; key=""; ghost=""; editor=null;
-        docked=false; checkStarted=false; sent.snap(0); ready.snap(1); invalidate();
+        releaseOverlay(); launch=arrival=0; key=""; ghost=""; editor=null;
+        docked=false; ready.snap(1); invalidate();
     }
     private void releaseOverlay() {
         if (overlay!=null) { overlay.getOverlay().remove(flight); overlay=null; }
@@ -163,54 +150,32 @@ final class SendFlightButton extends Button {
 
     @Override protected void onDraw(Canvas canvas) {
         long t=now();
-        if (retry && (launch==0 || isEnabled() && acknowledged==0)) {
-            if (launch!=0 && !docked) {
-                docked=true; ready.snap(1); releaseOverlay(); editor=null; ghost="";
-            }
+        if (retry && (launch == 0 || isEnabled())) {
+            if (launch != 0) clear();
             super.onDraw(canvas);
             return;
         }
         float c=reduceMotion()?0:charge.at(t);
-        long checkAt=reduced?acknowledged:Math.max(launch+320,acknowledged);
-        if (acknowledged!=0 && !checkStarted && t>=checkAt) {
-            checkStarted=true;
-            if (reduced) { ready.snap(0); sent.snap(1); }
-            else sent.to(1,.34,.56,t);
+        long dockAt = launch + 3280;
+        if (launch != 0 && !docked && (reduced || t >= dockAt)) {
+            docked = true;
+            if (reduced) ready.snap(1); else ready.to(1, .4, .64, t);
         }
-        long dockAt=Math.max(launch+3280,acknowledged+2600);
-        if (launch!=0 && t>=dockAt && !docked) {
-            docked=true;
-            if (reduced) { sent.snap(0); ready.snap(1); }
-            else { sent.to(0,.4,.64,t); ready.to(1,.4,.64,t); }
-        }
-        float r=ready.at(t), success=sent.at(t), lit=light(t);
+        float r=ready.at(t), lit=light(t);
         int save=canvas.save(); canvas.translate(getWidth()/2f,getHeight()/2f); canvas.scale(density,density);
         float radius=Math.min(getWidth(),getHeight())/(2*density)-.6f;
         paint.setStyle(Paint.Style.FILL); paint.setColor(idlePlate);
         canvas.drawCircle(0,0,radius*(1-.06f*c),paint);
         paint.setShader(litFill); paint.setColor(opacity(Color.WHITE,lit));
         canvas.drawCircle(0,0,radius*(1-.06f*c),paint); paint.setShader(null);
-        if (success>.001f) {
-            paint.setColor(opacity(GREEN,.16f*success)); canvas.drawCircle(0,0,radius,paint);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(.75f); paint.setColor(opacity(GREEN,.55f*success));
-            canvas.drawCircle(0,0,radius,paint);
-        }
         if(r>.001f) {
             int rest=canvas.save(); canvas.translate(-11+(-1-3.4f*c+11)*r,11+(1+3.4f*c-11)*r);
             float scale=Math.max(.01f,.4f+(1-.1f*c-.4f)*r); canvas.scale(scale,scale); canvas.rotate(-18+(-4*c+18)*r);
             plane(canvas,ink,clamp(r)); canvas.restoreToCount(rest);
         }
-        if (success>.001f) {
-            float scale=Math.max(.01f,.2f+.8f*success);
-            canvas.scale(scale,scale); canvas.rotate(-30*(1-success));
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2.3f);
-            paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(opacity(GREEN,success)); canvas.drawPath(mark,paint);
-        }
         canvas.restoreToCount(save);
         if (launch!=0 && docked && t>dockAt+1100) {
-            releaseOverlay(); editor=null; ghost="";
-            if(acknowledged!=0) clear();
+            clear();
         } else if (launch!=0 || charge.moving(t) || t<lightAt+240) schedule();
     }
 
@@ -233,20 +198,7 @@ final class SendFlightButton extends Button {
             // A right-aligned phone composer has little space on its outer side.
             float direction=x+69*density<=overlay.getWidth()?1:-1;
             if (!reduced && age<720) drawFlight(canvas,FLIGHT.getInterpolation(clamp(age/720f)),direction);
-            if (acknowledged!=0 && !docked) {
-                long elapsed=now()-Math.max(launch+680,acknowledged);
-                if(elapsed>=0) drawTicks(canvas,reduced?1:OUT.getInterpolation(clamp(elapsed/340f)));
-            }
             canvas.restoreToCount(save);
-        }
-        private void drawTicks(Canvas canvas,float p) {
-            float end=(firstTick+secondTick)*p;
-            partial.reset(); checkMeasure.setPath(ticks,false);
-            checkMeasure.getSegment(0,Math.min(firstTick,end),partial,true);
-            if(end>firstTick) { checkMeasure.nextContour(); checkMeasure.getSegment(0,end-firstTick,partial,true); }
-            canvas.translate(-7,-Math.min(getHeight()/density,44)/2-10);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setStrokeWidth(1.5f); paint.setColor(SKY); canvas.drawPath(partial,paint);
         }
         private void drawFlight(Canvas canvas,float p,float direction) {
             if (p<=.001f) return;
@@ -314,7 +266,7 @@ final class SendFlightButton extends Button {
         return result;
     }
     /** Analytic damped oscillator; retargeting a drag preserves its instantaneous velocity. */
-    private static final class Spring {
+    static final class Spring {
         double start,target,velocity,omega=1,zeta=.7;
         long since;
         Spring(double initial) { snap(initial); }

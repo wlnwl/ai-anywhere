@@ -46,16 +46,19 @@ export class ApiTaskRunner {
       }
       if (!assignment) continue;
       const id = channel.id;
-      if (assignment.task.roomProgress) owner.roomMilestone(id, id, {
-        projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, kind: 'received',
-      });
       if (owner === this.board) this.changed();
       const run = async () => {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(botArkTurnTimeout(channel, 5 * 60_000))]);
         let status = 'completed';
         let result: string;
         try {
-          result = await this.channels.run(id, assignment, signal);
+          const received = assignment.task.roomProgress ? () => {
+            const changed = owner.roomMilestone(id, id, {
+              projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, kind: 'received',
+            });
+            if (changed && owner === this.board) this.changed();
+          } : undefined;
+          result = await this.channels.run(id, assignment, signal, received);
         } catch (error) {
           status = 'failed';
           result = publicError(error);

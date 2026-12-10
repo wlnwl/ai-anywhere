@@ -51,13 +51,16 @@ final class ResearchRoomUi {
     private int nextBinding, visibleCount;
     private final List<String> bindingErrors = new ArrayList<>();
     private JSONObject directory, project, outbox;
+    private String receivingRequest = "";
+    private boolean receivingFullBatch;
     private String recipientCatalog = "", previewRequest = "";
     private JSONObject preview;
     private Dialog dialog;
     private DialogUi.Sheet pickerSheet;
     private AppPalette colors;
     private TextView headerSubtitle, status, targetSummary, setupHint;
-    private LinearLayout searchBar, setupCard, transcript, composer;
+    private LinearLayout searchBar, setupCard, transcript;
+    private BorderBeamCard composer;
     private ScrollView scroll;
     private EditText draft, historyFilter;
     private HorizontalScrollView mentionStrip;
@@ -97,6 +100,7 @@ final class ResearchRoomUi {
         if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
         if (dialog != null) dialog.dismiss();
         activity.syncHandler.removeCallbacks(reload);
+        receivingRequest = "";
     }
 
     private String accountKey() { return origin + "|" + account + "|"; }
@@ -383,6 +387,7 @@ final class ResearchRoomUi {
             if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
             dialog = null;
             activity.syncHandler.removeCallbacks(reload);
+            receivingRequest = "";
             requestId = action = "";
             directory = project = null;
             courtRooms = Collections.emptyList();
@@ -488,6 +493,27 @@ final class ResearchRoomUi {
         updateControls();
     }
 
+    private void acknowledgeRoomSnapshot() {
+        if (!activity.foreground || dialog == null || !dialog.isShowing() || project == null || !ready || !receivingRequest.isEmpty()) return;
+        JSONArray ids = new JSONArray();
+        for (JSONObject message : rows(project, "roomMessages")) {
+            JSONArray targets = message.optJSONArray("targetDeviceIds");
+            if (account.equals(message.optString("authorId")) || message.optLong("receivedAt") > 0
+                    || !message.optString("workspaceId").isEmpty() || !message.optString("publicationId").isEmpty()
+                    || targets == null || targets.length() > 0 || message.optString("id").isEmpty()) continue;
+            ids.put(message.optString("id"));
+            if (ids.length() == 120) break;
+        }
+        if (ids.length() == 0) return;
+        try {
+            JSONObject payload = new JSONObject().put("projectId", project.getString("id")).put("messageIds", ids);
+            receivingRequest = UUID.randomUUID().toString();
+            receivingFullBatch = ids.length() == 120;
+            activity.js("researchRequest('collab.room.received'," + payload + "," + JSONObject.quote(receivingRequest)
+                    + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
     private void schedule() {
         if (dialog == null || !ready) return;
         dirty = true;
@@ -498,6 +524,11 @@ final class ResearchRoomUi {
     void event(JSONObject e) {
         if (dialog == null || !account.equals(e.optString("teamAccountId")) || !origin.equals(e.optString("relayOrigin"))) return;
         if ("researchChanged".equals(e.optString("type"))) { schedule(); return; }
+        if (!receivingRequest.isEmpty() && receivingRequest.equals(e.optString("requestId"))) {
+            receivingRequest = "";
+            if (receivingFullBatch && e.optBoolean("ok")) schedule();
+            return;
+        }
         if (requestId.isEmpty() || !requestId.equals(e.optString("requestId"))) return;
         String op = action;
         requestId = action = "";
@@ -550,6 +581,7 @@ final class ResearchRoomUi {
             }
             settingUp = false;
             render();
+            acknowledgeRoomSnapshot();
         } else if (op.equals("collab.createProject")) {
             JSONObject created = data.optJSONObject("project");
             if (created != null) prefs.edit().putString(key + "project", created.optString("id")).apply();
@@ -576,7 +608,7 @@ final class ResearchRoomUi {
     private void forgetOutbox(boolean clearDraft) {
         if(outbox!=null && send!=null) {
             String id=outbox.optString("messageId");
-            if(clearDraft) send.confirm(id); else send.reject(id);
+            if (!clearDraft) send.reject(id);
         }
         outbox = null;
         SharedPreferences.Editor edit = prefs.edit().remove(key + "outbox");
@@ -613,6 +645,7 @@ final class ResearchRoomUi {
     }
 
     private void render() {
+        if (composer != null) composer.setTaskRunning(false);
         if (dialog == null || directory == null) return;
         List<String> ids = members();
         targets.retainAll(pickerIds());
@@ -705,13 +738,17 @@ final class ResearchRoomUi {
 
         Map<String, List<JSONObject>> replies = new HashMap<>();
         List<String> replyAgents = new ArrayList<>();
+        boolean working = false;
         for (JSONObject task : rows(project, "tasks")) {
             String id = task.optString("roomMessageId");
             if (!id.isEmpty() && roomMessageIds.contains(id)) {
+                JSONObject receiver = catalog.get(task.optString("targetDeviceId"));
+                if ("running".equals(task.optString("status")) && (receiver == null || receiver.optBoolean("online", true))) working = true;
                 replies.computeIfAbsent(id, unused -> new ArrayList<>()).add(task);
                 replyAgents.add(replyAgentId(task));
             }
         }
+        composer.setTaskRunning(ready && working);
         List<String> memberIds = new ArrayList<>();
         for (JSONObject member : rows(project, "members")) memberIds.add(member.optString("deviceId"));
         for (JSONObject bot : rows(project, "bots")) memberIds.add(bot.optString("id"));
@@ -803,9 +840,11 @@ final class ResearchRoomUi {
     }
 
     private void addDiscussionCard(JSONObject message, List<JSONObject> thread, Map<String, Integer> replySlots) {
+        boolean own = !account.isEmpty() && account.equals(message.optString("authorId"));
+        LinearLayout threadView = column();
         LinearLayout card = column();
         send.arrive(message.optString("id"),card);
-        card.setBackground(ChatSurfaceUi.rounded(activity, colors.panelSurface, colors.rim, DesignTokens.RADIUS_PANEL));
+        card.setBackground(ChatSurfaceUi.rounded(activity, own ? colors.selectedSurface : colors.panelSurface, colors.rim, DesignTokens.RADIUS_PANEL));
         card.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         // Author header
@@ -880,21 +919,31 @@ final class ResearchRoomUi {
             receipt.setPadding(0, dp(8), 0, 0);
             card.addView(receipt);
         }
-        if (thread != null && !thread.isEmpty()) {
-            for (JSONObject task : thread) {
-                View divider = new View(activity);
-                divider.setBackground(DesignTokens.hairlineDivider(colors));
-                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, dp(1));
-                divLp.topMargin = dp(10);
-                card.addView(divider, divLp);
-                int slot = replySlots.getOrDefault(replyAgentId(task), 0);
-                card.addView(buildReplyBlock(task, slot));
-            }
+        if (own) {
+            long receivedAt = message.optLong("receivedAt");
+            MessageReceipt.append(card, "", receivedAt > 0,
+                    receivedAt > 0 ? receivedAt : message.optLong("createdAt"), colors.muted);
+        }
+
+        int inset = dp(36);
+        LinearLayout.LayoutParams post = new LinearLayout.LayoutParams(-1, -2);
+        post.gravity = own ? Gravity.END : Gravity.START;
+        post.setMarginStart(own ? inset : 0);
+        post.setMarginEnd(own ? 0 : inset);
+        threadView.addView(card, post);
+
+        if (thread != null) for (JSONObject task : thread) {
+            int slot = replySlots.getOrDefault(replyAgentId(task), 0);
+            View reply = buildReplyBlock(task, slot);
+            LinearLayout.LayoutParams replyLayout = (LinearLayout.LayoutParams) reply.getLayoutParams();
+            replyLayout.gravity = Gravity.START;
+            replyLayout.setMarginEnd(inset);
+            threadView.addView(reply, replyLayout);
         }
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(10);
-        transcript.addView(card, lp);
+        transcript.addView(threadView, lp);
     }
 
     private String replyName(JSONObject task) {

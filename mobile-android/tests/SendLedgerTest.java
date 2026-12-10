@@ -26,10 +26,13 @@ public final class SendLedgerTest {
         SendLedger.Entry message = ledger.begin("a", "pc", "chat", " keep spacing \n", Collections.emptyList());
         equal("pending", message.state, "begin appears immediately");
         equal(" keep spacing \n", message.text, "original text is preserved");
+        equal(0, message.receiptLevel(), "local submission has no receipt");
         ledger.acknowledge("a");
+        equal(1, message.receiptLevel(), "relay acceptance shows one check");
         equal("receipt", message.state, "receipt does not claim accepted");
         ledger.succeed("a");
         equal("accepted", message.state, "success confirms delivery");
+        equal(2, message.receiptLevel(), "computer response shows both checks");
         ledger.acknowledge("a");
         equal("accepted", message.state, "late receipt cannot downgrade delivery");
         ledger.fail("a", "late timeout");
@@ -53,6 +56,8 @@ public final class SendLedgerTest {
         ledger.disconnect("pc");
         equal("uncertain", pending.state, "disconnect leaves pending outcome uncertain");
         equal("uncertain", received.state, "receipt is not delivery confirmation");
+        equal(1, received.receiptLevel(), "disconnect preserves relay receipt");
+        equal(0, pending.receiptLevel(), "disconnect does not invent receipt");
         equal("accepted", accepted.state, "accepted delivery survives disconnect");
         equal("pending", other.state, "other device unaffected");
         ledger.acknowledge("a");

@@ -17,6 +17,7 @@ export type BridgeRequestOptions = {
   requestId?: string;
   reconcileOnDisconnect?: boolean;
   onRequestId?: (requestId: string) => void;
+  onAcknowledged?: () => void;
   timeoutMs?: number | null;
   signal?: AbortSignal;
   onUploadProgress?: (progress: FrameSendProgress) => void;
@@ -46,6 +47,7 @@ type PendingRequest = {
   timer: ReturnType<typeof setTimeout> | null;
   frame: RequestFrame;
   acknowledged: boolean;
+  onAcknowledged?: () => void;
   send: () => boolean;
 };
 
@@ -99,6 +101,7 @@ export class BridgeRequestManager {
         timer: null,
         frame,
         acknowledged: false,
+        onAcknowledged: options.onAcknowledged,
         send: () => {
           transfer?.abort();
           const attempt = options.onUploadProgress ? new AbortController() : null;
@@ -140,7 +143,10 @@ export class BridgeRequestManager {
   handle(message: BridgeMessage) {
     if (message.type === 'ack' && message.requestId) {
       const pending = this.pending.get(message.requestId);
-      if (pending) pending.acknowledged = true;
+      if (pending && !pending.acknowledged) {
+        pending.acknowledged = true;
+        pending.onAcknowledged?.();
+      }
       return true;
     }
     if (message.type !== 'response' || !message.requestId) return false;

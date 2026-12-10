@@ -13,6 +13,7 @@ import { AsyncQuestionCard } from './async-question-card';
 import { BrandMark } from './brand-mark';
 import { canRecheckReceipt, type OutgoingTurn } from './turn-outbox';
 import { RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
+import { MessageReceipt } from './message-receipt';
 
 const MessageBubble = lazy(() => import('./message-bubble').then((module) => ({
   default: module.MessageBubble,
@@ -254,5 +255,6 @@ function TurnDeliveryNote({ row, receiptOnly, retry, dismiss, recheck }: { row: 
     {row.state !== 'checking' && <button type="button" onClick={() => dismiss?.(row)}>
       {t('收起记录', 'Dismiss receipt')}</button>}
     {receiptOnly && expanded && <div className="turn-delivery-original">{row.visible}</div>}
+    {receiptOnly && row.acknowledged && row.state !== 'rejected' && <MessageReceipt state="sent" />}
   </div>;
 }

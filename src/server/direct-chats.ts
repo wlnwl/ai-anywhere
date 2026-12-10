@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DIRECT_TEXT_LIMIT, type DirectHistory, type DirectTurn } from '../shared/direct-chat.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 
-type Send = (channelId: string, text: string, requestId: string, signal: AbortSignal) => Promise<string>;
+type Send = (channelId: string, text: string, requestId: string, signal: AbortSignal, onReceived: () => void) => Promise<string>;
 type Dialog = Map<string, DirectTurn>;
 const pageBytes = MAX_FRAME_BYTES - 4096;
 
@@ -58,6 +58,7 @@ export class DirectChats {
         if (dir && existsSync(dir)) {
           for (const name of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
             const turn: DirectTurn = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+            if (turn.status === 'completed') turn.receivedAt ??= turn.updatedAt;
             if (turn.status === 'pending') {
               this.save(dir, turns, {
                 ...turn,
@@ -118,10 +119,24 @@ export class DirectChats {
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeoutMs)]);
     const finish = async () => {
       let result: DirectTurn;
+      let receivedAt: number | undefined;
+      const onReceived = () => {
+        if (receivedAt || signal.aborted || turns.get(clientMessageId)?.status !== 'pending') return;
+        receivedAt = Date.now();
+        const observed = { ...turn, receivedAt, updatedAt: receivedAt };
+        try { this.save(dir, turns, observed); }
+        catch {
+          // A transient disk failure must not interrupt an already running provider call.
+          // The final write and its existing retry path include the same receipt.
+          turns.set(clientMessageId, observed);
+        }
+        this.changed(accountId, channelId);
+      };
       try {
-        const reply = await this.run(channelId, text, randomUUID(), signal);
+        const reply = await this.run(channelId, text, randomUUID(), signal, onReceived);
         if (typeof reply !== 'string' || !reply.trim()) throw new Error('direct_reply_empty');
-        result = { ...turn, status: 'completed', reply, updatedAt: Date.now() };
+        receivedAt ??= Date.now();
+        result = { ...turn, receivedAt, status: 'completed', reply, updatedAt: Date.now() };
         if (Buffer.byteLength(JSON.stringify(result)) + 1 > pageBytes) throw new Error('direct_reply_too_large');
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
@@ -129,7 +144,7 @@ export class DirectChats {
         if (signal.aborted && code !== 'botark_dot_reply_timeout' && code !== 'botark_reply_timeout' && code !== 'botark_native_turn_aborted') {
           code = 'direct_delivery_unknown';
         }
-        result = { ...turn, status: 'failed', error: code, updatedAt: Date.now() };
+        result = { ...turn, ...(receivedAt && { receivedAt }), status: 'failed', error: code, updatedAt: Date.now() };
       }
       try {
         this.save(dir, turns, result);
