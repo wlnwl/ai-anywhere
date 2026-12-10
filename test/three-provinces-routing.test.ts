@@ -5,7 +5,7 @@ import { CollaborationBoard } from '../src/server/collaboration-board.js';
 
 function court() {
   const routes = Array.from({ length: 9 }, (_, index) => 'api:court-' + index);
-  const agents = routes.map(id => ({ id, name: id, aliases: [], online: true }));
+  const agents = routes.map(id => ({ id, name: id, aliases: [], online: true, botModels: [{ id: id + '-model', efforts: ['high'] }] }));
   const identity = (id: string) => 'key:' + id;
   const board = new CollaborationBoard(null, () => [], { agents: () => agents, identityForRoute: identity });
   const { project } = board.edit('collab.createProject', { name: '庭议', roomTemplate: 'three-provinces',
@@ -13,14 +13,14 @@ function court() {
   const bots = project.bots!;
   const send = (to: string[] = []) => board.sendRoomMessage({ projectId: project.id, messageId: randomUUID(),
     text: '梳理项目需求', targetDeviceIds: to }, { id: 'owner', name: 'Owner' }, agents, identity).project;
-  const claim = (index: number) => board.claim(routes[index], identity(routes[index])).assignment;
+  const claim = (index: number) => board.claim(routes[index], identity(routes[index]), true, { botModels: agents[index].botModels }).assignment;
   const finish = (index: number, output: string, status = 'completed') => {
     const a = claim(index);
     assert.ok(a);
     board.finish(routes[index], identity(routes[index]), { projectId: project.id, taskId: a.task.id, claimId: a.claimId, result: output, status });
     return a;
   };
-  return { bots, send, claim, finish, agents, tasks: () => board.list().projects[0].tasks };
+  return { board, project, identity, bots, send, claim, finish, agents, tasks: () => board.list().projects[0].tasks };
 }
 
 test('the court reviews the actual draft before dispatching six ministries and gathering their receipts', () => {
@@ -66,4 +66,33 @@ test('an unavailable office blocks the suite atomically while direct consultatio
   send([bots[8].id]);
   assert.equal(claim(8)?.task.roomCourtStage, undefined);
   assert.equal(tasks().length, 1);
+});
+
+test('changing the court lead to another runtime preserves the in-flight summary and routes the next consultation to its new model', () => {
+  const { board, project, identity, bots, agents, send, claim, finish } = court();
+  const [lead] = bots;
+  const original = agents[0], destination = agents[6];
+  const save = (route: typeof original) => board.edit('collab.saveBot', {
+    ...lead, projectId: project.id, expectedRouteId: original.id, routeId: route.id,
+    model: route.botModels[0].id, reasoningEffort: 'high',
+  }, identity, agents);
+  save(original);
+  const firstId = send().roomMessages![0].id;
+  finish(1, '拟案 A');
+  finish(2, '准行\n按方案执行。');
+  const dispatch = claim(0)!;
+  assert.equal(dispatch.task.roomBotId, lead.id);
+  save(destination);
+  board.finish(original.id, identity(original.id), { projectId: project.id, taskId: dispatch.task.id,
+    claimId: dispatch.claimId, status: 'completed', result: '@[' + bots[3].id + '] 调配人员' });
+  finish(3, '人员已安排');
+  const summary = finish(0, '人员安排已汇总').task;
+  assert.equal(summary.roomMessageId, firstId);
+  assert.equal(summary.roomReturnForTaskId, dispatch.task.id);
+  assert.equal(summary.botModel, original.botModels[0].id);
+  send([lead.id]);
+  assert.equal(claim(0), null);
+  const next = claim(6)!.task;
+  assert.equal(next.roomBotId, lead.id);
+  assert.equal(next.botModel, destination.botModels[0].id);
 });

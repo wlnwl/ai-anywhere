@@ -48,14 +48,15 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
   const current = routes.find(route => route.id === routeId);
   const hosts = workspaceHosts(routes);
   const host = hosts.find(item => item.routeIds.includes(routeId));
-  const hostRoutes = routes.filter(route => bot ? route.id === bot.routeId : host?.routeIds.includes(route.id));
+  const hostRoutes = routes.filter(route => host?.routeIds.includes(route.id));
+  const routeChanged = !!bot && routeId !== bot.routeId;
   const models = current?.botModels ?? [];
   const selectedModel = models.find(item => item.id === model);
   const efforts = selectedModel?.efforts ?? [];
   const unavailableModel = !!model && !selectedModel;
   const unavailableEffort = !!effort && !efforts.includes(effort);
-  const invalidSelection = (unavailableModel && model !== bot?.model)
-    || (unavailableEffort && (model !== bot?.model || effort !== bot?.reasoningEffort));
+  const invalidSelection = (unavailableModel && (routeChanged || model !== bot?.model))
+    || (unavailableEffort && (routeChanged || model !== bot?.model || effort !== bot?.reasoningEffort));
   const missingName = !name.trim();
   const canSave = !busy && !templateNeedsHost && !missingName && !!current && !invalidSelection;
   const submitHint = missingName
@@ -116,9 +117,9 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
       ...(model && { model }), ...(effort && { reasoningEffort: effort }) };
     const expected = { projectId: project.id, id, desired };
     setUnconfirmed(undefined); setError('');
-    const payload = desired ? { projectId: project.id, ...(bot ? { id } : { createId: id }), name: desired.name, routeId, instructions: desired.instructions,
-      ...(desired.model !== bot?.model && { model: desired.model ?? null }),
-      ...(desired.reasoningEffort !== bot?.reasoningEffort && { reasoningEffort: desired.reasoningEffort ?? null }) }
+    const payload = desired ? { projectId: project.id, ...(bot ? { id, expectedRouteId: bot.routeId } : { createId: id }), name: desired.name, routeId, instructions: desired.instructions,
+      ...((routeChanged || desired.model !== bot?.model) && { model: desired.model ?? null }),
+      ...((routeChanged || desired.reasoningEffort !== bot?.reasoningEffort) && { reasoningEffort: desired.reasoningEffort ?? null }) }
       : { projectId: project.id, id };
     let message = '', code = '';
     const updated = await commit(remove ? 'collab.removeBot' : 'collab.saveBot', payload, (label, reason) => { message = label; code = reason; });
@@ -127,6 +128,8 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
       setUnconfirmed(expected);
       setError(t('尚未收到操作回执，正在核对项目。若仍未确认，可重试。', 'No receipt yet. Checking the project. You can retry if the change stays unconfirmed.'));
       refresh();
+    } else if (routeChanged && code === 'collab_workspace_agent_unavailable') {
+      setError(t('工作区已将这个 Bot 绑定到指定主机。请选择该工作区支持的执行节点。', 'A workspace pins this bot to a specific host. Choose a runtime compatible with that workspace.'));
     } else setError(message);
   }
 
@@ -190,7 +193,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
         {templateNeedsHost && <div className="project-bot-template-host"><span>{t('请选择模板在本项目运行的节点。', 'Choose a runtime in this project.')}</span>
           {current && <button type="button" onClick={() => setTemplateNeedsHost(false)}>{t('使用 ', 'Use ') + current.name}</button>}</div>}
         <div className="project-bot-selectors">
-          <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy || !!bot}
+          <WorkspaceHostPicker hosts={hosts} value={host?.id ?? ''} disabled={busy}
               onChange={hostId => { const route = hosts.find(item => item.id === hostId)?.routeIds[0]; if (route) switchRoute(route); }}
               onAdd={!bot ? () => connectSource('server') : undefined} onManage={!bot ? () => connectSource('manage') : undefined} />
           <BotAgentPicker current={current} routes={hostRoutes} model={model} effort={effort} disabled={busy}
@@ -202,6 +205,7 @@ export function ProjectBotDialog({ project, bot: initialBot, routes, busy, commi
               setUnconfirmed(undefined); setError('');
             }} />
         </div>
+        {routeChanged && current && <p className="collab-help">{t('保存后，新分配的任务将使用 ' + current.name + '。', 'New assignments will use ' + current.name + ' after you save.')}</p>}
         {invalidSelection && <p className="collab-help" role="status">{t('节点的模型目录已更新，请重新选择模型或推理强度。', 'The runtime’s catalog changed. Choose an available model or reasoning effort.')}</p>}
         {error && <p className="collab-error" role="alert">{error}</p>}
       </div>

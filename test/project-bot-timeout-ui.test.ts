@@ -156,6 +156,38 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     await click('.project-bot-agent-trigger');
     assert.equal(document.querySelector('[data-model=reasoner]')?.getAttribute('aria-selected'), 'true');
     assert.equal(slider().getAttribute('aria-valuetext'), '高');
+    assert.deepEqual(visibleModels(), ['reasoner', 'quick', 'solo'], 'an existing role sees both runtimes on this computer');
+    await click('[data-route=second][data-model=solo]');
+    assert.match(document.querySelector('.project-bot-agent-trigger')!.textContent!, /Second CLI · solo/);
+    assert.equal(slider().value, '0', 'switching from Codex to agy resets its old reasoning level');
+    await escapePicker();
+    apply = () => {};
+    await submit();
+    assert.deepEqual(writes.at(-1), { projectId: project.id, id: expected.id, expectedRouteId: 'server', routeId: 'second',
+      name: expected.name, instructions: expected.instructions, model: 'solo', reasoningEffort: null });
+    assert.ok(dialog(), 'a snapshot of the old runtime cannot confirm the edit');
+    project = { ...project, bots: [{ ...expected, routeId: 'second', model: 'solo', reasoningEffort: undefined }] };
+    await render();
+    assert.ok(!dialog());
+
+    await click('.fusion-bot-edit');
+    await chooseHost('other-server');
+    await click('.project-bot-agent-trigger');
+    assert.deepEqual(visibleModels(), ['remote-model']);
+    assert.equal(document.querySelector('.bot-agent-default')?.getAttribute('aria-pressed'), 'true');
+    await escapePicker();
+    error = 'collab_bot_route_changed';
+    await submit();
+    assert.match(dialog()!.querySelector('[role=alert]')!.textContent!, /重新打开 Bot 设置/);
+    assert.deepEqual(writes.at(-1), { projectId: project.id, id: expected.id, expectedRouteId: 'second', routeId: 'remote',
+      name: expected.name, instructions: expected.instructions, model: null, reasoningEffort: null });
+    await click('.project-bot-close');
+
+    project = { ...project, bots: [expected] };
+    error = 'request_timeout';
+    await render();
+    await click('.fusion-bot-edit');
+    await click('.project-bot-agent-trigger');
     await click('.bot-agent-default');
     await escapePicker();
     await input('instructions', 'Check migrations');

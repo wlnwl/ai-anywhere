@@ -22,7 +22,8 @@ export function BotAgentPicker({ routes, current, model, effort, disabled, choos
   const efforts = selection?.efforts ?? [];
   const effortText = effort ? reasoningEffortLabel(effort) : t('默认', 'Default');
   const term = query.trim().toLocaleLowerCase();
-  const title = selection?.label || model || current?.name || t('选择智能体', 'Choose an agent');
+  const modelName = selection?.label || model;
+  const title = [current?.name, modelName].filter(Boolean).join(' · ') || t('选择智能体', 'Choose an agent');
   function close() { setOpen(false); trigger.current?.focus(); }
   useWorkspacePickerPosition(open, trigger, popup, 416, search);
   useEffect(() => {

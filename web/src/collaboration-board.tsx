@@ -49,6 +49,7 @@ type BoardProps = Devices & { hostRequest?: HostRequest; researchPanel?: Researc
 function errorLabel(err: unknown) {
   const code = err instanceof Error ? err.message : String(err);
   if (code === 'collab_bot_route_unavailable') return t('请先将运行节点加入此项目并启用。', 'Add the runtime to this project and enable it first.');
+  if (code === 'collab_bot_route_changed') return t('这个 Bot 的执行节点已更改。请关闭并重新打开 Bot 设置。', 'This bot’s runtime changed. Close and reopen its settings.');
   if (code === 'collab_bot_model_unavailable') return t('此运行节点目前无法使用所选模型，请重新选择。', 'The selected model is unavailable on this runtime. Choose another model.');
   if (code === 'collab_bot_effort_unavailable') return t('所选模型不支持这个推理强度，请重新选择。', 'Choose a reasoning effort supported by this model.');
   if (code === 'collab_bot_name_taken') return t('此名称已被项目成员使用，请换一个。', 'Another project member uses this name. Choose a different name.');

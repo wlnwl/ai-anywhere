@@ -294,6 +294,71 @@ test('a retried project bot creation keeps its original identity and cannot over
   assert.deepEqual(board.list().projects[0].bots, [bot]);
 });
 
+test('moving a bot validates the destination and keeps queued replies on the originally selected runtime and model', () => {
+  const routes = agents.map((route, i) => ({ ...route, botModels: [
+    { id: i ? 'gemini' : 'gpt', efforts: ['high'] }, { id: 'shared', efforts: i ? [] : ['high'] },
+  ] }));
+  const { board, projectId, resolve, send, identities } = createRoom(routes);
+  const save = (patch: Record<string, unknown>) => board.edit('collab.saveBot',
+    { projectId, name: '兵部', routeId: 'codex', ...patch }, resolve, routes).project.bots![0];
+  const bot = save({ model: 'gpt', reasoningEffort: 'high' });
+  const first = send('@兵部 第一次').tasks[0];
+  const move = { id: bot.id, routeId: 'agy', expectedRouteId: 'codex', model: 'gemini', reasoningEffort: null };
+  assert.throws(() => save({ ...move, model: 'gpt' }), /model_unavailable/);
+  identities.set('agy', 'new-key');
+  assert.throws(() => save(move), /route_unavailable/);
+  identities.set('agy', identity('agy'));
+  const moved = save(move);
+  assert.equal(moved.id, bot.id);
+  assert.deepEqual(save(move), moved);
+  assert.throws(() => save({ id: bot.id }), /route_changed/);
+  assert.throws(() => save({ ...move, name: 'Stale edit' }), /route_changed/);
+  const second = send('@兵部 第二次').tasks.at(-1)!;
+  const claim = (id: string) => board.claim(id, identity(id), true, { botModels: routes.find(route => route.id === id)!.botModels }).assignment!.task;
+  const oldTask = claim('codex'), newTask = claim('agy');
+  assert.deepEqual([oldTask.id, oldTask.roomMessageId, oldTask.botModel, oldTask.botReasoningEffort], [first.id, first.roomMessageId, 'gpt', 'high']);
+  assert.deepEqual([newTask.id, newTask.roomMessageId, newTask.botModel, newTask.botReasoningEffort], [second.id, second.roomMessageId, 'gemini', undefined]);
+  save({ id: bot.id, expectedRouteId: 'agy', model: 'shared', reasoningEffort: 'high' });
+  assert.throws(() => save({ ...move, model: 'shared', reasoningEffort: 'high' }), /effort_unavailable/);
+  const defaults = save({ id: bot.id, routeId: 'agy', expectedRouteId: 'codex' });
+  assert.equal(defaults.model, undefined);
+  assert.equal(defaults.reasoningEffort, undefined);
+});
+
+test('workspace bots keep their host binding when moved between runtimes on the same computer', () => {
+  const routes = [{ ...agents[0], host: 'pc' }, { ...agents[1], host: 'pc' }, { ...agents[1], id: 'other', host: 'other-pc' }];
+  const { board, projectId, resolve, send } = createRoom(routes);
+  const save = (patch: Record<string, unknown>) => board.edit('collab.saveBot',
+    { projectId, routeId: 'codex', name: '兵部', ...patch }, resolve, routes).project.bots![0];
+  const bot = save({});
+  const { workspace } = board.edit('collab.createWorkspace', { projectId, createId: 'workspace:' + randomUUID(),
+    routeId: 'codex', name: 'Local', agentId: bot.id }, resolve, routes);
+  save({ id: bot.id, expectedRouteId: 'codex', routeId: 'agy' });
+  assert.throws(() => save({ id: bot.id, expectedRouteId: 'agy', routeId: 'other' }), /workspace_agent_unavailable/);
+  const task = send('Check', { workspaceId: workspace!.id }).tasks[0];
+  assert.deepEqual([task.roomBotId, task.targetDeviceId], [bot.id, 'agy']);
+});
+
+test('replacing a moved bot’s previous connector cannot inherit queued tasks or dispatch from a revoked claim', () => {
+  const { board, projectId, resolve, send, identities } = createRoom(agents);
+  const save = (patch: Record<string, unknown>) => board.edit('collab.saveBot',
+    { projectId, name: 'Author', routeId: 'codex', ...patch }, resolve, agents).project.bots![0];
+  const bot = save({});
+  send('@Author first');
+  const running = board.claim('codex', identity('codex')).assignment!;
+  const queued = send('@Author next').tasks.at(-1)!;
+  save({ id: bot.id, expectedRouteId: 'codex', routeId: 'agy' });
+  identities.set('codex', 'replacement');
+  board.finish('codex', identity('codex'), { projectId, taskId: running.task.id, claimId: running.claimId,
+    status: 'completed', result: '@[agy] Forward this' });
+  board.edit('collab.configureMember', { projectId, deviceId: 'codex', enabled: true, workspace: '/repo' }, resolve);
+  assert.throws(() => board.edit('collab.retryTask', { projectId, taskId: queued.id }, resolve), /route_unavailable/);
+  assert.equal(board.claim('codex', 'replacement').assignment, null);
+  assert.equal(board.list().projects[0].tasks.length, 2);
+  assert.equal(board.claim('agy', identity('agy')).assignment, null);
+  assert.equal(send('@Author use the new binding').tasks.at(-1)?.targetDeviceId, 'agy');
+});
+
 test('bot selections survive a restart, snapshot every turn and reject unsupported worker claims', t => {
   const dir = mkdtempSync(join(tmpdir(), 'room-models-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

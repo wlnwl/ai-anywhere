@@ -64,6 +64,15 @@ function roomTask(messageId: string, callerName: string, agent: AgentMentionTarg
     workspaceEdits: false, status: 'queued', deviceId: null, fileIds: [], result: '', createdAt: now, updatedAt: now };
 }
 
+// A return goes back to the caller of that turn, even if the bot was moved in the meantime.
+function useCallerSnapshot(reply: CollabTask, caller: CollabTask) {
+  reply.targetDeviceId = caller.targetDeviceId;
+  reply.roomAgentName = caller.roomAgentName;
+  reply.scope = caller.scope;
+  reply.botModel = caller.botModel;
+  reply.botReasoningEffort = caller.botReasoningEffort;
+}
+
 function roomSize(project: CollabProject, replies: CollabTask[]) {
   return Buffer.byteLength(JSON.stringify(project.roomMessages ?? [])) + Buffer.byteLength(JSON.stringify(replies)) +
     replies.filter(task => task.status === 'queued' || task.status === 'running').length * RESULT_BYTES;
@@ -900,7 +909,7 @@ export class CollaborationBoard {
   }
 
   private roomPeers(state: BoardState, project: CollabProject, source: CollabTask) {
-    if (!this.roomDirectory || !source.roomMessageId || source.roomReturnForTaskId) return;
+    if (!this.roomDirectory || !source.roomMessageId || source.roomReturnForTaskId || source.botBindingRevoked) return;
     if (source.roomCourtStage && (source.roomCourtStage !== 'dispatch' || !courtApproved(project, source))) return;
     const turns = project.tasks.filter(task => task.roomMessageId === source.roomMessageId);
     const parent = turns.find(task => task.id === source.roomParentTaskId);
@@ -910,14 +919,16 @@ export class CollaborationBoard {
     const remaining = COLLAB_ROOM_MAX_TURNS + (source.roomCourtStage === 'dispatch' ? 2 : 0) - turns.length;
     if (remaining <= 0) return;
     const members = roomTargets(project, state.bindings[project.id], this.roomDirectory.agents(), this.roomDirectory.identityForRoute);
+    if (source.roomBotId && !members.some(agent => agent.id === source.targetDeviceId)) return;
     if (!members.some(agent => agent.id === (source.roomBotId ?? source.deviceId))) return;
     const participants = new Set(turns.map(task => task.roomBotId ?? task.targetDeviceId));
-    const callerId = parent?.targetDeviceId && state.bindings[project.id]['route:' + parent.targetDeviceId] === state.claims[parent.id]?.deviceIdentity &&
+    const callerId = parent?.targetDeviceId && members.some(agent => agent.id === parent.targetDeviceId) &&
+      state.bindings[project.id]['route:' + parent.targetDeviceId] === state.claims[parent.id]?.deviceIdentity &&
       !turns.some(t => t.roomReturnForTaskId === parent.id) ? parent.roomBotId ?? parent.targetDeviceId : null;
     const eligible = members.filter(agent => (!source.roomWorkerBotIds || (source.roomWorkerBotIds.includes(agent.id) && agent.online !== false)) &&
       (!source.webSearch || agent.webSearch) && (agent.id === callerId ||
       ((source.roomCallDepth ?? 0) < COLLAB_ROOM_MAX_CALL_DEPTH && !participants.has(agent.id))));
-    return { members, eligible, callerId, remaining };
+    return { members, eligible, callerId, parent, remaining };
   }
 
   sendRoomMessage(payload: Payload, author: { id: string; name: string }, agents: readonly AgentMentionTarget[],
@@ -1154,9 +1165,16 @@ export class CollaborationBoard {
       const instructions = textField(payload.instructions, 2000, true);
       const bots = project.bots ??= [];
       const existing = payload.id === undefined ? undefined : bots.find(bot => bot.id === payload.id);
-      if (payload.id !== undefined && (!existing || existing.routeId !== routeId)) throw new Error('collab_bot_not_found');
-      const model = payload.model === undefined ? existing?.model : payload.model === null ? undefined : textField(payload.model, 200);
-      const reasoningEffort = payload.reasoningEffort === undefined ? existing?.reasoningEffort : payload.reasoningEffort === null ? undefined : textField(payload.reasoningEffort, 48);
+      if (payload.id !== undefined && !existing) throw new Error('collab_bot_not_found');
+      const moving = !!existing && existing.routeId !== routeId;
+      const defaults = moving ? undefined : existing;
+      const model = payload.model === undefined ? defaults?.model : payload.model === null ? undefined : textField(payload.model, 200);
+      const reasoningEffort = payload.reasoningEffort === undefined ? defaults?.reasoningEffort : payload.reasoningEffort === null ? undefined : textField(payload.reasoningEffort, 48);
+      if (existing && (moving || payload.expectedRouteId !== undefined) && payload.expectedRouteId !== existing.routeId) {
+        if (!moving && existing.name === name && existing.instructions === instructions && existing.model === model &&
+            existing.reasoningEffort === reasoningEffort && payload.createId === undefined) return { project };
+        throw new Error('collab_bot_route_changed');
+      }
       const createId = payload.createId;
       if (createId !== undefined) {
         if (payload.id !== undefined || typeof createId !== 'string' || !/^bot:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(createId)) {
@@ -1168,7 +1186,7 @@ export class CollaborationBoard {
           return { project };
         }
       }
-      if (existing?.model !== model || existing?.reasoningEffort !== reasoningEffort) {
+      if (moving || existing?.model !== model || existing?.reasoningEffort !== reasoningEffort) {
         const issue = botSelectionIssue(route.botModels, model, reasoningEffort);
         if (issue) throw new Error(issue);
       }
@@ -1180,6 +1198,15 @@ export class CollaborationBoard {
         ...(model && { model }), ...(reasoningEffort && { reasoningEffort }) };
       if (existing) bots[bots.indexOf(existing)] = updated;
       else bots.push(updated);
+      if (moving) {
+        const bindings = state.bindings[project.id];
+        const targets = roomTargets(project, bindings, agents, identityForRoute);
+        for (const workspace of project.workspaces ?? []) {
+          if (workspace.agentId !== updated.id) continue;
+          bindings[workspace.id + ':agent'] = bindings['route:' + routeId];
+          workspaceAgent(workspace, targets, bindings);
+        }
+      }
     } else if (action === 'collab.removeBot') {
       const bot = project.bots?.find(item => item.id === payload.id);
       if (!bot) throw new Error('collab_bot_not_found');
@@ -1249,13 +1276,17 @@ export class CollaborationBoard {
         delete project.coordinatorId;
         syncCoordinatorRoomLead(project);
       }
-      if (project.bots?.some(bot => bot.routeId === deviceId) && (remove || state.bindings[project.id]['route:' + deviceId] !== identity)) {
-        removedBots = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));
-        project.bots = project.bots.filter(bot => !removedBots!.has(bot.id));
-        if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => !removedBots!.has(id));
-        reconcileCoordinatorRoom(project);
+      if (remove || state.bindings[project.id]['route:' + deviceId] !== identity) {
+        if (project.bots?.some(bot => bot.routeId === deviceId)) {
+          removedBots = new Set(project.bots.filter(bot => bot.routeId === deviceId).map(bot => bot.id));
+          project.bots = project.bots.filter(bot => !removedBots!.has(bot.id));
+          if (project.roomResponderIds) project.roomResponderIds = project.roomResponderIds.filter(id => !removedBots!.has(id));
+          reconcileCoordinatorRoom(project);
+        }
         for (const task of project.tasks) {
-          if (task.roomBotId && removedBots.has(task.roomBotId) && task.status === 'queued') failTask(task, 'The project bot’s worker binding was removed.');
+          if (!task.roomBotId || task.targetDeviceId !== deviceId || task.status === 'completed') continue;
+          task.botBindingRevoked = true;
+          if (task.status === 'queued') failTask(task, 'The project bot’s worker binding was removed.');
         }
       }
       if (remove) {
@@ -1420,6 +1451,7 @@ export class CollaborationBoard {
       }
       if(task.publicationRole==='planner') throw new Error('collab_publication_replan_required');
       if (task.roomBotId && !project.bots?.some(bot => bot.id === task.roomBotId)) throw new Error('collab_bot_not_found');
+      if (task.botBindingRevoked) throw new Error('collab_bot_route_unavailable');
       if(task.publicationId && (task.publicationRound??1)!==(project.publications?.find(p=>p.id===task.publicationId)?.round??1)) throw new Error('collab_publication_stale');
       if (task.targetDeviceId?.startsWith('api:') && !identityForRoute(task.targetDeviceId)) throw new Error('collab_unknown_target');
       if (task.roomReturnForTaskId && task.targetDeviceId &&
@@ -1953,6 +1985,7 @@ export class CollaborationBoard {
           if (target === peers.callerId) {
             child.roomReturnForTaskId = task.roomParentTaskId;
             child.roomCallDepth = task.roomCallDepth;
+            if (peers.parent && child.targetDeviceId !== peers.parent.targetDeviceId) useCallerSnapshot(child, peers.parent);
           } else child.roomCallDepth = (task.roomCallDepth ?? 0) + 1;
           // A full queue must still accept the speaker's original answer.
           const bytes = Buffer.byteLength(JSON.stringify(child)) + 1 + RESULT_BYTES + 1024;
@@ -1969,11 +2002,7 @@ export class CollaborationBoard {
           const lead = peers.members.find(agent => agent.id === (task.roomBotId ?? task.targetDeviceId))!;
           const summary = roomTask(task.roomMessageId, task.roomAgentName!, lead,
             '所有已派分工均有回执。请根据每位执行者的状态和结果，按用户的语言汇总原任务的交付、失败和待办。本回合是最终回复。\n\n' + task.instructions, false);
-          // Keep the named bot and its original role/model if the project default or bot was edited mid-turn.
-          summary.roomAgentName = task.roomAgentName;
-          summary.scope = task.scope;
-          summary.botModel = task.botModel;
-          summary.botReasoningEffort = task.botReasoningEffort;
+          useCallerSnapshot(summary, task);
           summary.roomSummaryTaskIds = children.map(child => child.id);
           summary.roomReturnForTaskId = task.id;
           // Reserve this seat atomically with all assignments; the claim waits for every receipt.

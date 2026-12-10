@@ -94,6 +94,7 @@ export type CollabTask = {
   roomProgress?: { claimedAt: number; events: Array<{ kind: RoomReplyMilestone; at: number }> };
   roomAgentName?: string;
   roomBotId?: string;
+  botBindingRevoked?: true;
   roomWorkerBotIds?: string[];
   roomCourtStage?: 'draft' | 'review' | 'dispatch';
   roomSummaryTaskIds?: string[];
