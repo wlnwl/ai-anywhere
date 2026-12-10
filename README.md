@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.54 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.54) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.55 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.55) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 

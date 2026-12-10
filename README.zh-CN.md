@@ -4,7 +4,7 @@
 
 **在手机或浏览器上继续你的 AI 编程会话。** AI Anywhere 让团队远程使用电脑和服务器上的 Codex、Antigravity、Claude Code、BotArk 助手和模型 API。中继由你自己部署，开发电脑通过出站连接接入。中继与协议基线为 [v0.4.5](docs/release-0.4.5.zh-CN.md)。
 
-[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.54 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.54) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
+[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.55 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.55) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
 
 ## 连接已有服务
 
