@@ -12,7 +12,6 @@ export type FusionRailAgent = {
   online: boolean;
   availability?: string;
   workspace?: string;
-  disabled?: boolean;
 };
 
 type ProjectTool = 'tasks' | 'files' | 'settings' | 'native';
@@ -129,7 +128,8 @@ export function FusionProjectRail({ project, engineering, changeMode, agents, cu
               title={t('新建 Bot', 'New bot')}><span aria-hidden="true">＋</span> {t('新建 Bot', 'New bot')}</button>}
           </div>
           <ul>{agents.filter(agent => agent.group === 'bot').map(bot => <li key={bot.id} className="fusion-bot-row">
-            <button type="button" title={bot.availability} disabled={bot.disabled} onClick={() => navigate(() => selectAgent(bot.id))}>
+            <button type="button" title={[t('查看执行情况', 'View activity'), bot.availability].filter(Boolean).join(' · ')}
+              aria-haspopup="dialog" onClick={() => navigate(() => selectAgent(bot.id))}>
               <span className="fusion-member-avatar" data-online={bot.online} aria-hidden="true">{bot.name.slice(0, 1)}</span><strong>{bot.name}</strong>
             </button>
             {editBot && <button type="button" className="fusion-bot-edit" aria-label={t('编辑 ', 'Edit ') + bot.name}

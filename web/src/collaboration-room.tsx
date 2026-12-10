@@ -36,6 +36,8 @@ type RoomProps = {
   useAttachment?(file: RoomAttachment): void;
   request?: RoomAttachmentRequest;
   requestedMention?: { id: string };
+  requestedMessage?: { id: string };
+  messageOpened?(): void;
   researchPanel?: ResearchPanel;
 };
 
@@ -52,7 +54,7 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, researchPanel }: RoomProps) {
+function RoomConversation({ project, space, agents, busy, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const persistentDraft = !!draftKey && !space && isResearchProject(project);
   const [text, setDraftText] = useState(() => {
@@ -140,7 +142,7 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   const pinned = useRef(true);
   const previousScrollTop = useRef(0);
   const prependAnchor = useRef<{ element: HTMLElement; top: number } | null>(null);
-  const jumpTarget = useRef<string | undefined>(undefined);
+  const [jumpTarget, setJumpTarget] = useState<string>();
   const [firstThreadId, setFirstThreadId] = useState<string>();
   const composing = useRef(false);
   const hintId = useId();
@@ -256,18 +258,22 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
   useLayoutEffect(() => {
     const pane = timeline.current;
     if (!pane || browsingFiles) return;
-    if (jumpTarget.current) {
-      const original = document.getElementById(historyId + '-message-' + jumpTarget.current);
-      jumpTarget.current = undefined;
-      original?.focus({ preventScroll: true });
-      original?.scrollIntoView?.({ block: 'center' });
+    if (jumpTarget) {
+      const original = document.getElementById(historyId + '-message-' + jumpTarget);
+      if (original) {
+        requestAnimationFrame(() => {
+          original.focus({ preventScroll: true });
+          original.scrollIntoView?.({ block: 'center' });
+        });
+      }
+      setJumpTarget(undefined);
     } else if (prependAnchor.current) {
       const { element, top } = prependAnchor.current;
       pane.scrollTop += element.getBoundingClientRect().top - top;
       prependAnchor.current = null;
     } else if (pinned.current) pane.scrollTop = pane.scrollHeight;
     previousScrollTop.current = pane.scrollTop;
-  }, [start, project.roomMessages, project.tasks, project.publications, browsingFiles, historyId]);
+  }, [jumpTarget, start, project.roomMessages, project.tasks, project.publications, browsingFiles, historyId]);
 
   function loadOlder() {
     const first = timeline.current?.querySelector<HTMLElement>('.room-thread');
@@ -306,9 +312,16 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
       pinned.current = false;
       const index = messages.findIndex(message => message.id === messageId);
       if (index >= 0) setFirstThreadId(messages[Math.min(index, start)].id);
-      jumpTarget.current = messageId;
+      setJumpTarget(messageId);
     } else requestAnimationFrame(() => historyButton.current?.focus());
   }
+
+  useEffect(() => {
+    if (requestedMessage) {
+      closeHistory(requestedMessage.id);
+      messageOpened?.();
+    }
+  }, [requestedMessage]);
 
   function mentionAtCaret(field: HTMLTextAreaElement) {
     const start = field.selectionStart ?? field.value.length;

@@ -1,0 +1,56 @@
+.bot-activity-panel {
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(84dvh, 840px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--appearance-text);
+  background: linear-gradient(var(--workspace-pane, transparent), var(--workspace-pane, transparent)), var(--appearance-surface, #191723);
+  border: 1px solid var(--workspace-border);
+  border-radius: 14px;
+  box-shadow: 0 20px 80px #0006;
+}
+.bot-activity-panel[open] { display: flex; flex-direction: column; }
+.bot-activity-panel::backdrop { background: rgb(0 0 0 / 45%); backdrop-filter: blur(12px); }
+.bot-activity-header, .bot-activity-panel footer { flex: none; padding: 16px 20px; }
+.bot-activity-header {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.bot-activity-header > div { min-width: 0; }
+.bot-activity-header h2 { margin: 3px 0; font-size: 1.23rem; overflow-wrap: anywhere; }
+.bot-activity-header p, .bot-activity-kicker, .bot-activity-meta, .bot-activity-empty,
+.bot-activity-task-top, .bot-activity-body h3 span { color: var(--workspace-muted, var(--appearance-muted)); }
+.bot-activity-header p { margin: 0; font-size: .82rem; }
+.bot-activity-kicker, .bot-activity-task-top, .bot-activity-meta { font-size: .77rem; }
+.bot-activity-panel .bot-activity-close { flex: none; width: 36px; height: 36px; padding: 0; font-size: 1.25rem; }
+.bot-activity-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px; }
+.bot-activity-body section + section { margin-top: 20px; }
+.bot-activity-body h3 { margin: 0 0 8px; font-size: .9rem; }
+.bot-activity-body h3 span { margin-inline-start: 4px; font-variant-numeric: tabular-nums; font-weight: normal; }
+.bot-activity-empty { margin: 0; font-size: .85rem; }
+.bot-activity-task {
+  margin-block-end: 8px; padding: 12px 14px; border-radius: 10px;
+  background: color-mix(in srgb, var(--appearance-text) 4%, transparent);
+  border: 1px solid var(--workspace-border); overflow-wrap: anywhere;
+}
+.bot-activity-task-top, .bot-activity-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.bot-activity-task-top time { margin-inline-start: auto; }
+.bot-activity-state { font-weight: 650; color: var(--appearance-text); }
+.bot-activity-state[data-state='running'] { color: var(--appearance-accent); }
+.bot-activity-state[data-state='failed'], .bot-activity-error { color: var(--appearance-error, var(--appearance-text)); }
+.bot-activity-task h4 {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; font-size: .91rem; margin: 6px 0 4px; line-height: 1.45; white-space: pre-line;
+}
+.bot-activity-task > p, .bot-activity-task details { margin: 8px 0; font-size: .82rem; }
+.bot-activity-task summary { cursor: pointer; }
+.bot-activity-task pre, .bot-activity-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-activity-task pre { font: inherit; line-height: 1.55; }
+.bot-activity-panel .bot-activity-source { margin-top: 4px; font-size: .78rem; }
+.bot-activity-panel footer { border-top: 1px solid var(--workspace-border); text-align: end; }
+@media (max-width: 600px) {
+  .bot-activity-panel { width: calc(100vw - 16px); max-height: 92dvh; }
+  .bot-activity-header, .bot-activity-body, .bot-activity-panel footer { padding: 12px; }
+  .bot-activity-panel .bot-activity-close, .bot-activity-panel button { min-height: 40px; }
+}
