@@ -2709,7 +2709,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       status={t('工作台加载失败，请重新连接。', 'Workspace failed to load. Reconnect to try again.')} onRetry={() => window.location.reload()} />);
     const CollaborationBoard = boardModule?.default ?? LazyCollaborationBoard;
     return withPageMenu(<Suspense fallback={opening}>
-      <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestWorkspace} revision={collaborationRevision} relayOnline={relayOnline}
+      <CollaborationBoard hostRequest={requestWorkspaceHost} request={requestWorkspace}
+        revision={collaborationRevision} directRevisions={directRevisions} relayOnline={relayOnline}
         researchPanel={researchPanel ? { ...researchPanel, accountId: teamAuth?.account?.id ?? '' } : undefined}
         view={collaborationView} setView={view => {
           const url = new URL(window.location.href);

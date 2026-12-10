@@ -11,6 +11,12 @@ import { SidebarIcon } from './ui-components';
 import { t } from './i18n';
 
 const errors: Record<string, string> = {
+  account_login_required: t('请登录团队账号后使用私聊。', 'Sign in to your team account to use private chat.'),
+  collab_bot_not_found: t('这个 Bot 已被移除。', 'This bot has been removed.'),
+  collab_bot_route_unavailable: t('Bot 的执行节点不可用，请确认节点在线并已在项目中启用。', 'Check that the bot’s runtime is online and enabled in the project.'),
+  collab_bot_model_unavailable: t('当前节点无法使用这个模型，请在 Bot 设置中重新选择。', 'Choose an available model in the bot settings.'),
+  collab_bot_effort_unavailable: t('请在 Bot 设置中选择此模型支持的推理强度。', 'Choose a reasoning effort supported by this model in the bot settings.'),
+  direct_queue_timeout: t('等待节点领取消息超时，请确认节点在线后重试。', 'The runtime did not pick up this message in time. Check its connection and retry.'),
   direct_channel_unavailable: t('这个助手已停用或已移出项目。', 'This assistant was disabled or removed from the project.'),
   direct_delivery_unknown: t('未能确认助手是否收到消息。请先核对助手的会话，再决定是否重发。', 'Delivery is uncertain. Check the assistant’s conversation before sending again.'),
   dot_unreachable: t('暂时无法连接 Dot 桥接服务。请先查看 Dot 会话，再决定是否重发。', 'The Dot bridge is temporarily unreachable. Check the Dot conversation before sending again.'),
@@ -30,6 +36,10 @@ function errorText(error: unknown) {
   return errors[code] ? errors[code] + ' (' + code + ')' : code;
 }
 
+function historyUnavailable(reason: unknown) {
+  return reason instanceof Error && ['direct_channel_unavailable', 'collab_bot_not_found', 'account_login_required'].includes(reason.message);
+}
+
 function mergeTurns(current: DirectTurn[], incoming: DirectTurn[]) {
   const turns = new Map(current.map(turn => [turn.clientMessageId, turn]));
   for (const turn of incoming) {
@@ -41,24 +51,44 @@ function mergeTurns(current: DirectTurn[], incoming: DirectTurn[]) {
   return [...turns.values()].sort((a, b) => a.createdAt - b.createdAt);
 }
 
-type Props = { channel?: DirectChannel; channelsLoaded: boolean; directoryError: string; online: boolean; revision: number;
-  request: DirectRequest; onReloadDirectory(): void; openSidebar(): void; sidebarToggle?: ReactNode };
+export type DirectDraft = { text: string; clientMessageId?: string };
+type ProjectBotChannel = { provider: 'project-bot'; id: string; projectId: string; name: string; source: string };
+type Props = { channel?: DirectChannel | ProjectBotChannel; channelsLoaded: boolean; directoryError?: string; online: boolean; revision: number;
+  request: DirectRequest; onReloadDirectory?(): void; openSidebar?(): void; sidebarToggle?: ReactNode; headerActions?: ReactNode; savedDraft?: DirectDraft };
 
-export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle }: Props) {
+export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle, headerActions, savedDraft }: Props) {
   const id = channel?.id;
+  const projectId = channel?.provider === 'project-bot' ? channel.projectId : undefined;
+  const chatRequest = useCallback(<T,>(action: 'history' | 'send', payload: Record<string, unknown> = {}) =>
+    projectId ? request<T>('botDirect.' + action, { projectId, botId: id, ...payload })
+      : request<T>('direct.' + action, { channelId: id, ...payload }), [request, projectId, id]);
   const outline = useChatOutline();
   const [history, setHistory] = useState<DirectHistory>();
   const [olderBusy, setOlderBusy] = useState(false);
   const [readError, setReadError] = useState('');
   const [sendError, setSendError] = useState('');
   const [refresh, setRefresh] = useState(0);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(savedDraft?.text ?? '');
   const [menu, setMenu] = useState<RoomMenuTarget | null>(null);
   const [menuNotice, setMenuNotice] = useState('');
   const closeMenu = useCallback(() => setMenu(null), []);
   const input = useRef<HTMLTextAreaElement>(null);
   const [sending, setSending] = useState(false);
-  const outgoing = useRef<{ clientMessageId: string; text: string } | null>(null);
+  const outgoing = useRef(savedDraft?.clientMessageId ? { clientMessageId: savedDraft.clientMessageId, text: savedDraft.text } : null);
+  function editDraft(text: string) {
+    setDraft(text);
+    outgoing.current = null;
+    if (savedDraft) { savedDraft.text = text; delete savedDraft.clientMessageId; }
+  }
+  const acceptDraft = useCallback((accepted: { clientMessageId: string; text: string }) => {
+    if (savedDraft?.clientMessageId === accepted.clientMessageId) {
+      savedDraft.text = ''; delete savedDraft.clientMessageId;
+    }
+    if (outgoing.current?.clientMessageId === accepted.clientMessageId) {
+      outgoing.current = null;
+      setDraft(value => value === accepted.text ? '' : value);
+    }
+  }, [savedDraft]);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const anchor = useRef<{ height: number; top: number } | null>(null);
@@ -73,7 +103,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = () => { timer = setTimeout(() => setRefresh(value => value + 1), 6000); };
-    request<DirectHistory>('direct.history', { channelId: id }).then(page => {
+    chatRequest<DirectHistory>('history').then(page => {
       if (!live) return;
       setReadError('');
       if (page.turns.some(turn => turn.status === 'pending')) poll();
@@ -83,18 +113,17 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         return { turns: mergeTurns(current.turns, page.turns), hasMore: current.hasMore && page.hasMore };
       });
       if (outgoing.current && page.turns.some(turn => turn.clientMessageId === outgoing.current!.clientMessageId)) {
-        const accepted = outgoing.current;
-        setDraft(value => value === accepted.text ? '' : value);
-        setSendError(''); outgoing.current = null;
+        acceptDraft(outgoing.current);
+        setSendError('');
       }
     }).catch(reason => {
       if (!live) return;
-      if (reason instanceof Error && reason.message === 'direct_channel_unavailable') setHistory(undefined);
+      if (historyUnavailable(reason)) setHistory(undefined);
       else poll();
       setReadError(errorText(reason));
     });
     return () => { live = false; clearTimeout(timer); };
-  }, [id, online, revision, refresh, request]);
+  }, [id, online, revision, refresh, chatRequest, acceptDraft]);
   useLayoutEffect(() => {
     const element = log.current;
     if (!element) return;
@@ -109,12 +138,12 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     if (!before || olderBusy || !online) return;
     setOlderBusy(true);
     try {
-      const page = await request<DirectHistory>('direct.history', { channelId: id, before });
+      const page = await chatRequest<DirectHistory>('history', { before });
       if (log.current) anchor.current = { height: log.current.scrollHeight, top: log.current.scrollTop };
       setHistory(current => current && ({ hasMore: page.hasMore, turns: mergeTurns(page.turns, current.turns) }));
       setReadError('');
     } catch (reason) {
-      if (reason instanceof Error && reason.message === 'direct_channel_unavailable') setHistory(undefined);
+      if (historyUnavailable(reason)) setHistory(undefined);
       setReadError(errorText(reason));
     } finally { setOlderBusy(false); }
   }
@@ -126,13 +155,14 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     // If the acknowledgement was lost, an explicit retry of the same draft reuses its id.
     const submission = outgoing.current?.text === text ? outgoing.current : { text, clientMessageId: makeId() };
     outgoing.current = submission;
+    if (savedDraft) Object.assign(savedDraft, submission);
     follow.current = true;
     setSending(true); setSendError('');
     try {
-      const { turn } = await request<{ turn: DirectTurn }>('direct.send', { channelId: id, ...submission });
+      const { turn } = await chatRequest<{ turn: DirectTurn }>('send', submission);
       setHistory(current => current && ({ ...current, turns: mergeTurns(current.turns, [turn]) }));
       setRefresh(value => value + 1);
-      setDraft(''); outgoing.current = null;
+      acceptDraft(submission);
     } catch (reason) { setSendError(errorText(reason)); setRefresh(value => value + 1); }
     finally { setSending(false); }
   }
@@ -156,13 +186,15 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       setMenuNotice(t('引用后会超过草稿字数上限，请缩短选文。', 'The excerpt exceeds the draft limit. Select a shorter passage.'));
       return;
     }
-    setDraft(next);
+    editDraft(next);
     requestAnimationFrame(() => {
       input.current?.focus();
       input.current?.setSelectionRange(next.length, next.length);
     });
   }
-  const destination = channel?.provider === 'dot'
+  const destination = channel?.provider === 'project-bot'
+    ? t('这里的消息只发给这个 Bot。', 'Messages here go only to this bot.')
+    : channel?.provider === 'dot'
     ? t('消息会发到这个 Dot 的专用事件频道。', 'Messages go to this Dot’s event channel.')
     : channel?.provider === 'openai-compatible'
       ? t('消息会通过此助手的 API 通道发送。', 'Messages are sent through this assistant’s API channel.')
@@ -174,6 +206,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       <div className="conversation-heading"><div className="conversation-title"><strong>{name}</strong></div>
         {channel && <span className="direct-source">{t('一对一直聊', 'Direct chat')}</span>}
       </div>
+      {headerActions}
       <ChatOutlineButton outline={outline} />
     </header>
     <div className="message-list" ref={log} onScroll={event => {
@@ -212,12 +245,12 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       <form className="composer" onSubmit={send}>
         <textarea ref={input} aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
           rows={1} value={draft} maxLength={textLimit}
-          disabled={sending} onChange={e => { setDraft(e.currentTarget.value); setMenuNotice(''); }}
+          disabled={sending} onChange={e => { editDraft(e.currentTarget.value); setMenuNotice(''); }}
           onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault(); event.currentTarget.form?.requestSubmit();
           } }} />
         <div className="dm-composer-toolbar">
-          <span className="dm-direct-destination">{directChannelSource(channel)}</span>
+          <span className="dm-direct-destination">{channel.provider === 'project-bot' ? channel.source : directChannelSource(channel)}</span>
           <button type="submit" className="send-button" disabled={!online || !history || !draft.trim() || sending || pending}
             aria-label={t('发送', 'Send')}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg></button>
         </div>

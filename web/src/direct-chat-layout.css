@@ -92,7 +92,7 @@
   color: var(--appearance-text);
   background: var(--appearance-control);
 }
-.app-shell.codex-chat-shell .composer-wrap {
+:is(.app-shell, .project-bot-chat).codex-chat-shell .composer-wrap {
   position: relative;
   z-index: 6;
   overflow: visible;
@@ -118,7 +118,12 @@
   box-shadow: 0 4px 18px #0002;
   backdrop-filter: blur(12px);
 }
-.app-shell.codex-chat-shell .composer:focus-within { border-color: var(--appearance-accent); }
+:is(.app-shell, .project-bot-chat).codex-chat-shell .composer:focus-within { border-color: var(--appearance-accent); }
+.project-bot-chat .dm-stage { flex: 1; }
+.project-bot-chat .conversation-heading { flex: 1; min-width: 0; overflow: hidden; }
+.project-bot-chat .conversation-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-bot-chat .project-bot-activity-button { flex: none; white-space: nowrap; font-size: 12px; }
+.project-bot-chat .composer textarea { border: 0; background: transparent; box-shadow: none; }
 .codex-chat-shell .composer textarea {
   padding: 1px 2px;
   min-height: 36px;
@@ -218,7 +223,7 @@
   .codex-chat-shell .dm-composer-toolbar .send-button { width: 36px; height: 36px; }
 }
 @media (max-width: 760px) and (max-height: 500px), (pointer: coarse) and (orientation: landscape) and (max-width: 1024px) and (max-height: 500px) {
-  .app-shell.codex-chat-shell .composer-wrap { padding-block: 3px calc(4px + var(--app-safe-bottom)); }
+  :is(.app-shell, .project-bot-chat).codex-chat-shell .composer-wrap { padding-block: 3px calc(4px + var(--app-safe-bottom)); }
   .codex-chat-shell .composer { min-height: 0; gap: 2px; padding-block: 5px; border-radius: 16px; }
   .codex-chat-shell .composer textarea { min-height: 24px; max-height: min(72px, 18dvh); }
   .codex-chat-shell .topbar { min-height: 42px; padding-block: max(3px, env(safe-area-inset-top)) 3px; }

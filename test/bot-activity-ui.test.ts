@@ -4,12 +4,14 @@ import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import type { CollabProject, CollabTask } from '../src/shared/collaboration.js';
+import type { DirectTurn } from '../src/shared/direct-chat.js';
 
-test('opening a Bot shows its own live work and history, with separate edit, mention and source actions', async t => {
+test('Bot opens a private chat with isolated drafts, delivery and history, and separate activity, edit and room actions', async t => {
   register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }`), import.meta.url);
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.defineProperty(document, 'oninput', { value: null });
   Object.defineProperty(window, 'location', { value: { protocol: 'https:', search: '?project=court&section=room' }, configurable: true });
   const scrolled: string[] = [];
   Object.assign(window.HTMLElement.prototype, {
@@ -47,21 +49,41 @@ test('opening a Bot shows its own live work and history, with separate edit, men
     members: [{ deviceId: 'agy', enabled: true, workspace: '/repo' }], workspaces: [{ id: 'lab', name: 'Lab', createdAt: 1 }],
     roomMessages: messages, tasks: [first, second, legacy] };
   const calls: string[] = [];
-  const request = async <T,>(action: string) => {
+  const privateTurns: DirectTurn[] = [];
+  const sends: Record<string, unknown>[] = [];
+  let viewerId = 'user';
+  const request = async <T,>(action: string, payload: Record<string, unknown>) => {
     calls.push(action);
-    return (action === 'collab.list' ? { projects: [project], viewerId: 'user', canManageChannels: true, agentCatalog: [
+    if (action === 'botDirect.history') {
+      assert.equal(payload.projectId, project.id);
+      assert.ok(bots.some(bot => bot.id === payload.botId));
+      return { turns: viewerId === 'user' && payload.botId === bots[0].id ? [...privateTurns] : [], hasMore: false } as T;
+    }
+    if (action === 'botDirect.send') {
+      sends.push(payload);
+      const turn: DirectTurn = { clientMessageId: String(payload.clientMessageId), text: String(payload.text), createdAt: 30, updatedAt: 30, status: 'pending' };
+      privateTurns.push(turn);
+      return { turn } as T;
+    }
+    return (action === 'collab.list' ? { projects: [project], viewerId, canManageChannels: true, agentCatalog: [
       { id: 'agy', name: 'agy', runtime: 'antigravity', host: 'desktop', online: true, aliases: [] },
     ] } : { files: [] }) as T;
   };
   let revision = 0;
   const render = () => act(async () => root.render(createElement(Board, { view: 'board', isOwner: true, setView() {}, onClose() {}, request,
-    revision: ++revision, relayOnline: true, deviceIds: ['agy'], onlineIds: ['agy'], labels: {} })));
+    revision: ++revision, directRevisions: { ['project-bot:court:' + bots[0].id]: revision }, relayOnline: true, deviceIds: ['agy'], onlineIds: ['agy'], labels: {} })));
   const click = async (element: HTMLElement | null | undefined) => {
     assert.ok(element, 'expected clickable element');
     await act(async () => element.click());
   };
   const selectBot = (name: string) => click([...document.querySelectorAll<HTMLButtonElement>('.fusion-bot-row button')]
     .find(button => button.querySelector('strong')?.textContent === name));
+  const openActivity = () => click(document.querySelector<HTMLButtonElement>('.project-bot-activity-button'));
+  const field = () => document.querySelector<HTMLTextAreaElement>('.project-bot-chat textarea')!;
+  const type = async (text: string) => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), text);
+    await act(async () => { field().dispatchEvent(new window.Event('input', { bubbles: true })); });
+  };
   const dialog = () => {
     const el = document.querySelector<HTMLElement>('.bot-activity-panel');
     assert.ok(el, 'expected Bot activity dialog');
@@ -73,6 +95,29 @@ test('opening a Bot shows its own live work and history, with separate edit, men
   try {
     await render();
     await selectBot('兵部');
+    assert.equal(document.querySelector('.bot-activity-panel'), null);
+    assert.match(document.querySelector('.project-bot-chat .conversation-title')!.textContent!, /兵部/);
+    assert.ok(document.querySelector('.project-bot-chat + .workspace-dock-region[hidden]'));
+    await type('仅给兵部的草稿');
+    await selectBot('刑部');
+    assert.equal(field().defaultValue, '');
+    await type('仅给刑部的草稿');
+    await selectBot('兵部');
+    assert.equal(field().defaultValue, '仅给兵部的草稿');
+    assert.equal(sends.length, 0);
+    await act(async () => { document.querySelector('.project-bot-chat form.composer')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); });
+    assert.equal(sends.length, 1);
+    assert.deepEqual(sends[0], { projectId: project.id, botId: bots[0].id, clientMessageId: privateTurns[0].clientMessageId, text: '仅给兵部的草稿' });
+    assert.match(document.querySelector('.project-bot-chat [role=log]')!.textContent!, /等待助手回复/);
+    privateTurns[0] = { ...privateTurns[0], status: 'completed', reply: 'PRIVATE_REPLY', updatedAt: 40 };
+    await render();
+    assert.match(document.querySelector('.project-bot-chat [role=log]')!.textContent!, /PRIVATE_REPLY/);
+    assert.doesNotMatch(document.querySelector('.project-room')!.textContent!, /PRIVATE_REPLY|仅给兵部/);
+    await selectBot('刑部');
+    assert.doesNotMatch(document.querySelector('.project-bot-chat [role=log]')!.textContent!, /PRIVATE_REPLY/);
+    assert.equal(field().defaultValue, '仅给刑部的草稿');
+    await selectBot('兵部');
+    await openActivity();
     assert.deepEqual(ids(), ['recheck']);
     assert.match(dialog().textContent!, /请核对重连测试/);
     assert.match(dialog().textContent!, /已启动测试或检查/);
@@ -89,6 +134,7 @@ test('opening a Bot shows its own live work and history, with separate edit, men
     assert.ok(document.querySelector('.room-thread[id$="msg-0"]'), 'source opened in its workspace');
     assert.ok(scrolled.some(id => id.endsWith('msg-0')), 'scrolled to this specific message');
     await selectBot('刑部');
+    await openActivity();
     assert.deepEqual(ids(), ['audit']);
     assert.match(dialog().textContent!, /AUDIT_FAILED/);
     assert.doesNotMatch(dialog().textContent!, /RECONNECT_OK/);
@@ -96,11 +142,22 @@ test('opening a Bot shows its own live work and history, with separate edit, men
     assert.equal(document.querySelector('.bot-activity-panel'), null);
     assert.match(document.querySelector<HTMLTextAreaElement>('.project-room textarea')!.value, /@\[刑部\]/);
     await selectBot('户部');
+    await openActivity();
     assert.deepEqual(ids(), []);
     assert.match(dialog().textContent!, /暂无执行记录/);
     await click(panelButton('关闭'));
+    assert.ok(field());
+    await click(document.querySelector('.project-bot-chat button[aria-label="返回项目聊天室"]'));
+    assert.equal(field(), null);
+    viewerId = 'other-user';
+    await render();
+    await selectBot('兵部');
+    assert.doesNotMatch(document.querySelector('.project-bot-chat [role=log]')!.textContent!, /PRIVATE_REPLY/);
+    await selectBot('刑部');
+    assert.equal(field().defaultValue, '');
     await click(document.querySelector('button[aria-label="编辑 兵部"]'));
     assert.ok(document.querySelector('dialog.project-bot-dialog input[name=name]'));
-    assert.ok(calls.every(action => ['collab.list', 'collab.files'].includes(action)), 'inspecting or mentioning a Bot never sends a message or runs a task');
+    assert.equal(sends.length, 1);
+    assert.ok(calls.every(action => ['collab.list', 'collab.files', 'botDirect.history', 'botDirect.send'].includes(action)), 'private chat never sends a room message or publishes a task');
   } finally { await act(async () => root.unmount()); }
 });

@@ -410,6 +410,23 @@ export class CollaborationBoard {
     return this.state.projects.some(item => item.id === id);
   }
 
+  projectHasBot(projectId: string, botId: string) {
+    return this.state.projects.find(item => item.id === projectId)?.bots?.some(bot => bot.id === botId) === true;
+  }
+
+  botDirectTarget(projectId: string, botId: string, agents: readonly (AgentMentionTarget & { online?: boolean })[],
+    identityForRoute: RoomDirectory['identityForRoute']) {
+    const project = this.state.projects.find(item => item.id === projectId);
+    const bot = project?.bots?.find(item => item.id === botId);
+    if (!project || !bot) return;
+    const bindings = this.state.bindings[projectId];
+    const route = roomMembers(project, bindings, agents, identityForRoute).find(item => item.id === bot.routeId);
+    if (!route) return;
+    const workspace = project.members.find(item => item.deviceId === route.id)!.workspace;
+    return { projectName: project.name, bot, workspace, identity: bindings['route:' + route.id],
+      online: route.online, botModels: route.botModels };
+  }
+
   deleteProject(id: unknown) {
     const projectId = textField(id, 128);
     const project = this.state.projects.find(item => item.id === projectId);

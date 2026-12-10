@@ -36,6 +36,7 @@ import { AgentChannels } from './agent-channels.js';
 import { agentProviders, isBotArkProvider, supportsDirectApiChat } from '../shared/agent-providers.js';
 import type { DirectChannel } from '../shared/direct-chat.js';
 import { DirectChats } from './direct-chats.js';
+import { ProjectBotDirectChats } from './project-bot-direct-chats.js';
 import { ApiTaskRunner } from './api-task-runner.js';
 import { CollabFiles } from './collaboration-files.js';
 import { ACTIVITY_INTERVAL_MS, DeviceActivity, deviceActivityPath } from './device-activity.js';
@@ -156,8 +157,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const testingChannels = new Set<string>();
   const directChats: DirectChats | null = channels ? new DirectChats(registryPath ? registryPath + '.direct' : null,
     (id, text, requestId, signal) => channels.runDirect(id, text, requestId, signal), notifyDirect, () => apiWorkers?.wake()) : null;
+  const botDirect = accounts ? new ProjectBotDirectChats(registryPath ? registryPath + '.bot-direct' : null,
+    (projectId, botId) => board.botDirectTarget(projectId, botId, agentCatalog(projectId), approvedIdentityForRoute),
+    (accountId, projectId, botId) => notifyAccountDirect(accountId, 'project-bot:' + projectId + ':' + botId)) : null;
   const apiWorkers: ApiTaskRunner | null = channels ? new ApiTaskRunner(board, channels, notifyCollaborators,
-    id => testingChannels.has(id) || directChats?.busy(id) === true) : null;
+    id => testingChannels.has(id) || directChats?.busy(id) === true, botDirect) : null;
   const botArkPairings = new WeakMap<AliveWebSocket, BotArkPairing>();
   const deviceActivity = new DeviceActivity(deviceActivityPath(deviceRegistry.filePath), () => deviceRegistry.listApproved(), options.clock);
   let activityTimer: ReturnType<typeof setInterval> | undefined;
@@ -165,7 +169,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const workerSettings = new WeakMap<AliveWebSocket, WorkerSettings>();
   const clients = new Map<string, AliveWebSocket>();
   const socketMeta = new WeakMap<AliveWebSocket, SocketMeta>();
-  const activeClaim = new WeakMap<AliveWebSocket, string>();
+  const activeClaim = new WeakMap<AliveWebSocket, { id: string; private: boolean }>();
   function agentCatalog(projectId?: string, includeReusableWorkspace = false) {
     const native = deviceRegistry.listApproved().flatMap(device => {
       if (device.role !== 'connector' || !device.routeDeviceId) return [];
@@ -238,7 +242,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     return testingChannels.has(id) || directChats?.busy(id) === true || apiWorkers?.busy(id) === true;
   }
   function notifyDirect(accountId: string, channelId: string) {
-    if (!directChannels().some(c => c.id === channelId)) return;
+    if (directChannels().some(c => c.id === channelId)) notifyAccountDirect(accountId, channelId);
+  }
+  function notifyAccountDirect(accountId: string, channelId: string) {
     for (const socket of clients.values()) {
       const meta = socketMeta.get(socket);
       if (meta?.role === 'client' && meta.account?.accountId === accountId && clientAuthorized(socket)) {
@@ -474,7 +480,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
-                const result = board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
+                const current = activeClaim.get(socket);
+                const result = current?.private ? { assignment: null } : board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
                   botModels, botModelsPending, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
                   largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                   conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
@@ -482,43 +489,65 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   workerArtifacts: publicationWrite && payload.workerArtifacts === true,
                   publicationDelivery: publicationWrite && payload.publicationDelivery === true,
                 });
-                if (result.assignment) activeClaim.set(socket, result.assignment.claimId);
+                const privateTask = !result.assignment && !current && botDirect
+                  ? botDirect.claim(meta.deviceId, meta.device.id, { botModels, botModelsPending }) : null;
+                const assignment = result.assignment ?? privateTask;
+                if (assignment) activeClaim.set(socket, { id: assignment.claimId, private: !!privateTask });
                 if (result.assignment || result.changed) changed = true;
-                data = { assignment: result.assignment, ...(publicationRead && { publicationWorkspaces: workspaces }) };
+                data = { assignment, ...(publicationRead && { publicationWorkspaces: workspaces }) };
               } else if (action === 'collab.worktreeReady') {
-                if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                if (!activeClaim.has(socket) || activeClaim.get(socket)?.id !== payload.claimId) throw new Error('collab_claim_mismatch');
                 changed = board.recordWorktree(meta.deviceId, meta.device.id, payload);
                 data = { ok: true };
               } else if (action === 'collab.roomMilestone') {
-                if (activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
-                changed = board.roomMilestone(meta.deviceId, meta.device.id, payload);
+                const current = activeClaim.get(socket);
+                if (!current || current.id !== payload.claimId) throw new Error('collab_claim_mismatch');
+                if (current.private) botDirect!.roomMilestone(meta.deviceId, meta.device.id, payload);
+                else changed = board.roomMilestone(meta.deviceId, meta.device.id, payload);
                 data = { ok: true };
               } else if (action === 'collab.pollApproval') {
-                if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
-                const result = board.pollApproval(meta.deviceId, meta.device.id, payload);
+                const current = activeClaim.get(socket);
+                if (!current || current.id !== payload.claimId) throw new Error('collab_claim_mismatch');
+                const result = current.private ? { decision: 'deny', changed: false } : board.pollApproval(meta.deviceId, meta.device.id, payload);
                 data = { decision: result.decision };
                 changed = result.changed;
               } else if (action === 'collab.workerEvent') {
-                if (!activeClaim.has(socket) || activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                if (!activeClaim.has(socket) || activeClaim.get(socket)?.id !== payload.claimId) throw new Error('collab_claim_mismatch');
                 const result = board.workerEvent(meta.deviceId, meta.device.id, payload);
                 data = { reply: result.reply };
                 changed = result.changed;
               } else if (action === 'collab.workerArtifactGrant') {
-                if (activeClaim.get(socket) !== payload.claimId) throw new Error('collab_claim_mismatch');
+                if (!activeClaim.has(socket) || activeClaim.get(socket)?.id !== payload.claimId) throw new Error('collab_claim_mismatch');
                 const worker = board.workerArtifactScope(meta.deviceId, meta.device.id, payload);
                 const projectId = String(payload.projectId);
                 data = roomAttachments.grant(projectId, () => socket.readyState === WebSocket.OPEN &&
-                  activeClaim.get(socket) === payload.claimId && connectors.get(meta.deviceId) === socket &&
+                  activeClaim.get(socket)?.id === payload.claimId && connectors.get(meta.deviceId) === socket &&
                   connectorApproved(socket) && board.projectExists(projectId), worker);
               } else if (action === 'collab.finish') {
-                data = board.finish(meta.deviceId, meta.device.id, payload);
-                if (activeClaim.get(socket) === payload.claimId) activeClaim.delete(socket);
-                changed = true;
+                if (typeof payload.projectId === 'string' && payload.projectId.startsWith('bot-dm:') && botDirect) {
+                  data = botDirect.finish(meta.deviceId, meta.device.id, payload);
+                } else {
+                  data = board.finish(meta.deviceId, meta.device.id, payload);
+                  changed = true;
+                }
+                if (activeClaim.get(socket)?.id === payload.claimId) activeClaim.delete(socket);
               } else throw new Error('unsupported_relay_action');
             } else if (typeof action === 'string' && action.startsWith('team.')) {
               data = await teamRequest(meta, action, payload, clientAddress);
             } else if (!clientAuthorized(socket)) {
               throw new Error('account_login_required');
+            } else if (action === 'botDirect.history' || action === 'botDirect.send') {
+              if (!meta.account || !botDirect) throw new Error('account_login_required');
+              const { projectId, botId } = payload;
+              if (typeof projectId !== 'string' || typeof botId !== 'string' || !board.projectHasBot(projectId, botId)) {
+                throw new Error('collab_bot_not_found');
+              }
+              const accountId = meta.account.accountId;
+              if (action === 'botDirect.history') data = botDirect.history(accountId, projectId, botId, payload.before);
+              else {
+                data = { turn: botDirect.send(accountId, projectId, botId, payload.clientMessageId, payload.text) };
+                apiWorkers?.wake();
+              }
             } else if (action === 'direct.channels' || action === 'direct.history' || action === 'direct.send') {
               if (!directChats || !meta.account) throw new Error('account_login_required');
               const visible = directChannels();
@@ -678,9 +707,14 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 : board.publication(action, payload, author);
               changed = true;
             } else if (action === 'collab.deleteProject') {
+              if (botDirect?.runningInProject(payload.projectId)) throw new Error('collab_project_busy');
               const projectId = board.deleteProject(payload.projectId);
               // Once the board is committed, a failed file cleanup is safe to retry.
-              try { sharedFiles.removeProject(projectId); roomAttachments.removeProject(projectId); }
+              try {
+                botDirect?.removeProject(projectId);
+                sharedFiles.removeProject(projectId);
+                roomAttachments.removeProject(projectId);
+              }
               finally { notifyCollaborators(); }
               data = { ok: true };
             } else if (['collab.files.list', 'collab.files.add', 'collab.files.remove'].includes(action)) {
@@ -694,9 +728,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   (action === 'collab.configureMember' && String(payload.deviceId).startsWith('api:')))) {
                 throw new Error('account_forbidden');
               }
+              if (action === 'collab.removeBot' && typeof payload.id === 'string' && botDirect?.runningInProject(payload.projectId, payload.id)) {
+                throw new Error('collab_bot_busy');
+              }
               data = board.edit(action, payload, approvedIdentityForRoute,
                 templatedProject || action === 'collab.createWorkspace' || action === 'collab.saveBot' || action === 'collab.addPlan' || action === 'collab.configureReview' || action === 'collab.configureRoomResponders' || payload.webSearch === true ? agentCatalog(payload.projectId) : [],
                 meta.account?.accountId ?? meta.device.id);
+              if (action === 'collab.removeBot') botDirect?.removeProject(payload.projectId, payload.id);
               changed = true;
             } else throw new Error('unsupported_relay_action');
             safeSend(socket, { type: 'relay.response', requestId, ok: true, data });
@@ -746,10 +784,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
         connectors.delete(meta.deviceId);
         notifyCollaborators();
       }
-      const claimId = activeClaim.get(socket);
-      if (claimId) {
+      const claim = activeClaim.get(socket);
+      if (claim) {
         try {
-          if (board.disconnected(claimId)) notifyCollaborators();
+          if (claim.private) botDirect?.disconnected(claim.id);
+          else if (board.disconnected(claim.id)) notifyCollaborators();
         } catch {
           console.error('Failed to save disconnected collaboration task; check the private registry directory.');
         }

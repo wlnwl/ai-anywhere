@@ -8,6 +8,26 @@ type Send = (channelId: string, text: string, requestId: string, signal: AbortSi
 type Dialog = Map<string, DirectTurn>;
 const pageBytes = MAX_FRAME_BYTES - 4096;
 
+export function directHistoryPage(turns: Iterable<DirectTurn>, before?: unknown): DirectHistory {
+  const rows = [...turns].sort((a, b) => a.createdAt - b.createdAt || a.clientMessageId.localeCompare(b.clientMessageId));
+  const end = before === undefined ? rows.length : rows.findIndex(t => t.clientMessageId === before);
+  if (end < 0) throw new Error('direct_history_cursor_invalid');
+  let start = end, bytes = 0;
+  while (start > 0 && end - start < 40) {
+    const additional = Buffer.byteLength(JSON.stringify(rows[start - 1])) + 1;
+    if (bytes + additional > pageBytes) break;
+    bytes += additional;
+    start--;
+  }
+  return { turns: rows.slice(start, end), hasMore: start > 0 };
+}
+
+export function directInput(clientMessageId: unknown, text: unknown) {
+  if (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(clientMessageId)) throw new Error('direct_message_id_invalid');
+  if (typeof text !== 'string' || !text.trim() || text.length > DIRECT_TEXT_LIMIT) throw new Error('direct_message_invalid');
+  return { clientMessageId, text };
+}
+
 /** Per-account receipts are durable before the upstream call starts. An interrupted send is never replayed. */
 export class DirectChats {
   private readonly dialogs = new Map<string, Dialog>();
@@ -76,27 +96,11 @@ export class DirectChats {
   }
 
   history(accountId: string, channelId: string, before: unknown): DirectHistory {
-    const rows = [...this.open(accountId, channelId).turns.values()].sort(
-      (a, b) => a.createdAt - b.createdAt || a.clientMessageId.localeCompare(b.clientMessageId)
-    );
-    const end = before === undefined ? rows.length : rows.findIndex((t) => t.clientMessageId === before);
-    if (end < 0) throw new Error('direct_history_cursor_invalid');
-    let start = end,
-      bytes = 0;
-    while (start > 0 && end - start < 40) {
-      const additional = Buffer.byteLength(JSON.stringify(rows[start - 1])) + 1;
-      if (bytes + additional > pageBytes) break;
-      bytes += additional;
-      start--;
-    }
-    return { turns: rows.slice(start, end), hasMore: start > 0 };
+    return directHistoryPage(this.open(accountId, channelId).turns.values(), before);
   }
 
-  send(accountId: string, channelId: string, clientMessageId: unknown, text: unknown, occupied: boolean, timeoutMs = 8 * 60_000) {
-    if (typeof clientMessageId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(clientMessageId))
-      throw new Error('direct_message_id_invalid');
-    if (typeof text !== 'string' || !text.trim() || text.length > DIRECT_TEXT_LIMIT)
-      throw new Error('direct_message_invalid');
+  send(accountId: string, channelId: string, rawId: unknown, rawText: unknown, occupied: boolean, timeoutMs = 8 * 60_000) {
+    const { clientMessageId, text } = directInput(rawId, rawText);
     const { dir, turns } = this.open(accountId, channelId);
     const previous = turns.get(clientMessageId);
     if (previous) {

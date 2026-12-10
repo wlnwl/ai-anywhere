@@ -13,7 +13,7 @@ import { createBridgeServer, internals as serverInternals } from '../src/server/
 import { CONNECTOR_KEY_AUTH_CONTEXT, createConnectorAuthProof } from '../src/shared/auth.js';
 import { createDeviceAuthProof, createDeviceIdentity, type DeviceIdentity } from '../src/shared/device-auth.js';
 import type { DeviceRegistry } from '../src/server/device-registry.js';
-import { requireCurrentProtocol } from '../src/shared/protocol-contract.js';
+import { BRIDGE_PROTOCOL_VERSION, requireCurrentProtocol } from '../src/shared/protocol-contract.js';
 import { readDeviceActivity } from '../src/server/device-activity.js';
 import {
   DEVICE_KEY_AUTH_CONTEXT,
@@ -514,6 +514,89 @@ test('published goals wait for their author to confirm before API work and indep
   assert.deepEqual(calls, ['plan', 'work', 'review']);
   assert.equal(done.project.roomMessages.filter((row: { id: string }) => row.id === messageId).length, 1);
   assert.ok(done.project.tasks.every((row: { publicationId?: string; status: string }) => row.publicationId === messageId && row.status === 'completed'));
+});
+
+test('project Bot direct messages use the signed worker and stay private to the sending team account', { timeout: 15_000 }, async t => {
+  const relay = createBridgeServer({ connectorToken: TOKEN, requireAccount: true });
+  t.after(() => relay.close());
+  const address = await relay.listen(0, '127.0.0.1');
+  const url = 'ws://127.0.0.1:' + address.port + '/ws';
+  const registry = relay.deviceRegistry;
+  const browser = (identity = createDeviceIdentity(), preapprove = true) =>
+    authenticateSocket({ url, role: 'client', registry, identity, preapprove });
+  const setup = await browser();
+  assert.equal((await rpc(setup.socket, 'team.bootstrap', { username: 'owner', password: 'example owner password' })).ok, true);
+  const owner = (await browser(setup.identity)).socket;
+  assert.equal((await rpc(owner, 'team.createMember', { username: 'operator', password: 'example operator password' })).ok, true);
+  const login = await browser(undefined, false);
+  assert.equal((await rpc(login.socket, 'botDirect.history')).error, 'account_login_required');
+  assert.equal((await rpc(login.socket, 'team.login', { username: 'operator', password: 'example operator password' })).ok, true);
+  const member = (await browser(login.identity, false)).socket;
+  const memberTab = (await browser(login.identity, false)).socket;
+  const ownerId = (await rpc(owner, 'collab.list')).data.viewerId;
+  const worker = (await authenticateSocket({ url, registry, role: 'connector', deviceId: 'codex', token: TOKEN })).socket;
+  const another = (await authenticateSocket({ url, registry, role: 'connector', deviceId: 'agy', token: TOKEN })).socket;
+  const caps = { runtimeName: 'codex', botModels: [{ id: 'pinned', label: 'Pinned', efforts: ['high'] }] };
+  assert.equal((await rpc(worker, 'collab.claim', caps)).ok, true);
+  const otherCaps = { runtimeName: 'antigravity' };
+  assert.equal((await rpc(another, 'collab.claim', otherCaps)).ok, true);
+  const projectId = (await rpc(owner, 'collab.createProject', { name: 'Review' })).data.project.id;
+  assert.equal((await rpc(owner, 'collab.configureMember', { projectId, deviceId: 'codex', workspace: '/review', enabled: true })).ok, true);
+  const bot = (await rpc(owner, 'collab.saveBot', { projectId, routeId: 'codex', name: 'Reviewer',
+    instructions: 'Review disputed claims.', model: 'pinned', reasoningEffort: 'high' })).data.project.bots[0];
+  const scope = { projectId, botId: bot.id };
+  const history = (socket: WebSocket) => rpc(socket, 'botDirect.history', scope);
+  // Drain setup notifications on every client before looking for private activity.
+  await Promise.all([owner, member, memberTab].map(history));
+  const notifications = (socket: WebSocket) => {
+    const result: Array<{ type: string; channelId?: string }> = [];
+    socket.on('message', raw => {
+      const frame = JSON.parse(String(raw));
+      if (frame.type === 'direct.changed' || frame.type === 'collab.changed') result.push(frame);
+    });
+    return result;
+  };
+  const ownerEvents = notifications(owner);
+  const siblingEvents = notifications(memberTab);
+  const text = 'Confidential question for the reviewer';
+  const reply = 'Confidential stand-alone response';
+  const message = { ...scope, text, clientMessageId: crypto.randomUUID(), accountId: ownerId, routeId: 'agy', model: 'injected' };
+  const sent = await rpc(member, 'botDirect.send', message);
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(sent.data.turn.status, 'pending');
+  assert.deepEqual((await rpc(memberTab, 'botDirect.send', message)).data, sent.data);
+  assert.deepEqual((await history(owner)).data.turns, []);
+  assert.equal((await rpc(another, 'collab.claim', otherCaps)).data.assignment, null);
+  const { assignment } = (await rpc(worker, 'collab.claim', caps)).data;
+  assert.equal(assignment.task.roomBotId, bot.id);
+  assert.equal(assignment.task.botModel, 'pinned');
+  assert.equal(assignment.task.botReasoningEffort, 'high');
+  assert.equal(assignment.task.workspaceEdits, false);
+  assert.match(assignment.task.instructions, /Review disputed claims\./);
+  assert.ok(assignment.task.instructions.includes(text));
+  assert.equal((await rpc(worker, 'collab.claim', caps)).data.assignment, null);
+  const claim = { projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId };
+  assert.equal((await rpc(owner, 'collab.deleteProject', { projectId })).error, 'collab_project_busy');
+  assert.equal((await rpc(owner, 'collab.removeBot', { projectId, id: bot.id })).error, 'collab_bot_busy');
+  assert.equal((await rpc(another, 'collab.finish', { ...claim, status: 'completed', result: 'forged reply' })).error, 'collab_claim_mismatch');
+  assert.equal((await rpc(worker, 'collab.roomMilestone', { ...claim, kind: 'started' })).ok, true);
+  assert.equal((await rpc(worker, 'collab.finish', { ...claim, status: 'completed', result: reply })).ok, true);
+  const thread = (await history(memberTab)).data.turns;
+  assert.equal(thread.length, 1);
+  assert.deepEqual([thread[0].status, thread[0].text, thread[0].reply], ['completed', text, reply]);
+  assert.deepEqual((await history(owner)).data.turns, []);
+  const directory = (await rpc(owner, 'collab.list', { projectId })).data;
+  assert.deepEqual(directory.projects[0].tasks, []);
+  assert.deepEqual(directory.projects[0].roomMessages ?? [], []);
+  assert.doesNotMatch(JSON.stringify(directory), /Confidential/);
+  assert.deepEqual(ownerEvents, []);
+  assert.ok(siblingEvents.length >= 2);
+  for (const event of siblingEvents) assert.deepEqual(event, {
+    version: BRIDGE_PROTOCOL_VERSION, type: 'direct.changed', channelId: 'project-bot:' + projectId + ':' + bot.id,
+  });
+  assert.equal((await rpc(owner, 'collab.removeBot', { projectId, id: bot.id })).ok, true);
+  assert.equal((await rpc(owner, 'collab.saveBot', { projectId, routeId: 'codex', createId: bot.id, name: 'Replacement' })).ok, true);
+  assert.deepEqual((await history(member)).data.turns, []);
 });
 
 test('only the approved connector supplies Bot models and project host; missing capabilities cannot run a pinned turn', async t => {

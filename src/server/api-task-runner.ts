@@ -3,6 +3,7 @@ import { publicError } from '../shared/protocol.js';
 import type { AgentChannels } from './agent-channels.js';
 import { botArkTurnTimeout } from './botark-native.js';
 import type { CollaborationBoard } from './collaboration-board.js';
+import type { ProjectBotDirectChats } from './project-bot-direct-chats.js';
 
 /** API workers use the same durable claims and dependency checks as signed connectors. */
 export class ApiTaskRunner {
@@ -11,7 +12,7 @@ export class ApiTaskRunner {
   private scheduleTimer?: NodeJS.Timeout;
 
   constructor(private board: CollaborationBoard, private channels: AgentChannels, private changed: () => void,
-    private channelOccupied?: (id: string) => boolean) {}
+    private channelOccupied?: (id: string) => boolean, private botDirect?: ProjectBotDirectChats | null) {}
 
   busy(id: string) { return this.active.has(id); }
 
@@ -28,10 +29,16 @@ export class ApiTaskRunner {
       if (this.active.size >= 4) break;
       if (!channel.enabled || this.active.has(channel.id) || this.channelOccupied?.(channel.id)) continue;
       let assignment;
+      let owner: CollaborationBoard | ProjectBotDirectChats = this.board;
       try {
-        const claim = this.board.claim(channel.id, channel.id, true, { botModels: channelBotModels(channel), webSearch: channel.webSearch === true, publicationRead: true });
+        const capabilities = { botModels: channelBotModels(channel), webSearch: channel.webSearch === true, publicationRead: true };
+        const claim = this.board.claim(channel.id, channel.id, true, capabilities);
         assignment = claim.assignment;
         if (claim.changed && !assignment) this.changed();
+        if (!assignment && this.botDirect) {
+          assignment = this.botDirect.claim(channel.id, channel.id, capabilities);
+          owner = this.botDirect;
+        }
       }
       catch {
         console.error('Could not claim an API agent task. Check the relay state directory.');
@@ -39,10 +46,10 @@ export class ApiTaskRunner {
       }
       if (!assignment) continue;
       const id = channel.id;
-      if (assignment.task.roomProgress) this.board.roomMilestone(id, id, {
+      if (assignment.task.roomProgress) owner.roomMilestone(id, id, {
         projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, kind: 'received',
       });
-      this.changed();
+      if (owner === this.board) this.changed();
       const run = async () => {
         const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(botArkTurnTimeout(channel, 5 * 60_000))]);
         let status = 'completed';
@@ -53,9 +60,9 @@ export class ApiTaskRunner {
           status = 'failed';
           result = publicError(error);
         }
-        this.board.finish(id, id, { projectId: assignment.projectId, taskId: assignment.task.id,
+        owner.finish(id, id, { projectId: assignment.projectId, taskId: assignment.task.id,
           claimId: assignment.claimId, status, result });
-        this.changed();
+        if (owner === this.board) this.changed();
       };
       this.active.set(id, run().catch(() => {
         // Leave a claim that could not be persisted available for restart recovery.
