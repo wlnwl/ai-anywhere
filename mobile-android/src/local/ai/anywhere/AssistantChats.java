@@ -116,7 +116,7 @@ final class AssistantChats {
 
     void open() {
         if (directory != null) return;
-        directory = activity.popupUi.create("直聊与协作", "助手与资料室", "经加密中继直接对话，不受当前电脑连接影响。");
+        directory = activity.popupUi.create("直聊与协作", "助手与聊天室", "经加密中继直接对话，不受当前电脑连接影响。");
         DialogUi.Sheet sheet = directory;
         sheet.dialog.setOnDismissListener(ignored -> { if (directory == sheet) directory = null; });
         drawDirectory();
@@ -133,10 +133,14 @@ final class AssistantChats {
             sheet.dismiss();
             activity.openResearchRoom();
         }));
+        sheet.content.addView(activity.popupUi.actionLink("三省六部聊天室", "进入团队的三省六部项目，按职责点名 Bot", () -> {
+            sheet.dismiss();
+            activity.openCourtRoom();
+        }));
         String countHint = online && channels.length() > 0 ? "私聊助手 · " + channels.length() + " 位可用" : "私聊助手";
         sheet.content.addView(activity.popupUi.label(countHint));
         if (!online) {
-            sheet.content.addView(activity.popupUi.actionLink("连接团队账号", "登录后查看可用的私聊助手与资料室", () -> {
+            sheet.content.addView(activity.popupUi.actionLink("连接团队账号", "登录后查看可用的私聊助手与聊天室", () -> {
                 sheet.dismiss();
                 activity.connection();
             }));

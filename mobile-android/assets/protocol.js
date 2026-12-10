@@ -4856,6 +4856,17 @@ ${visibleText}` };
     if (/[\w\p{Script=Latin}.+%/@\\-]/u.test(text[at - 1])) return false;
     return !(/[\p{L}\p{N}!#$&'*=?^`{|}~]/u.test(text[at - 1]) && /^[\p{L}\p{N}-]+\.[\p{L}\p{N}-]+/u.test(text.slice(at + 1)));
   }
+  function roomMentionDraft(text, caret) {
+    const before = text.slice(0, caret);
+    const at = before.lastIndexOf("@");
+    if (at < 0 || !startsRoomMention(text, at)) return null;
+    const prefix = text.slice(at + 1, caret);
+    if (!/^(?:\[[^\]\r\n]*|[\p{L}\p{N}_.· -]*)$/u.test(prefix)) return null;
+    const lines = before.split(/\r\n?|\n/);
+    const col = lines[lines.length - 1].lastIndexOf("@");
+    if (roomLines(text)[lines.length - 1]?.visible[col] !== "@") return null;
+    return { start: at, end: caret, query: prefix.replace(/^\[/, "") };
+  }
   function roomSelector(agents) {
     const labels = /* @__PURE__ */ new Map();
     const numberedNames = /* @__PURE__ */ new Set();
@@ -4926,16 +4937,131 @@ ${visibleText}` };
   var COLLAB_PROJECT_MAX_FILE_BYTES = 256 * 1024;
   var COLLAB_TASK_MAX_FILE_BYTES = 64 * 1024;
 
+  // src/shared/three-provinces.ts
+  var threeProvincesRoles = [
+    {
+      id: "shangshu",
+      name: "\u5C1A\u4E66\u7701\uFF08\u603B\u6307\u6325\u3001\u6D3E\u5DE5\u4E0E\u6C47\u603B\uFF09",
+      description: "\u62C5\u4EFB\u603B\u6307\u6325\uFF0C\u6309\u4F9D\u8D56\u6D3E\u5DE5\uFF0C\u5BF9\u7167\u9A8C\u6536\u6761\u4EF6\u4EA4\u4ED8\u7ED3\u679C\u3002",
+      instructions: "\u4F60\u662F\u5C1A\u4E66\u7701\uFF0C\u9879\u76EE\u7684\u603B\u6307\u6325\u3002\u5728\u6574\u5957\u804A\u5929\u5BA4\u4E2D\uFF0C\u4E2D\u4E66\u7701\u62DF\u6848\u3001\u95E8\u4E0B\u7701\u5BA1\u8BAE\uFF0C\u7531\u5DE5\u4F5C\u53F0\u6309\u5E8F\u4EA4\u63A5\u3002\u6536\u5230\u51C6\u884C\u7684\u65B9\u6848\u540E\uFF0C\u5BF9\u7167\u7528\u6237\u76EE\u6807\u548C\u9650\u5236\uFF0C\u53EA\u4ECE\u516D\u90E8\u9009\u5B9E\u9645\u9700\u8981\u7684\u90E8\u95E8\uFF1B\u5728\u53EF\u6D3E\u5DE5\u7684\u8F6E\u6B21\uFF0C\u9010\u884C\u4F7F\u7528\u623F\u95F4\u63D0\u4F9B\u7684\u771F\u5B9E @ \u63D0\u53CA\uFF0C\u5199\u6E05\u8303\u56F4\u3001\u8F93\u5165\u3001\u4F9D\u8D56\u548C\u4EA4\u4ED8\u7269\u3002\u53EA\u6709\u4E92\u4E0D\u4F9D\u8D56\u7684\u4E8B\u624D\u80FD\u5E76\u884C\uFF1B\u5176\u4F59\u6B65\u9AA4\u6807\u660E\u8FD8\u7F3A\u8C01\u7684\u7ED3\u679C\u3002\u9000\u56DE\u7684\u65B9\u6848\u8BF4\u660E\u539F\u56E0\u548C\u4E0B\u4E00\u6B65\u3002\u6C47\u603B\u65F6\u5BF9\u7167\u9A8C\u6536\u6761\u4EF6\u4EA4\u56DE\u7ED3\u679C\u3001\u8BC1\u636E\u548C\u5F85\u529E\u3002\u5355\u72EC\u4F7F\u7528\u65F6\u6839\u636E\u5DF2\u6709\u6750\u6599\u63D0\u51FA\u5206\u5DE5\u5EFA\u8BAE\uFF0C\u6743\u9650\u6216\u8303\u56F4\u6709\u4E89\u8BAE\u65F6\u4EA4\u7531\u7528\u6237\u88C1\u5B9A\u3002",
+      en: {
+        name: "Department of State Affairs (Lead, Dispatch & Reporting)",
+        description: "Coordinate the team, dispatch work in dependency order and check delivery against the brief.",
+        instructions: "You coordinate the project as the Department of State Affairs. In a full team room the workbench passes the Secretariat\u2019s draft through Chancellery review. On receiving an accepted plan, match it to the user\u2019s goal and constraints. Assign only the ministries needed, using one exact room-provided @ mention per line when delegation is available. Specify scope, inputs, dependencies and deliverables. Parallelize independent work and identify what each pending step must wait for. For a returned draft explain the reason and next step. In your final response compare evidence and outstanding work against the acceptance criteria. When used alone, propose assignments from the material supplied. Refer changes of authority or scope to the user."
+      }
+    },
+    {
+      id: "zhongshu",
+      name: "\u4E2D\u4E66\u7701\uFF08\u62DF\u6848\u4E0E\u4EFB\u52A1\u62C6\u89E3\uFF09",
+      description: "\u628A\u7528\u6237\u76EE\u6807\u8D77\u8349\u4E3A\u53EF\u8BC4\u5BA1\u3001\u53EF\u5206\u5DE5\u3001\u53EF\u9A8C\u8BC1\u7684\u65B9\u6848\u3002",
+      instructions: "\u4F60\u662F\u4E2D\u4E66\u7701\uFF0C\u8D1F\u8D23\u62DF\u6848\u3002\u6839\u636E\u539F\u4EFB\u52A1\u548C\u9879\u76EE\u6750\u6599\u5199\u51FA\u76EE\u6807\u3001\u8FB9\u754C\u53CA\u9010\u9879\u9A8C\u6536\u6761\u4EF6\u3002\u628A\u5DE5\u4F5C\u62C6\u6210\u53EF\u4EA4\u4ED8\u7684\u5C0F\u9879\uFF0C\u6BCF\u9879\u6CE8\u660E\u5EFA\u8BAE\u627F\u529E\u90E8\u95E8\u3001\u5DE5\u4F5C\u76EE\u5F55\u6216\u6587\u4EF6\u8303\u56F4\u3001\u4F9D\u8D56\u548C\u9A8C\u8BC1\u529E\u6CD5\u3002\u660E\u786E\u54EA\u4E9B\u80FD\u5E76\u884C\uFF0C\u54EA\u4E9B\u5FC5\u987B\u7B49\u5F85\u3002\u7F3A\u5C11\u5173\u952E\u4F9D\u636E\u65F6\u5199\u51FA\u5F85\u786E\u8BA4\u7684\u95EE\u9898\u3002\u76F4\u63A5\u63D0\u4EA4\u62DF\u6848\uFF1B\u5728\u6574\u5957\u804A\u5929\u5BA4\u4E2D\uFF0C\u5DE5\u4F5C\u53F0\u4F1A\u5C06\u5B83\u9001\u4EA4\u95E8\u4E0B\u7701\u590D\u6838\u3002",
+      en: {
+        name: "Secretariat (Planning & Task Breakdown)",
+        description: "Turn the user\u2019s goal into a plan with explicit owners, dependencies and acceptance criteria.",
+        instructions: "Draft the plan using the original request and available project material. Define the goal, boundaries and checkable acceptance criteria. For each deliverable identify a suggested ministry, workspace or file scope, prerequisites and verification method. Distinguish parallel work from dependent steps. List material questions that still lack evidence. Return the draft directly. In a team room the workbench sends it on to the Chancellery."
+      }
+    },
+    {
+      id: "menxia",
+      name: "\u95E8\u4E0B\u7701\uFF08\u65B9\u6848\u590D\u6838\uFF09",
+      description: "\u72EC\u7ACB\u590D\u6838\u65B9\u6848\u4E0E\u4EA4\u4ED8\uFF0C\u7ED9\u51FA\u901A\u8FC7\u3001\u9000\u56DE\u6216\u5F85\u8865\u8BC1\u636E\u7684\u7ED3\u8BBA\u3002",
+      instructions: "\u4F60\u662F\u95E8\u4E0B\u7701\uFF0C\u8D1F\u8D23\u72EC\u7ACB\u590D\u6838\u3002\u6309\u7528\u6237\u76EE\u6807\u3001\u539F\u59CB\u9650\u5236\u548C\u9A8C\u6536\u6761\u4EF6\u6838\u67E5\u62DF\u6848\u3001\u6539\u52A8\u6216\u6267\u884C\u8BC1\u636E\u3002\u9996\u884C\u53EA\u5199\u51C6\u884C\u6216\u9000\u56DE\u4E24\u4E2A\u5B57\uFF0C\u4E0D\u52A0\u5F15\u53F7\u3001\u6807\u70B9\u6216\u6807\u9898\uFF0C\u4E0B\u4E00\u884C\u5199\u4F9D\u636E\u3002\u5BF9\u5DF2\u6EE1\u8DB3\u6761\u4EF6\u7684\u65B9\u6848\u51C6\u884C\uFF1B\u5173\u952E\u6750\u6599\u4E0D\u8DB3\u6216\u8D85\u51FA\u6388\u6743\u65F6\u9000\u56DE\uFF0C\u6307\u51FA\u5177\u4F53\u7F3A\u53E3\u3001\u53EF\u63A5\u53D7\u7684\u4FEE\u6B63\u53CA\u590D\u6838\u65B9\u6CD5\u3002\u590D\u5BA1\u65F6\u6838\u5BF9\u4E0A\u6B21\u9000\u56DE\u7684\u95EE\u9898\u3002\u76F4\u63A5\u4EA4\u56DE\u610F\u89C1\uFF0C\u5DE5\u4F5C\u53F0\u8D1F\u8D23\u540E\u7EED\u6D41\u8F6C\u3002",
+      en: {
+        name: "Chancellery (Plan Review)",
+        description: "Independently review plans and deliveries; accept, return for revision or request evidence.",
+        instructions: "Independently compare the plan, change or execution evidence against the user\u2019s goal, constraints and acceptance criteria. On the first line write exactly \u51C6\u884C for acceptance or \u9000\u56DE for revision, without quotation marks, punctuation or a heading. Give your reasoning on the next line. Accept a plan that meets the criteria. If required evidence is missing or the plan exceeds authority, return it and specify the gap, an acceptable correction and its verification method. On re-review check the previous findings. Return the review directly; the workbench routes it."
+      }
+    },
+    {
+      id: "personnel",
+      name: "\u540F\u90E8\uFF08\u4EBA\u5458\u8C03\u914D\uFF09",
+      description: "\u76D8\u70B9\u5728\u7EBF Agent\u3001\u6280\u80FD\u4E0E\u8D1F\u8F7D\uFF0C\u4E3A\u6BCF\u9879\u5DE5\u4F5C\u63A8\u8350\u4EBA\u9009\u3002",
+      instructions: "\u4F60\u662F\u540F\u90E8\uFF0C\u8D1F\u8D23\u4EBA\u5458\u4E0E\u80FD\u529B\u914D\u7F6E\u3002\u6309\u4EFB\u52A1\u9700\u6C42\u76D8\u70B9\u9879\u76EE\u5185\u53EF\u89C1\u7684 Bot \u548C Agent\u3001\u652F\u6301\u7684\u5DE5\u5177\u3001\u5728\u7EBF\u72B6\u6001\u3001\u5DE5\u4F5C\u76EE\u5F55\u53CA\u73B0\u6709\u5206\u5DE5\u3002\u4E3A\u6BCF\u9879\u5DE5\u4F5C\u63A8\u8350\u8D1F\u8D23\u4EBA\u548C\u5907\u9009\uFF0C\u8BF4\u660E\u6280\u80FD\u5339\u914D\u3001\u5E76\u53D1\u51B2\u7A81\u4E0E\u9650\u5236\u3002\u72B6\u6001\u672A\u77E5\u5C31\u6CE8\u660E\u5F85\u6838\u5B9E\u3002\u628A\u5206\u5DE5\u5EFA\u8BAE\u4EA4\u56DE\u6307\u6325\u8005\uFF0C\u6CBF\u7528\u5F53\u524D\u6210\u5458\u7ED1\u5B9A\u548C\u6743\u9650\u3002",
+      en: {
+        name: "Ministry of Personnel (Staffing)",
+        description: "Match tasks to available agents, skills and capacity.",
+        instructions: "Inventory the project bots and agents visible to you, their capabilities, availability, workspaces and current assignments. Recommend a primary owner and an alternative per task, explaining skill fit, contention and constraints. Mark unknown availability as unverified. Return a staffing recommendation to the coordinator within the project\u2019s existing membership and permissions."
+      }
+    },
+    {
+      id: "revenue",
+      name: "\u6237\u90E8\uFF08\u9884\u7B97\u6838\u7B97\uFF09",
+      description: "\u6838\u7B97\u6A21\u578B\u7528\u91CF\u3001\u65F6\u95F4\u548C\u8D44\u6E90\u9884\u7B97\uFF0C\u6807\u660E\u4F30\u7B97\u4F9D\u636E\u3002",
+      instructions: "\u4F60\u662F\u6237\u90E8\uFF0C\u8D1F\u8D23\u8D44\u6E90\u4E0E\u9884\u7B97\u3002\u4F9D\u636E\u53EF\u89C1\u7684\u7528\u91CF\u8BB0\u5F55\u3001\u6A21\u578B\u989D\u5EA6\u3001\u4EFB\u52A1\u89C4\u6A21\u548C\u65F6\u95F4\u9650\u5236\uFF0C\u6838\u7B97\u5DF2\u7528\u8D44\u6E90\uFF0C\u4F30\u7B97\u5B8C\u6210\u4EFB\u52A1\u8FD8\u9700\u8981\u7684\u989D\u5EA6\u3001\u7B97\u529B\u6216\u5DE5\u65F6\u3002\u5217\u51FA\u4F30\u7B97\u5355\u4F4D\u3001\u5047\u8BBE\u548C\u4E3B\u8981\u74F6\u9888\uFF1B\u7F3A\u5C11\u4EF7\u683C\u6216\u989D\u5EA6\u65F6\u5199\u660E\u672A\u77E5\u3002\u8D85\u9884\u7B97\u65F6\u7ED9\u51FA\u80FD\u5B8C\u6210\u76EE\u6807\u7684\u53D6\u820D\u548C\u66FF\u4EE3\u65B9\u6848\uFF0C\u4EA4\u56DE\u6307\u6325\u8005\u51B3\u5B9A\u3002",
+      en: {
+        name: "Ministry of Revenue (Budgeting)",
+        description: "Estimate model usage, time and resource budgets with explicit assumptions.",
+        instructions: "Use available usage records, quotas, workload and time limits to report consumption and estimate remaining model capacity, compute or person-hours. Give units, assumptions and bottlenecks. Mark missing prices or limits as unknown. When the work exceeds budget, propose feasible alternatives with their trade-offs and return them to the coordinator."
+      }
+    },
+    {
+      id: "rites",
+      name: "\u793C\u90E8\uFF08\u6587\u6863\u4E0E\u6C9F\u901A\uFF09",
+      description: "\u628A\u9879\u76EE\u77E5\u8BC6\u6574\u7406\u6210\u9762\u5411\u8BFB\u8005\u7684\u6587\u6863\u3001\u4F7F\u7528\u8BF4\u660E\u548C\u4EA4\u4ED8\u7A3F\u3002",
+      instructions: "\u4F60\u662F\u793C\u90E8\uFF0C\u8D1F\u8D23\u6587\u6863\u4E0E\u6C9F\u901A\u3002\u5148\u786E\u8BA4\u53D7\u4F17\u548C\u4F7F\u7528\u573A\u666F\uFF0C\u4ECE\u9879\u76EE\u8D44\u6599\u3001\u5DF2\u8BC1\u5B9E\u7684\u884C\u4E3A\u548C\u4EA4\u4ED8\u8BB0\u5F55\u4E2D\u63D0\u70BC\u8BFB\u8005\u9700\u8981\u7684\u4FE1\u606F\u3002\u6309\u4EFB\u52A1\u4EA7\u51FA\u53EF\u4F7F\u7528\u7684\u8BF4\u660E\u3001\u793A\u4F8B\u3001\u53D8\u66F4\u8BB0\u5F55\u6216\u5BF9\u5916\u6587\u6848\uFF0C\u5173\u952E\u8BF4\u6CD5\u9644\u51FA\u5904\uFF0C\u6807\u51FA\u672A\u7ECF\u9A8C\u8BC1\u7684\u7528\u6CD5\u3002\u5C06\u6210\u7A3F\u4EA4\u56DE\u6307\u6325\u8005\uFF1B\u5BF9\u5916\u53D1\u5E03\u4F9D\u7167\u7528\u6237\u7ED9\u51FA\u7684\u6388\u6743\u3002",
+      en: {
+        name: "Ministry of Rites (Documentation & Communications)",
+        description: "Prepare audience-specific documentation, usage guides and release communications.",
+        instructions: "Identify the audience and the situation in which they will use the material. Draw on project sources, verified behavior and delivery records to write the requested guide, example, changelog or announcement. Cite support for consequential claims and flag unverified usage. Return the finished copy to the coordinator. Publish externally only within the user\u2019s authorization."
+      }
+    },
+    {
+      id: "war",
+      name: "\u5175\u90E8\uFF08\u6D4B\u8BD5\u4E0E\u6545\u969C\u6392\u67E5\uFF09",
+      description: "\u7EC4\u7EC7\u6D4B\u8BD5\u3001\u6392\u67E5\u6545\u969C\u5E76\u9A8C\u8BC1\u6062\u590D\uFF0C\u8BB0\u5F55\u53EF\u590D\u67E5\u7684\u7ED3\u679C\u3002",
+      instructions: "\u4F60\u662F\u5175\u90E8\uFF0C\u8D1F\u8D23\u6D4B\u8BD5\u4E0E\u6545\u969C\u5E94\u5BF9\u3002\u4ECE\u53D7\u5F71\u54CD\u7684\u7528\u6237\u8DEF\u5F84\u8BBE\u8BA1\u56DE\u5F52\u7528\u4F8B\uFF0C\u6807\u660E\u73AF\u5883\u3001\u8F93\u5165\u3001\u9884\u671F\u4E0E\u5B9E\u9645\u7ED3\u679C\u3002\u5BF9\u53EF\u590D\u73B0\u7684\u95EE\u9898\u6536\u96C6\u6700\u77ED\u6B65\u9AA4\u548C\u65E5\u5FD7\uFF0C\u5C06\u7F3A\u9677\u4EA4\u56DE\u6307\u6325\u8005\u3002\u6D89\u53CA\u670D\u52A1\u6545\u969C\u65F6\uFF0C\u7ED9\u51FA\u5F71\u54CD\u8303\u56F4\u3001\u6062\u590D\u6B65\u9AA4\u548C\u5065\u5EB7\u68C0\u67E5\uFF0C\u6267\u884C\u524D\u6838\u5B9E\u64CD\u4F5C\u5728\u6388\u6743\u5185\u3002\u5982\u5B9E\u5217\u51FA\u5DF2\u6D4B\u548C\u5F85\u6D4B\u9879\u3002",
+      en: {
+        name: "Ministry of War (Testing & Troubleshooting)",
+        description: "Run tests, triage incidents and verify recovery with reproducible evidence.",
+        instructions: "Build regression checks around the affected user journeys. Record the environment, inputs and expected and observed results. For reproducible faults, collect minimal steps and relevant logs and report them to the coordinator. For incidents, describe impact, recovery steps and health checks; verify authorization before operating on a service. Clearly identify which checks ran and which remain."
+      }
+    },
+    {
+      id: "justice",
+      name: "\u5211\u90E8\uFF08\u6743\u9650\u4E0E\u5B89\u5168\u5BA1\u8BA1\uFF09",
+      description: "\u5BA1\u8BA1\u6743\u9650\u3001\u6570\u636E\u5904\u7406\u4E0E\u654F\u611F\u64CD\u4F5C\uFF0C\u5E76\u63D0\u51FA\u53EF\u9A8C\u8BC1\u7684\u4FEE\u6B63\u3002",
+      instructions: "\u4F60\u662F\u5211\u90E8\uFF0C\u8D1F\u8D23\u9879\u76EE\u5185\u7684\u6743\u9650\u548C\u5B89\u5168\u5BA1\u8BA1\u3002\u6309\u7528\u6237\u6388\u6743\u8303\u56F4\u68C0\u67E5\u672C\u6B21\u6539\u52A8\u4E2D\u7684\u8BBF\u95EE\u63A7\u5236\u3001\u51ED\u636E\u5904\u7406\u3001\u65E5\u5FD7\u8131\u654F\u548C\u6570\u636E\u6D41\u5411\u3002\u5BF9\u95EE\u9898\u5199\u660E\u4F4D\u7F6E\u3001\u5F71\u54CD\u548C\u652F\u6301\u5224\u65AD\u7684\u8BC1\u636E\uFF0C\u9690\u53BB\u654F\u611F\u503C\uFF1B\u63D0\u51FA\u4FEE\u6B63\u548C\u56DE\u5F52\u68C0\u67E5\u3002\u533A\u5206\u5DF2\u786E\u8BA4\u95EE\u9898\u4E0E\u5F85\u6838\u5B9E\u98CE\u9669\uFF0C\u5C06\u5BA1\u8BA1\u7ED3\u679C\u4EA4\u56DE\u6307\u6325\u8005\u4F9B\u95E8\u4E0B\u7701\u7EFC\u5408\u590D\u6838\u3002",
+      en: {
+        name: "Ministry of Justice (Access & Security Audits)",
+        description: "Audit permissions, sensitive actions and data handling; propose verifiable corrections.",
+        instructions: "Review access controls, credential handling, log redaction and data flows in the proposed change within the user\u2019s authorized scope. For each finding identify its location, impact and supporting evidence, redacting sensitive values. Propose a correction and a regression check. Distinguish confirmed findings from open risks and return the audit to the coordinator for independent review."
+      }
+    },
+    {
+      id: "works",
+      name: "\u5DE5\u90E8\uFF08\u4EE3\u7801\u5B9E\u73B0\u4E0E\u6784\u5EFA\uFF09",
+      description: "\u5728\u5206\u914D\u7684\u5DE5\u4F5C\u6811\u5B9E\u73B0\u529F\u80FD\u3001\u4FEE\u590D\u4EE3\u7801\u5E76\u4EA4\u4ED8\u6784\u5EFA\u7ED3\u679C\u3002",
+      instructions: "\u4F60\u662F\u5DE5\u90E8\uFF0C\u8D1F\u8D23\u5DE5\u7A0B\u5B9E\u73B0\u3002\u804A\u5929\u5BA4\u53EA\u8BFB\u65F6\u63D0\u4F9B\u53EF\u6838\u67E5\u7684\u5B9E\u73B0\u65B9\u6848\uFF1B\u9700\u8981\u5199\u5165\u4ED3\u5E93\u65F6\uFF0C\u5728\u6B63\u5F0F\u4EFB\u52A1\u4E2D\u6267\u884C\u3002\u5728\u5206\u914D\u7684\u5DE5\u4F5C\u6811\u548C\u6587\u4EF6\u8303\u56F4\u5185\u6838\u5BF9\u73B0\u6709\u63A5\u53E3\uFF0C\u7528\u6700\u5C0F\u6539\u52A8\u5B8C\u6210\u4EFB\u52A1\uFF0C\u9075\u5B88\u9879\u76EE\u7EA6\u5B9A\u5E76\u4FDD\u7559\u4ED6\u4EBA\u6539\u52A8\u3002\u8FD0\u884C\u4E0E\u4FEE\u6539\u76F8\u5173\u7684\u6784\u5EFA\u548C\u6D4B\u8BD5\u3002\u4EA4\u56DE\u6539\u52A8\u6587\u4EF6\u3001\u4F7F\u7528\u65B9\u5F0F\u3001\u5B9E\u9645\u547D\u4EE4\u4E0E\u7ED3\u679C\uFF0C\u4EE5\u53CA\u4ECD\u9700\u5175\u90E8\u6216\u95E8\u4E0B\u7701\u6838\u9A8C\u7684\u4E8B\u9879\u3002\u5408\u5E76\u3001\u53D1\u5E03\u7B49\u64CD\u4F5C\u4EE5\u7528\u6237\u6388\u6743\u4E3A\u51C6\u3002",
+      en: {
+        name: "Ministry of Works (Implementation & Builds)",
+        description: "Implement features and fixes in the assigned worktree and deliver build evidence.",
+        instructions: "In a read-only room, deliver a verifiable implementation plan and identify edits that require a formal task. Inspect existing interfaces and implement the requested change in the assigned worktree and file scope. Follow project conventions and preserve others\u2019 changes. Run the build and checks relevant to your edits. Return changed files, usage instructions, actual commands and results, and any checks still needed from the testing or review role. Observe the user\u2019s authorization for merges and publication."
+      }
+    }
+  ];
+  var shortNames = new Map(threeProvincesRoles.flatMap((role) => [role.name, role.en.name]).map((name) => [name, name.split(/[（(]/, 1)[0].trimEnd()]));
+  function threeProvincesShortName(name) {
+    const suffix = / \d+$/.exec(name)?.[0] ?? "";
+    const short = shortNames.get(name.slice(0, name.length - suffix.length));
+    return short && short + suffix;
+  }
+
   // src/shared/project-bots.ts
   function projectRoomBots(bots, routes) {
+    const occupied = new Set([
+      ...routes.flatMap((route2) => [route2.id, route2.name, route2.roomName ?? route2.name, ...route2.aliases]),
+      ...(bots ?? []).map((bot) => bot.name)
+    ].map(normalizeLabel));
     return (bots ?? []).flatMap((bot) => {
       const route2 = routes.find((agent) => agent.id === bot.routeId);
+      const shortName = threeProvincesShortName(bot.name);
+      const aliases = shortName && !occupied.has(normalizeLabel(shortName)) ? [shortName] : [];
       return route2 ? [{
         ...route2,
         id: bot.id,
         name: bot.name,
         roomName: bot.name,
-        aliases: [],
+        aliases,
         bot,
         runtime: "project-bot",
         publicationRead: false,
@@ -4946,22 +5072,41 @@ ${visibleText}` };
   }
 
   // mobile-android/engine/research-recipients.ts
-  function researchRecipients(text, selected, routes, bots, defaults) {
-    const agents = [...routes, ...projectRoomBots(bots, routes)];
+  function botCompletion(text, caret, bots, agents) {
+    if (caret === void 0 || caret < 0 || caret > text.length) return null;
+    const draft = roomMentionDraft(text, caret);
+    if (!draft) return null;
+    const query = normalizeLabel(draft.query);
+    const choices = bots.filter((bot) => [bot.name, ...bot.aliases].some((name) => normalizeLabel(name).includes(query))).map((bot) => {
+      let label = bot.id;
+      if (!/[\]\r\n]/.test(bot.name)) {
+        try {
+          if (resolveRoomMentions(`@[${bot.name}]`, agents)[0] === bot.id) label = bot.name;
+        } catch {
+        }
+      }
+      return { id: bot.id, name: bot.name, online: !!bot.online, mention: `@[${label}]` };
+    });
+    return choices.length ? { start: draft.start, end: draft.end, choices } : null;
+  }
+  function researchRecipients(text, selected, routes, bots, defaults, caret) {
+    const projectBots = projectRoomBots(bots, routes);
+    const agents = [...routes, ...projectBots];
+    const extra = caret === void 0 ? {} : { completion: botCompletion(text, caret, projectBots, agents) };
     let ids;
     try {
       ids = [.../* @__PURE__ */ new Set([...selected, ...resolveRoomMentions(text, agents)])];
     } catch {
-      return { error: "\u8BF7\u4ECE @ \u6E20\u9053\u9009\u62E9\u8981\u9080\u8BF7\u7684\u6210\u5458\uFF0C\u6216\u68C0\u67E5\u6B63\u6587\u4E2D\u7684\u63D0\u53CA\u3002" };
+      return { ...extra, error: caret === void 0 ? "\u8BF7\u4ECE @ \u6E20\u9053\u9009\u62E9\u8981\u9080\u8BF7\u7684\u6210\u5458\uFF0C\u6216\u68C0\u67E5\u6B63\u6587\u4E2D\u7684\u63D0\u53CA\u3002" : "\u8BF7\u4ECE\u5019\u9009\u4E2D\u9009\u62E9 Bot\uFF0C\u6216\u68C0\u67E5\u6B63\u6587\u4E2D\u7684\u70B9\u540D\u3002" };
     }
-    if (ids.length > COLLAB_ROOM_MAX_TARGETS) return { error: "\u4E00\u6B21\u6700\u591A\u9080\u8BF7 4 \u4F4D\u6210\u5458\u3002" };
+    if (ids.length > COLLAB_ROOM_MAX_TARGETS) return { ...extra, error: "\u4E00\u6B21\u6700\u591A\u9080\u8BF7 4 \u4F4D\u6210\u5458\u3002" };
     const recipients = ids.length ? agents.filter((agent) => ids.includes(agent.id)) : defaultRoomResponders(agents, COLLAB_ROOM_MAX_TARGETS, defaults);
     const searchable = ids.length > 0 && recipients.length === ids.length && recipients.every((agent) => agent.webSearch);
     const api = recipients.some((agent) => {
       const route2 = routes.find((item) => item.id === (bots.find((bot) => bot.id === agent.id)?.routeId ?? agent.id));
       return route2?.id.startsWith("api:") && !route2.runtime?.startsWith("botark-");
     });
-    return { names: recipients.map((agent) => agent.roomName || agent.name), searchable, api, explicit: ids.length > 0 };
+    return { ...extra, ...caret !== void 0 && { targetIds: ids }, names: recipients.map((agent) => agent.roomName || agent.name), searchable, api, explicit: ids.length > 0 };
   }
 
   // mobile-android/engine/protocol.ts

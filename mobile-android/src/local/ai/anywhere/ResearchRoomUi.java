@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -42,6 +43,9 @@ final class ResearchRoomUi {
     private final LinkedHashSet<String> targets = new LinkedHashSet<>();
     private final LinkedHashMap<String, JSONObject> catalog = new LinkedHashMap<>();
     private String account = "", origin = "", key = "", requestId = "", action = "";
+    private boolean court;
+    private String selectedCourtId = "";
+    private List<JSONObject> courtRooms = Collections.emptyList();
     private boolean settingUp, dirty, ready, restoring, searchOn;
     private JSONArray bindings = new JSONArray();
     private int nextBinding, visibleCount;
@@ -56,9 +60,11 @@ final class ResearchRoomUi {
     private LinearLayout searchBar, setupCard, transcript, composer;
     private ScrollView scroll;
     private EditText draft, historyFilter;
+    private HorizontalScrollView mentionStrip;
+    private LinearLayout mentionChoices;
     private Button searchToggleBtn, clearSearchBtn, setupBtn, recipients, webSearchBtn, send;
     private final Runnable reload = () -> {
-        if (dialog != null && ready && requestId.isEmpty()) request("collab.list", new JSONObject());
+        if (dialog != null && ready && requestId.isEmpty()) requestRoomList();
     };
 
     ResearchRoomUi(MainActivity activity) {
@@ -72,7 +78,6 @@ final class ResearchRoomUi {
             destroy();
             account = accountId;
             origin = relayOrigin;
-            key = origin + "|" + account + "|";
         }
         ready = true;
         resume();
@@ -93,17 +98,36 @@ final class ResearchRoomUi {
         activity.syncHandler.removeCallbacks(reload);
     }
 
-    void open() {
-        if (dialog != null) return;
-        if (!ready) { activity.notice("请先连接中继并登录团队账号"); return; }
-        colors = AppPalette.read(activity);
-        visibleCount = 30;
+    private String accountKey() { return origin + "|" + account + "|"; }
+
+    private String roomName() { return court ? "三省六部聊天室" : ResearchProjectProvisioner.NAME; }
+
+    private void readRoomSettings() {
         targets.clear();
+        outbox = null;
+        searchOn = false;
+        if (key.isEmpty()) return;
         targets.addAll(prefs.getStringSet(key + "targets", Collections.emptySet()));
         searchOn = prefs.getBoolean(key + "search", false);
         String saved = prefs.getString(key + "outbox", "");
         try { outbox = saved.isEmpty() ? null : new JSONObject(saved); }
         catch (JSONException ignored) { outbox = null; }
+    }
+
+    private String savedDraft() {
+        return key.isEmpty() ? "" : outbox == null ? prefs.getString(key + "draft", "") : outbox.optString("text");
+    }
+
+    void open(boolean openCourt) {
+        if (dialog != null) return;
+        if (!ready) { activity.notice("请先连接中继并登录团队账号"); return; }
+        court = openCourt;
+        selectedCourtId = court ? prefs.getString(accountKey() + "courtProject", "") : "";
+        // Restore a court draft only after the directory confirms this project's template.
+        key = court ? "" : accountKey();
+        readRoomSettings();
+        colors = AppPalette.read(activity);
+        visibleCount = 30;
 
         ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, colors);
         dialog = screen.dialog;
@@ -117,7 +141,7 @@ final class ResearchRoomUi {
         LinearLayout titleStack = column();
         titleStack.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(activity);
-        title.setText("资料聊天室");
+        title.setText(roomName());
         title.setTextSize(17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(colors.text);
@@ -148,7 +172,7 @@ final class ResearchRoomUi {
         bar.addView(searchToggleBtn, searchBtnLp);
 
         Button refreshBtn = ChatSurfaceUi.headerIconButton(activity, colors, UiIcon.Shape.REFRESH, "刷新", false, () -> {
-            showBanner("正在同步资料聊天室…", false);
+            showBanner("正在同步" + roomName() + "…", false);
             dirty = true;
             schedule();
         });
@@ -199,7 +223,7 @@ final class ResearchRoomUi {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 clearSearchBtn.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
-                if (dialog != null && project != null) render();
+                if (!restoring && dialog != null && project != null) render();
             }
             public void afterTextChanged(Editable value) {}
         });
@@ -225,11 +249,11 @@ final class ResearchRoomUi {
         setupCard.addView(setupHint, new LinearLayout.LayoutParams(-1, -2));
 
         setupBtn = ChatSurfaceUi.pillButton(activity, colors, "创建资料项目并加入渠道", true, false, () -> {
-            if (!requestId.isEmpty()) return;
+            if (court || !requestId.isEmpty()) return;
             settingUp = true;
             bindingErrors.clear();
             showBanner("正在配置资料项目渠道…", false);
-            request("collab.list", new JSONObject());
+            requestRoomList();
         });
         LinearLayout.LayoutParams setupBtnLp = new LinearLayout.LayoutParams(-1, dp(44));
         setupBtnLp.topMargin = dp(10);
@@ -266,8 +290,22 @@ final class ResearchRoomUi {
         targetSummary.setOnClickListener(ignored -> { if (recipients != null && recipients.isEnabled()) pickTargets(); });
         composer.addView(targetSummary, new LinearLayout.LayoutParams(-1, -2));
 
-        draft = new EditText(activity);
-        draft.setHint("在项目里提问或分享资料…");
+        mentionStrip = new HorizontalScrollView(activity);
+        mentionStrip.setHorizontalScrollBarEnabled(false);
+        mentionChoices = row();
+        mentionStrip.addView(mentionChoices);
+        mentionStrip.setVisibility(View.GONE);
+        composer.addView(mentionStrip, new LinearLayout.LayoutParams(-1, -2));
+
+        draft = new EditText(activity) {
+            @Override protected void onSelectionChanged(int start, int end) {
+                super.onSelectionChanged(start, end);
+                if (court && draft == this && dialog != null && hasFocus()) {
+                    post(() -> { if (draft == this && dialog != null) updateControls(); });
+                }
+            }
+        };
+        draft.setHint(court ? "输入任务，或用 @兵部 点名…" : "在项目里提问或分享资料…");
         draft.setTextColor(colors.text);
         draft.setHintTextColor(colors.hint);
         draft.setHighlightColor(colors.highlight);
@@ -283,7 +321,7 @@ final class ResearchRoomUi {
                 | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         draft.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         draft.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4000)});
-        draft.setText(outbox == null ? prefs.getString(key + "draft", "") : outbox.optString("text"));
+        draft.setText(savedDraft());
         draft.setSelection(draft.length());
         ChatSurfaceUi.styleCursor(activity, draft, colors);
         draft.setOnFocusChangeListener((v, focused) -> {
@@ -345,6 +383,10 @@ final class ResearchRoomUi {
             activity.syncHandler.removeCallbacks(reload);
             requestId = action = "";
             directory = project = null;
+            courtRooms = Collections.emptyList();
+            key = selectedCourtId = "";
+            outbox = null;
+            targets.clear();
             preview = null;
             recipientCatalog = previewRequest = "";
             dirty = settingUp = false;
@@ -355,7 +397,7 @@ final class ResearchRoomUi {
         dialog.show();
         page.requestFocus();
         updateControls();
-        request("collab.list", new JSONObject());
+        requestRoomList();
     }
 
     private void toggleSearchBar() {
@@ -376,6 +418,63 @@ final class ResearchRoomUi {
         status.setText(message);
         ChatSurfaceUi.styleBanner(activity, status, colors, error);
         status.setVisibility(View.VISIBLE);
+    }
+
+    private void requestRoomList() {
+        JSONObject scope = new JSONObject();
+        if (court && !selectedCourtId.isEmpty()) {
+            try { scope.put("projectId", selectedCourtId); }
+            catch (JSONException error) { throw new IllegalStateException(error); }
+        }
+        request("collab.list", scope);
+    }
+
+    private void restoreCourt(String id) {
+        String nextKey = id.isEmpty() ? "" : accountKey() + "court|" + id + "|";
+        if (key.equals(nextKey)) return;
+        key = nextKey;
+        readRoomSettings();
+        preview = null;
+        previewRequest = recipientCatalog = "";
+        visibleCount = 30;
+        restoring = true;
+        draft.setText(savedDraft());
+        draft.setSelection(draft.length());
+        historyFilter.setText("");
+        restoring = false;
+        scroll.scrollTo(0, 0);
+    }
+
+    private void selectCourt(String id) {
+        if (!requestId.isEmpty()) return;
+        selectedCourtId = id;
+        prefs.edit().putString(accountKey() + "courtProject", id).apply();
+        project = null;
+        restoreCourt("");
+        composer.setVisibility(View.GONE);
+        transcript.removeAllViews();
+        showBanner("正在读取三省六部聊天室…", false);
+        requestRoomList();
+    }
+
+    private void pickCourt() {
+        if (!requestId.isEmpty() || courtRooms.size() < 2) return;
+        DialogUi.Sheet sheet = activity.popupUi.create("三省六部聊天室", "选择项目", "");
+        pickerSheet = sheet;
+        sheet.dialog.setOnDismissListener(ignored -> { if (pickerSheet == sheet) pickerSheet = null; });
+        for (JSONObject room : courtRooms) {
+            String id = room.optString("id");
+            sheet.content.addView(activity.popupUi.actionLink(room.optString("name"), projectHint(room), () -> {
+                sheet.dismiss();
+                if (dialog != null && !id.equals(selectedCourtId) && requestId.isEmpty()) selectCourt(id);
+            }));
+        }
+        sheet.show();
+    }
+
+    private String projectHint(JSONObject room) {
+        String id = room.optString("id");
+        return "项目 " + id.substring(0, Math.min(id.length(), 8));
     }
 
     private void request(String op, JSONObject payload) {
@@ -423,11 +522,21 @@ final class ResearchRoomUi {
         if (data == null) data = new JSONObject();
         if (op.equals("collab.list")) {
             directory = data;
-            project = ResearchProjectProvisioner.find(directory, prefs.getString(key + "project", ""));
-            if (project != null) prefs.edit().putString(key + "project", project.optString("id")).apply();
+            if (court) {
+                courtRooms = ResearchProjectProvisioner.courtRooms(directory);
+                project = ResearchProjectProvisioner.findCourt(courtRooms, selectedCourtId);
+                if (project != null && selectedCourtId.isEmpty()) {
+                    selectCourt(project.optString("id"));
+                    return;
+                }
+                restoreCourt(project == null ? "" : project.optString("id"));
+            } else {
+                project = ResearchProjectProvisioner.find(directory, prefs.getString(key + "project", ""));
+                if (project != null) prefs.edit().putString(key + "project", project.optString("id")).apply();
+            }
             catalog.clear();
             for (JSONObject item : rows(directory, "agentCatalog")) catalog.put(item.optString("id"), item);
-            if (settingUp && directory.optBoolean("canManageChannels")) {
+            if (!court && settingUp && directory.optBoolean("canManageChannels")) {
                 if (project == null) {
                     request("collab.createProject", ResearchProjectProvisioner.createPayload());
                 } else {
@@ -442,12 +551,12 @@ final class ResearchRoomUi {
         } else if (op.equals("collab.createProject")) {
             JSONObject created = data.optJSONObject("project");
             if (created != null) prefs.edit().putString(key + "project", created.optString("id")).apply();
-            request("collab.list", new JSONObject());
+            requestRoomList();
         } else if (op.equals("collab.configureMember")) {
             configureNext();
         } else if (op.equals("collab.room.send")) {
             forgetOutbox(true);
-            request("collab.list", new JSONObject());
+            requestRoomList();
         }
         if (dirty && requestId.isEmpty()) schedule();
     }
@@ -459,7 +568,7 @@ final class ResearchRoomUi {
             return;
         }
         settingUp = false;
-        request("collab.list", new JSONObject());
+        requestRoomList();
     }
 
     private void forgetOutbox(boolean clearDraft) {
@@ -500,20 +609,20 @@ final class ResearchRoomUi {
     private void render() {
         if (dialog == null || directory == null) return;
         List<String> ids = members();
-        targets.retainAll(ids);
+        targets.retainAll(pickerIds());
         JSONArray routes = new JSONArray();
         try {
             for (String id : ids) routes.put(new JSONObject(catalog.get(id),
-                    new String[]{"id", "name", "roomName", "aliases", "runtime", "webSearch"}));
+                    new String[]{"id", "name", "roomName", "aliases", "runtime", "webSearch", "online"}));
         } catch (JSONException error) { throw new IllegalStateException(error); }
         JSONArray bots = project == null ? null : project.optJSONArray("bots");
         JSONArray defaults = project == null ? null : project.optJSONArray("roomResponderIds");
         recipientCatalog = routes + "," + (bots == null ? "[]" : bots) + "," + (defaults == null ? "undefined" : defaults);
         boolean owner = directory.optBoolean("canManageChannels");
-        int missingCount = project == null ? 0 : ResearchProjectProvisioner.missingMembers(directory, project).length();
+        int missingCount = court || project == null ? 0 : ResearchProjectProvisioner.missingMembers(directory, project).length();
         boolean missing = project == null || missingCount > 0;
 
-        if (owner && missing) {
+        if (!court && owner && missing) {
             setupCard.setVisibility(View.VISIBLE);
             setupHint.setText(project == null
                     ? "创建一个团队共享的资料项目，并把已配置的助手渠道自动加入房间。"
@@ -524,6 +633,20 @@ final class ResearchRoomUi {
         }
         composer.setVisibility(project == null ? View.GONE : View.VISIBLE);
 
+        if (project == null && court) {
+            transcript.removeAllViews();
+            headerSubtitle.setText(courtRooms.isEmpty() ? "暂无项目" : "选择项目");
+            headerSubtitle.setOnClickListener(null);
+            showBanner("", false);
+            if (courtRooms.isEmpty()) {
+                addEmptyCard("暂无三省六部项目", "在网页工作台用「三省六部」模板创建聊天室后，点右上角刷新。");
+            } else for (JSONObject room : courtRooms) {
+                transcript.addView(activity.popupUi.actionLink(room.optString("name"), projectHint(room),
+                        () -> selectCourt(room.optString("id"))));
+            }
+            updateControls();
+            return;
+        }
         if (project == null) {
             headerSubtitle.setText("尚未创建资料项目");
             transcript.removeAllViews();
@@ -536,11 +659,17 @@ final class ResearchRoomUi {
         }
 
         String projectName = project.optString("name", "资料聊天室").trim();
-        headerSubtitle.setText(("资料聊天室".equals(projectName) ? "" : projectName + " · ") + ids.size() + " / " + catalog.size() + " 渠道");
+        if (court) {
+            boolean canSwitch = courtRooms.size() > 1;
+            headerSubtitle.setText(projectName + (canSwitch ? " · 切换项目 ▾" : ""));
+            headerSubtitle.setOnClickListener(canSwitch ? view -> pickCourt() : null);
+        } else {
+            headerSubtitle.setText(("资料聊天室".equals(projectName) ? "" : projectName + " · ") + ids.size() + " / " + catalog.size() + " 渠道");
+        }
 
         List<String> notices = new ArrayList<>();
         List<String> blocked = new ArrayList<>();
-        JSONArray unbound = ResearchProjectProvisioner.unboundMembers(directory, project);
+        JSONArray unbound = court ? new JSONArray() : ResearchProjectProvisioner.unboundMembers(directory, project);
         for (int i = 0; i < unbound.length(); i++) {
             JSONObject agent = unbound.optJSONObject(i);
             if (agent != null) blocked.add(channelName(agent.optString("id")));
@@ -591,7 +720,7 @@ final class ResearchRoomUi {
                 }
                 List<JSONObject> thread = replies.get(m.optString("id"));
                 if (thread != null) for (JSONObject reply : thread) {
-                    String value = reply.optString("roomAgentName", channelName(reply.optString("targetDeviceId")))
+                    String value = replyName(reply)
                             + " " + reply.optString("result");
                     if (value.toLowerCase(Locale.ROOT).contains(query)) return false;
                 }
@@ -601,9 +730,10 @@ final class ResearchRoomUi {
 
         if (messages.isEmpty()) {
             addEmptyCard(
-                    query.isEmpty() ? "开始你的第一条资料讨论" : "没有找到匹配的记录",
+                    query.isEmpty() ? (court ? "开始三省六部讨论" : "开始你的第一条资料讨论") : "没有找到匹配的记录",
                     query.isEmpty()
-                            ? "直接在下方提问，默认直答助手会自动回复；也可以点「@ 渠道」一次邀请最多 4 位助手。"
+                            ? (court ? "写下任务要求，或输入 @兵部 点名负责验收的 Bot。"
+                                    : "直接在下方提问，默认直答助手会自动回复；也可以点「@ 渠道」一次邀请最多 4 位助手。")
                             : "试试换一个关键词，或清空顶部查找框查看全部讨论。");
         } else {
             int start = Math.max(0, messages.size() - visibleCount);
@@ -760,10 +890,14 @@ final class ResearchRoomUi {
         transcript.addView(card, lp);
     }
 
+    private String replyName(JSONObject task) {
+        return ResearchProjectProvisioner.replyName(project, task, channelName(task.optString("targetDeviceId")));
+    }
+
     private View buildReplyBlock(JSONObject task, int slot) {
         int fill = RoomReplySurfaces.panel(slot, colors.day, colors.cardSurface);
         int identity = RoomReplySurfaces.identity(slot, colors.day, fill);
-        String who = task.optString("roomAgentName", channelName(task.optString("targetDeviceId")));
+        String who = replyName(task);
         String taskStatusCode = task.optString("status");
         boolean failed = "failed".equals(taskStatusCode);
         boolean active = "running".equals(taskStatusCode) || "queued".equals(taskStatusCode);
@@ -801,7 +935,7 @@ final class ResearchRoomUi {
         nameView.setTextSize(13.5f);
         nameView.setTypeface(Typeface.DEFAULT_BOLD);
         nameView.setTextColor(identity);
-        nameView.setSingleLine();
+        nameView.setMaxLines(court ? 3 : 1);
         nameView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(0, -2, 1f);
         nLp.setMarginStart(dp(7));
@@ -844,15 +978,29 @@ final class ResearchRoomUi {
         return outer;
     }
 
+    private List<String> pickerIds() {
+        List<String> ids = members();
+        if (!court || project == null) return ids;
+        List<String> bots = new ArrayList<>();
+        for (JSONObject bot : rows(project, "bots")) {
+            if (ids.contains(bot.optString("routeId"))) bots.add(bot.optString("id"));
+        }
+        return bots;
+    }
+
     private void pickTargets() {
         final Dialog room = dialog;
         final String openedKey = key;
-        List<String> ids = members();
+        List<String> ids = pickerIds();
         if (ids.isEmpty()) return;
         if (pickerSheet != null) { pickerSheet.dismiss(); pickerSheet = null; }
 
         LinkedHashSet<String> picked = new LinkedHashSet<>(targets);
-        DialogUi.Sheet sheet = activity.popupUi.create("资料聊天室", "选择回复渠道", "最多选择 4 个渠道；不选则由默认直答助手自动回复。");
+        Map<String, JSONObject> bots = new HashMap<>();
+        if (court) for (JSONObject bot : rows(project, "bots")) bots.put(bot.optString("id"), bot);
+        DialogUi.Sheet sheet = court
+                ? activity.popupUi.create(project.optString("name"), "点名 Bot", "最多选择 4 位。留空时按项目的默认分工处理。")
+                : activity.popupUi.create("资料聊天室", "选择回复渠道", "最多选择 4 个渠道；不选则由默认直答助手自动回复。");
         pickerSheet = sheet;
         sheet.dialog.setOnDismissListener(ignored -> { if (pickerSheet == sheet) pickerSheet = null; });
 
@@ -863,12 +1011,13 @@ final class ResearchRoomUi {
         draw[0] = () -> {
             listBox.removeAllViews();
             for (String id : ids) {
-                JSONObject agent = catalog.get(id);
+                JSONObject bot = bots.get(id);
+                JSONObject agent = catalog.get(bot == null ? id : bot.optString("routeId"));
                 boolean onlineAgent = agent != null && agent.optBoolean("online");
                 boolean webCapable = agent != null && agent.optBoolean("webSearch");
                 String detail = (onlineAgent ? "在线" : "离线") + (webCapable ? " · 支持联网搜索" : "");
                 boolean selected = picked.contains(id);
-                listBox.addView(activity.popupUi.actionCard(channelName(id), detail, selected, () -> {
+                listBox.addView(activity.popupUi.actionCard(bot == null ? channelName(id) : bot.optString("name"), detail, selected, () -> {
                     if (selected) {
                         picked.remove(id);
                     } else if (picked.size() < 4) {
@@ -910,10 +1059,14 @@ final class ResearchRoomUi {
         if (activity.engine == null || recipientCatalog.isEmpty()) return;
         String text = draft.getText().toString();
         // Only messages containing a possible mention need parsing as the user types.
-        String args = JSONObject.quote(text.indexOf('@') < 0 ? "" : text) + "," + new JSONArray(targets) + "," + recipientCatalog;
+        boolean hasMention = text.indexOf('@') >= 0;
+        int caret = hasMention && draft.getSelectionStart() == draft.getSelectionEnd() ? draft.getSelectionStart() : -1;
+        String args = JSONObject.quote(hasMention ? text : "") + "," + new JSONArray(targets) + "," + recipientCatalog
+                + (court ? "," + caret : "");
         if (args.equals(previewRequest)) return;
         previewRequest = args;
         preview = null;
+        mentionStrip.setVisibility(View.GONE);
         Dialog room = dialog;
         activity.engine.evaluateJavascript("researchRecipients(" + args + ")", value -> {
             if (dialog != room || !args.equals(previewRequest)) return;
@@ -922,8 +1075,30 @@ final class ResearchRoomUi {
                 // The relay still resolves mentions on send when a WebView cannot preview them.
                 preview = new JSONObject(Collections.singletonMap("unavailable", true));
             }
+            if (court) drawMentionChoices();
             updateControls();
         });
+    }
+
+    private void drawMentionChoices() {
+        mentionChoices.removeAllViews();
+        JSONObject completion = preview.optJSONObject("completion");
+        if (completion == null) return;
+        int start = completion.optInt("start"), end = completion.optInt("end");
+        final String query = previewRequest;
+        for (JSONObject bot : rows(completion, "choices")) {
+            String name = bot.optString("name") + (bot.optBoolean("online") ? "" : " · 离线");
+            Button choice = ChatSurfaceUi.pillButton(activity, colors, name, false, false, () -> {
+                if (!query.equals(previewRequest) || draft.getSelectionEnd() != end || !draft.isEnabled()) return;
+                String insertion = bot.optString("mention") + " ";
+                draft.getText().replace(start, end, insertion);
+                draft.setSelection(Math.min(start + insertion.length(), draft.length()));
+                draft.requestFocus();
+            });
+            choice.setContentDescription("点名 " + name);
+            mentionChoices.addView(choice);
+        }
+        mentionStrip.scrollTo(0, 0);
     }
 
     private void updateControls() {
@@ -931,13 +1106,14 @@ final class ResearchRoomUi {
         boolean locked = outbox != null, writing = requestId.length() > 0 && !action.equals("collab.list");
         draft.setEnabled(!locked && !writing);
 
-        boolean canPick = !locked && !writing && !members().isEmpty();
+        boolean canPick = !locked && !writing && !pickerIds().isEmpty();
         recipients.setEnabled(canPick);
         boolean hasTargets = !targets.isEmpty();
-        recipients.setText(hasTargets ? "@ 渠道 (" + targets.size() + ") ▾" : "@ 渠道 ▾");
+        recipients.setText((court ? "@ 点名" : "@ 渠道") + (hasTargets ? " (" + targets.size() + ")" : "") + " ▾");
         ChatSurfaceUi.stylePillButton(activity, recipients, colors, false, hasTargets, canPick);
 
         refreshRecipientPreview();
+        mentionStrip.setVisibility(canPick && court && preview != null && preview.optJSONObject("completion") != null ? View.VISIBLE : View.GONE);
         boolean capable = preview != null && preview.optBoolean("searchable");
         String problem = preview == null ? "" : preview.optString("error");
         List<String> names = new ArrayList<>();
@@ -977,11 +1153,12 @@ final class ResearchRoomUi {
     private void submit() {
         if (!requestId.isEmpty() || project == null) return;
         if (outbox == null) {
-            String text = draft.getText().toString().trim();
-            if (text.isEmpty()) return;
+            String text = draft.getText().toString();
+            if (text.trim().isEmpty()) return;
             try {
+                JSONArray resolved = court && preview != null ? preview.optJSONArray("targetIds") : null;
                 outbox = new JSONObject().put("projectId", project.getString("id")).put("messageId", UUID.randomUUID().toString())
-                        .put("text", text).put("targetDeviceIds", new JSONArray(targets));
+                        .put("text", text).put("targetDeviceIds", resolved == null ? new JSONArray(targets) : resolved);
                 if (preview != null && preview.optBoolean("searchable") && searchOn) outbox.put("webSearch", true);
             } catch (JSONException e) { throw new IllegalStateException(e); }
             prefs.edit().putString(key + "outbox", outbox.toString()).apply();

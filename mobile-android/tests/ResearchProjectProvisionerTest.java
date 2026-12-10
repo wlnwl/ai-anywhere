@@ -40,6 +40,34 @@ public final class ResearchProjectProvisionerTest {
         JSONArray unbound = ResearchProjectProvisioner.unboundMembers(directory, project);
         check(unbound.length() == 1 && unbound.getJSONObject(0).getString("id").equals("unbound"),
             "a rotated key never inherits another identity's workspace");
+        JSONObject template = new JSONObject().put("template", "three-provinces");
+        JSONObject first = new JSONObject().put("id", "court-a").put("name", "手动改过的名字").put("coordinatorRoom", template);
+        JSONObject second = new JSONObject().put("id", "court-b").put("name", "同一套预设").put("coordinatorRoom", template);
+        JSONObject lookalike = new JSONObject().put("id", "other").put("name", "三省六部聊天室")
+            .put("coordinatorRoom", new JSONObject().put("leadBotId", "bot:a"));
+        JSONArray projects = directory.getJSONArray("projects").put(lookalike);
+        check(ResearchProjectProvisioner.courtRooms(directory).isEmpty(), "research and similarly named rooms are excluded");
+        projects.put(first);
+        check(ResearchProjectProvisioner.findCourt(ResearchProjectProvisioner.courtRooms(directory), "") == first,
+            "single templated project opens even when renamed");
+        projects.put(second);
+        check(ResearchProjectProvisioner.findCourt(ResearchProjectProvisioner.courtRooms(directory), "") == null,
+            "multiple courts require a choice");
+        check(ResearchProjectProvisioner.findCourt(ResearchProjectProvisioner.courtRooms(directory), "court-b") == second,
+            "restore the selected project");
+        check(ResearchProjectProvisioner.findCourt(ResearchProjectProvisioner.courtRooms(directory), "removed") == null,
+            "do not redirect a removed project's draft");
+        first.put("bots", new JSONArray()
+            .put(new JSONObject().put("id", "bot:a").put("name", "工部（代码实现与构建）").put("routeId", "codex"))
+            .put(new JSONObject().put("id", "bot:b").put("name", "兵部（测试与验收）").put("routeId", "codex")));
+        JSONObject reply = new JSONObject().put("roomBotId", "bot:b").put("targetDeviceId", "codex").put("roomAgentName", "兵部");
+        check("兵部（测试与验收）".equals(ResearchProjectProvisioner.replyName(first, reply, "codex")),
+            "legacy reply gets the matching bot's duties, even on a shared host");
+        reply.put("roomAgentName", "历史名");
+        check("历史名".equals(ResearchProjectProvisioner.replyName(first, reply, "codex")), "preserve custom historical identity");
+        reply.remove("roomAgentName");
+        reply.put("roomBotId", "bot:a");
+        check("工部（代码实现与构建）".equals(ResearchProjectProvisioner.replyName(first, reply, "codex")), "fallback to bot not host");
         System.out.println("ResearchProjectProvisionerTest passed");
     }
 }
