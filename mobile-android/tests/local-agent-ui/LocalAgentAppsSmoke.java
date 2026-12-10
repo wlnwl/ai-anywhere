@@ -183,7 +183,7 @@ public final class LocalAgentAppsSmoke extends Instrumentation {
             check(((JSONArray)field(chat,"transcript")).toString().contains(PACKAGE)&&((JSONArray)field(chat,"transcript")).toString().contains(LABEL),"offline result survives reopening original chat");
             check(!((JSONArray)field(chat,"history")).toString().contains(PACKAGE),"reopened model history remains isolated from app query keyword");
         });
-        stage="native_device_tools_app_search";click("设备工具");click("手机应用");setText("按应用名称或包名查找",PACKAGE);
+        stage="native_device_tools_app_search";LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("手机应用");setText("按应用名称或包名查找",PACKAGE);
         click("选择应用："+LABEL+"，"+PACKAGE+"，当前资料");click("打开应用");
         check(waitNode(PACKAGE,true)!=null,"native launch confirmation shows exact package");
         click("打开此应用");Bundle result=external();check(result.getInt("count")==1&&Intent.ACTION_MAIN.equals(result.getString("action")),"offline native path opens exact receiver once");
@@ -197,7 +197,7 @@ public final class LocalAgentAppsSmoke extends Instrumentation {
         JSONArray original=new JSONArray(transcript.get());boolean actualTool=false;for(int i=0;i<original.length();i++)if("tool".equals(original.getJSONObject(i).optString("role")))actualTool=true;
         check(actualTool,"fixture conversation contains actual model tool receipts");
         for(boolean full:new boolean[]{false,true}){
-            click("设备工具");click("Agent 执行过程");click(full?"full · 完整过程":"summary · 摘要");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click(full?"full · 完整过程":"summary · 摘要");
             onMain(()->{
                 check((Boolean)method(activity,"showFullProcess").invoke(activity)==full,"same process setting changed from local Agent entry");
                 String rendered=renderedText((View)field(chat,"rows"));
@@ -209,7 +209,7 @@ public final class LocalAgentAppsSmoke extends Instrumentation {
             });
             check(requests.get()==before&&receipt("status").getInt("count")==externalBefore,"display toggle makes no HTTP request or external app action");
         }
-        if(!originalFull.get()){click("设备工具");click("Agent 执行过程");click("summary · 摘要");}
+        if(!originalFull.get()){LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("summary · 摘要");}
     }
     private static String renderedText(View view){StringBuilder text=new StringBuilder();if(view instanceof TextView)text.append(((TextView)view).getText()).append('\n');if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)text.append(renderedText(group.getChildAt(i)));}return text.toString();}
     private Bundle receipt(String method){Bundle value=getTargetContext().getContentResolver().call(HandoffFixtureProvider.URI,method,nonce,null);if(value==null)throw new IllegalStateException("missing external receipt");return value;}

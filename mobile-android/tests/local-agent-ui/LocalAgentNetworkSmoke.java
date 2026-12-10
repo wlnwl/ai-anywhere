@@ -82,7 +82,7 @@ public final class LocalAgentNetworkSmoke extends Instrumentation {
     }
     private void nativeSettings(Bundle report)throws Exception{
         onMain(()->((EditText)field(chat,"input")).setText(DRAFT));String session=(String)field(chat,"sessionId"),history=field(chat,"history").toString();
-        click("设备工具");click("网络检查");Object networkUi=field(chat,"networkUi");waitSample(networkUi);
+        LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("网络检查");Object networkUi=field(chat,"networkUi");waitSample(networkUi);
         String before=field(chat,"transcript").toString();checkFacts(((TextView)field(networkUi,"body")).getText().toString());
         click("关闭");check(before.equals(field(chat,"transcript").toString()),"closing initial read-only sheet does not create a chat result or external handoff");
         click("网络检查与设置");waitSample(networkUi);click("打开系统网络设置");report.putString("native_panel_package",waitSystem());
@@ -91,9 +91,9 @@ public final class LocalAgentNetworkSmoke extends Instrumentation {
         check(session.equals(field(chat,"sessionId"))&&history.equals(field(chat,"history").toString())&&DRAFT.contentEquals(((EditText)field(chat,"input")).getText()),"native settings return preserves session, model history and composer draft");
         int rows=((JSONArray)field(chat,"transcript")).length();click("重新检查");waitFor(()->((JSONArray)field(chat,"transcript")).length()>rows,"manual recheck emits a new local receipt");waitSample(networkUi);click("关闭");
         check(history.equals(field(chat,"history").toString())&&DRAFT.contentEquals(((EditText)field(chat,"input")).getText()),"explicit recheck never edits model history or draft");
-        click("设备工具");click("Agent 执行过程");click("summary · 摘要");
+        LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("summary · 摘要");
         onMain(()->check(rendered((View)field(chat,"rows")).contains("网络检查"),"network receipts remain visible in summary mode"));
-        if(originalFull){click("设备工具");click("Agent 执行过程");click("full · 完整过程");}
+        if(originalFull){LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("full · 完整过程");}
         check(requests.get()==0,"native inspection and settings make zero model requests");
     }
     private void model(Scenario scenario,Bundle report)throws Exception{
@@ -128,16 +128,16 @@ public final class LocalAgentNetworkSmoke extends Instrumentation {
                 waitFor(()->!(Boolean)field(chat,"running")&&hasRole("error"),"intentional model transport failure is shown");
                 check(observed.get()==2&&originalSession.equals(field(chat,"sessionId"))&&hasRole("network"),"local network receipt survives failed next model POST in its original chat");
                 check(DRAFT.contentEquals(((EditText)field(chat,"input")).getText()),"failed model continuation preserves unsent draft");
-                click("设备工具");click("Agent 执行过程");click("summary · 摘要");node("网络检查与设置",false);
+                LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("summary · 摘要");node("网络检查与设置",false);
                 onMain(()->check(rendered((View)field(chat,"rows")).contains("前后变化"),"summary preserves before/after facts even when model continuation fails"));
                 click("网络检查与设置");waitSample(field(chat,"networkUi"));click("关闭");
-                if(originalFull){click("设备工具");click("Agent 执行过程");click("full · 完整过程");}
+                if(originalFull){LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("full · 完整过程");}
                 report.putBoolean("local_comparison_survives_model_transport_failure",true);
             }else{waitFor(()->!(Boolean)field(chat,"running")&&answer.equals(lastText()),"actual model continuation appears in original chat");check(observed.get()==2&&originalSession.equals(field(chat,"sessionId")),"one read or settings result creates exactly one continuation");check(DRAFT.contentEquals(((EditText)field(chat,"input")).getText()),"model settings/read continuation preserves independent composer draft");}
             if(scenario==Scenario.PANEL){
                 String history=field(chat,"history").toString();
-                for(boolean full:new boolean[]{true,false}){click("设备工具");click("Agent 执行过程");click(full?"full · 完整过程":"summary · 摘要");onMain(()->check(occurrences(rendered((View)field(chat,"rows")),"打开设置前")==1,"full/summary render same actual comparison only once"));}
-                if(originalFull){click("设备工具");click("Agent 执行过程");click("full · 完整过程");}
+                for(boolean full:new boolean[]{true,false}){LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click(full?"full · 完整过程":"summary · 摘要");onMain(()->check(occurrences(rendered((View)field(chat,"rows")),"打开设置前")==1,"full/summary render same actual comparison only once"));}
+                if(originalFull){LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("Agent 执行过程");click("full · 完整过程");}
                 check(history.equals(field(chat,"history").toString())&&DRAFT.contentEquals(((EditText)field(chat,"input")).getText())&&observed.get()==2,"comparison visibility toggle changes neither model history, draft nor request count");
             }
             }catch(Exception error){if(failure.get()!=null)throw new IllegalStateException("network HTTPS fixture failed before UI",failure.get());throw error;}

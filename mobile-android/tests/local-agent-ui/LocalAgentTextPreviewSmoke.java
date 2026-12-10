@@ -62,7 +62,7 @@ public final class LocalAgentTextPreviewSmoke extends Instrumentation {
           });
       stage = "device tools and system picker";
       progress(stage);
-      LocalAgentCalendarSmoke.click(this, "设备工具");
+      LocalAgentCalendarSmoke.chatOption(this, "设备工具");
       // Use the full accessibility description if the row has a subtitle.
       clickPrefix("查看文本或日志");
       clickPrefix("Show roots", "Open navigation drawer", "显示根目录");

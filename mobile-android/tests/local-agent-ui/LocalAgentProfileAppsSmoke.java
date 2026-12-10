@@ -167,7 +167,7 @@ public final class LocalAgentProfileAppsSmoke extends Instrumentation {
     private void multiShareNative()throws Exception{
         stage="native_multiple_share";int before=requests.get();receipt("begin");int original=receipt("status").getInt("alias_state");receipt("enable_share_alias");
         try{
-            click("设备工具");click("手机应用");AccessibilityNodeInfo search=node("按应用名称或包名查找",false);Bundle query=new Bundle();query.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,PACKAGE);check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,query),"native multiple share app selected");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("手机应用");AccessibilityNodeInfo search=node("按应用名称或包名查找",false);Bundle query=new Bundle();query.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,PACKAGE);check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,query),"native multiple share app selected");
             click("选择应用："+LABEL+"，"+PACKAGE+"，"+currentRow.getString("profile_label"));click("分享文字到此应用");AccessibilityNodeInfo input=node("要分享的文字",false);Bundle draft=new Bundle();draft.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,SHARE_DRAFT);check(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,draft),"native full share draft entered");
             click("预览分享");node("选择文字接收入口",false);node("选择文字接收入口："+HandoffFixtureProvider.ALTERNATE_LABEL+"，"+PACKAGE+"/"+HandoffFixtureProvider.ALTERNATE,false);
             check(foreground(0,"local.ai.anywhere").contains("MainActivity"),"native selector stays within owner app");click("取消");node(SHARE_DRAFT,false);check(receipt("status").getInt("count")==0,"native cancelled choice preserves draft and makes no external handoff");
@@ -198,7 +198,7 @@ public final class LocalAgentProfileAppsSmoke extends Instrumentation {
     private void multiLaunchNative()throws Exception{
         stage="native_multiple_launch";receipt("begin");int original=receipt("status").getInt("launch_alias_state");receipt("enable_launch_alias");
         try{
-            click("设备工具");click("手机应用");AccessibilityNodeInfo search=node("按应用名称或包名查找",false);Bundle query=new Bundle();query.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,PACKAGE);check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,query),"native multi launcher filter");click("选择应用："+LABEL+"，"+PACKAGE+"，"+currentRow.getString("profile_label"));click("打开应用");node("选择应用入口",false);node(HandoffFixtureProvider.LAUNCHER,true);click("取消");check(receipt("status").getInt("count")==0,"native multi launcher cancellation has no handoff");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("手机应用");AccessibilityNodeInfo search=node("按应用名称或包名查找",false);Bundle query=new Bundle();query.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,PACKAGE);check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,query),"native multi launcher filter");click("选择应用："+LABEL+"，"+PACKAGE+"，"+currentRow.getString("profile_label"));click("打开应用");node("选择应用入口",false);node(HandoffFixtureProvider.LAUNCHER,true);click("取消");check(receipt("status").getInt("count")==0,"native multi launcher cancellation has no handoff");
             click("打开应用");click("选择应用入口："+LABEL+"，"+PACKAGE+"/"+HandoffFixtureProvider.LAUNCHER);node("打开此应用",false);check(receipt("status").getInt("count")==0,"native launcher selection waits for final confirmation");click("打开此应用");verifyLauncherReceipt("native");
         }finally{check(receipt("restore_launch_alias").getInt("launch_alias_state")==original,"native launcher alias restored");}
     }
@@ -207,7 +207,7 @@ public final class LocalAgentProfileAppsSmoke extends Instrumentation {
     }
     private void nativeEntry()throws Exception{
         stage="native_work_profile_entry";int before=requests.get();onMain(()->method(chat,"newChat").invoke(chat));
-        click("设备工具");click("手机应用");AccessibilityNodeInfo toggle=node("包含工作资料",false);check(!toggle.isChecked(),"native search defaults to current profile only");
+        LocalAgentCalendarSmoke.chatOption(this, "设备工具");click("手机应用");AccessibilityNodeInfo toggle=node("包含工作资料",false);check(!toggle.isChecked(),"native search defaults to current profile only");
         AccessibilityNodeInfo search=node("按应用名称或包名查找",false);Bundle text=new Bundle();text.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,PACKAGE);check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,text),"native package filter entered");
         node("选择应用："+LABEL+"，"+PACKAGE+"，"+currentRow.getString("profile_label"),false);check(find(getUiAutomation().getRootInActiveWindow(),"选择应用："+LABEL+"，"+PACKAGE+"，"+workRow.getString("profile_label"),false)==null,"work copy absent until explicit checkbox");
         click("选择应用："+LABEL+"，"+PACKAGE+"，"+currentRow.getString("profile_label"));click("查看应用状态");node("qa-profile-1",true);node("目标 Android SDK：35",true);click("关闭");click("返回应用列表");

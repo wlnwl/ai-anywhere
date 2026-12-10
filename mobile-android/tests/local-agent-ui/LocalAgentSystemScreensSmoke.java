@@ -40,11 +40,11 @@ public final class LocalAgentSystemScreensSmoke extends Instrumentation {
                         "fixed Android action for " + pair[0]);
             }
             click("打开手机 Agent，无需连接电脑");
-            click("设备工具");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             click("系统设置");
             click("关闭");
             check("local.ai.anywhere".equals(foregroundPackage()), "closing the menu leaves AIA foreground");
-            click("设备工具");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             click("系统设置");
             exercise("声音", Settings.ACTION_SOUND_SETTINGS);
             exercise("日期和时间", Settings.ACTION_DATE_SETTINGS);

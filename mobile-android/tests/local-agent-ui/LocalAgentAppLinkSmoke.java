@@ -347,7 +347,7 @@ public final class LocalAgentAppLinkSmoke extends Instrumentation {
         resetReceipt();
         receipt("enable_link_alias");
         try {
-            click("设备工具");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             click("手机应用");
             setText("按应用名称或包名查找", PACKAGE);
             clickContains("选择应用：" + LABEL + "，" + PACKAGE);

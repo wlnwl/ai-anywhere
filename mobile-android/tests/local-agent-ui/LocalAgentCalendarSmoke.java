@@ -303,6 +303,12 @@ public final class LocalAgentCalendarSmoke extends Instrumentation {
         require(Build.FINGERPRINT.contains("generic")||Build.MODEL.contains("sdk_gphone")||Build.MODEL.contains("Android SDK"),"isolated emulator required");
         require("local.ai.anywhere".equals(owner.getTargetContext().getPackageName()),"expected isolated target package");
     }
+    static void chatOption(Instrumentation owner, String label) {
+        click(owner, "手机 Agent 对话选项");
+        click(owner, label);
+        owner.waitForIdleSync();
+    }
+
     public static void click(Instrumentation owner,String... labels) {
         long deadline=SystemClock.elapsedRealtime()+9000;
         do {

@@ -92,7 +92,7 @@ public final class LocalAgentPerformanceSmoke extends Instrumentation {
       stage = "discoverable_native_entry";
       newChat();
       String originalHistory = field(chat, "history").toString();
-      LocalAgentCalendarSmoke.click(this, "设备工具");
+      LocalAgentCalendarSmoke.chatOption(this, "设备工具");
       LocalAgentCalendarSmoke.click(this, "性能短时复查");
       check(
           "/手机 性能复查".equals(draft()) && !running(),

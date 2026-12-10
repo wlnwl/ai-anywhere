@@ -106,7 +106,7 @@ public final class LocalAgentQueueSmoke extends Instrumentation {
                 }else{
                     originalSelection=chats.getString("selected","");
                     ui(()->{method(chat,"open").invoke(chat);return null;});
-                    String previousSession=(String)field(chat,"sessionId");click("新建");session=(String)field(chat,"sessionId");
+                    String previousSession=(String)field(chat,"sessionId");LocalAgentCalendarSmoke.chatOption(this, "新建");session=(String)field(chat,"sessionId");
                     require(!previousSession.equals(session),"fixture has its own native new chat");
                     setDraft(chat,DRAFT);openQueue();
                     stage="native_enqueue_reorder_remove";
@@ -174,8 +174,8 @@ public final class LocalAgentQueueSmoke extends Instrumentation {
                         Object pending=centerEntry(chat,owner);
                         require(pending!=null&&((Integer)field(pending,"pendingCount"))==2,"task center includes both pending messages before chat deletion");
                         String title=((JSONObject)field(chat,"session")).getString("title");
-                        clickDescription("打开手机任务中心",false);awaitNode("任务："+title+"，",true,true);click("关闭");
-                        click("对话");click("删除当前对话");awaitNode("删除当前对话？",false,false);
+                        LocalAgentCalendarSmoke.chatOption(this, "任务");awaitNode("任务："+title+"，",true,true);click("关闭");
+                        LocalAgentCalendarSmoke.chatOption(this, "对话");click("删除当前对话");awaitNode("删除当前对话？",false,false);
                         require(chats.contains("chat:"+owner)&&items(store,owner).size()==2,"native delete confirmation preserves chat and pending messages before acceptance");
                         click("删除");
                         long removedDeadline=SystemClock.elapsedRealtime()+10000;
@@ -184,7 +184,7 @@ public final class LocalAgentQueueSmoke extends Instrumentation {
                         session=(String)field(chat,"sessionId"); // Clean up only the replacement created by this fixture's native delete flow.
                         require(!chats.getString("index","[]").contains(owner)&&!owner.equals(chats.getString("selected","")),"deleted chat is absent from the chat index and selected identity");
                         require(items(store,owner).isEmpty()&&centerEntry(chat,owner)==null,"deleted chat has no pending queue or orphan task-center entry");
-                        clickDescription("打开手机任务中心",false);awaitNode("当前对话队列",true,true);
+                        LocalAgentCalendarSmoke.chatOption(this, "任务");awaitNode("当前对话队列",true,true);
                         require(find(getUiAutomation().getRootInActiveWindow(),"任务："+title+"，",true,true)==null,"native task center no longer displays deleted chat's queue");
                         quiet(server,"deleting pending chat and opening task center");click("关闭");
                         report.putBoolean("native_delete_clears_pending_queue",true);
@@ -253,7 +253,7 @@ public final class LocalAgentQueueSmoke extends Instrumentation {
     private void waitQueue(Object queue,String session,String...expected)throws Exception{long end=SystemClock.elapsedRealtime()+5000;do{List<String> actual=new ArrayList<>();for(Object item:items(queue,session))actual.add((String)field(item,"text"));if(actual.equals(Arrays.asList(expected))){require(true,"native queue change persisted");return;}SystemClock.sleep(60);}while(SystemClock.elapsedRealtime()<end);assertQueue(queue,session,expected);}
     private void assertPending(Object queue,String session)throws Exception{for(Object item:items(queue,session))require("PENDING".equals(String.valueOf(field(item,"state"))),"all restored items still pending, never claimed automatically");}
     private void cleanupQueue(Object queue,String session)throws Exception{int remaining=items(queue,session).size();for(int i=0;i<remaining;i++){List<?> current=items(queue,session);if(current.isEmpty())break;Object item=current.get(0);method(queue,"remove",item.getClass()).invoke(queue,item);}require(items(queue,session).isEmpty(),"owned queue fixture removed");}
-    private void openQueue()throws Exception{clickDescription("打开本机消息队列",false);awaitNode("本机消息队列",false,false);awaitNode("添加待办消息",true,true);}
+    private void openQueue()throws Exception{LocalAgentCalendarSmoke.chatOption(this, "队列");awaitNode("本机消息队列",false,false);awaitNode("添加待办消息",true,true);}
     private void closeQueueIfShowing()throws Exception{if(find(getUiAutomation().getRootInActiveWindow(),"本机消息队列",false,false)!=null)click("关闭");}
     private void add(String text,Object chat)throws Exception{click("添加待办消息");awaitNode("加入队列",false,false);List<AccessibilityNodeInfo> inputs=new ArrayList<>();inputNodes(getUiAutomation().getRootInActiveWindow(),inputs);require(inputs.size()==1,"single queue text input");Bundle value=new Bundle();value.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);require(inputs.get(0).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,value),"queue text entered through native input");click("加入队列");awaitNode("本机消息队列",false,false);}
     private void select(int index,String text)throws Exception{clickDescription("队列第"+index+"项："+text,true);awaitNode("队列消息",false,false);}

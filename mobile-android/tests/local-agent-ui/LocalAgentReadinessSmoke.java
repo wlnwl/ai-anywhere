@@ -201,7 +201,7 @@ public final class LocalAgentReadinessSmoke extends Instrumentation {
         });
     String history = field(chat, "history").toString(), session = (String) field(chat, "sessionId");
     String before = transcript().toString();
-    click("设备工具");
+    LocalAgentCalendarSmoke.chatOption(this, "设备工具");
     click("手机 Agent 自检");
     Object readiness = field(chat, "readinessUi");
     waitReadiness(readiness);
@@ -210,7 +210,7 @@ public final class LocalAgentReadinessSmoke extends Instrumentation {
     check(
         before.equals(transcript().toString()),
         "closing initial read-only page adds no result or external action");
-    click("设备工具");
+    LocalAgentCalendarSmoke.chatOption(this, "设备工具");
     click("手机 Agent 自检");
     waitReadiness(readiness);
     int rows = transcript().length();
@@ -781,7 +781,7 @@ public final class LocalAgentReadinessSmoke extends Instrumentation {
   }
 
   private void displayMode(boolean full) throws Exception {
-    click("设备工具");
+    LocalAgentCalendarSmoke.chatOption(this, "设备工具");
     click("Agent 执行过程");
     click(full ? "full · 完整过程" : "summary · 摘要");
   }

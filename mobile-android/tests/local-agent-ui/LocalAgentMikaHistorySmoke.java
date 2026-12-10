@@ -448,7 +448,7 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
         boolean full = (Boolean) method(activity, "showFullProcess").invoke(activity);
         int before = fixture.gets.get();
         for (boolean value : new boolean[] {false, true}) {
-            click("设备工具");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             click("Agent 执行过程");
             click(value ? "full · 完整过程" : "summary · 摘要");
             onMain(
@@ -458,7 +458,7 @@ public final class LocalAgentMikaHistorySmoke extends Instrumentation {
                                     "saved Mika result remains visible in summary/full"));
         }
         if (!full) {
-            click("设备工具");
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             click("Agent 执行过程");
             click("summary · 摘要");
         }

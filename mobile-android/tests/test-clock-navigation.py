@@ -82,6 +82,7 @@ def main():
         adb(*settings, "put", "secure", key, ":".join(services))
         adb(*settings, "put", "secure", "accessibility_enabled", "1")
         tap("打开手机 Agent")
+        tap("手机 Agent 对话选项")
         tap("设备工具")
         tap("时钟与日历")
         tap("切换至秒表")

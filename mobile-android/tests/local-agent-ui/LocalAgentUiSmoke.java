@@ -67,10 +67,21 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             });
             Object chat = local;
             require(((Dialog) field(chat, "dialog")).isShowing(), "local chat opened");
+            LocalAgentCalendarSmoke.chatOption(this, "新建");
             ui(() -> {
-                View newChat = find(((Dialog) field(chat, "dialog")).getWindow().getDecorView(), "新建");
-                require(newChat != null, "new local chat control present"); newChat.performClick(); return null;
+                View root = ((Dialog) field(chat, "dialog")).getWindow().getDecorView();
+                for (String label : new String[]{"任务", "对话", "新建", "设备工具", "队列", "技能与知识", "记忆与资料", "选择图片",
+                        "这台手机还剩多少内存", "登录 AI Anywhere 直接使用模型", "一键选用 AI Anywhere 线上模型"}) {
+                    View control = find(root, label);
+                    require(control == null || !control.isShown(), "unexpected first-screen control: " + label);
+                }
+                View model = find(root, "选用模型");
+                require(model != null && model.isShown() && model.isEnabled(), "model picker remains directly available on empty chat");
+                return null;
             });
+            LocalAgentCalendarSmoke.click(this, "选用模型");
+            require(awaitNode("模型配置") != null, "model picker opens the configuration list");
+            LocalAgentCalendarSmoke.click(this, "关闭");
             stage = "real_local_memory_without_model";
             ui(() -> {
                 ((EditText) field(chat, "input")).setText("这台手机还剩多少内存");
@@ -146,9 +157,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
             });
             require(method(credentials, "load").invoke(credentials) == null, "test credentials removed through native action");
             stage = "visible_browser_entry_and_http_rejection";
+            LocalAgentCalendarSmoke.chatOption(this, "设备工具");
             ui(() -> {
-                View entry = find(((Dialog) field(reopened, "dialog")).getWindow().getDecorView(), "设备工具");
-                require(entry != null, "device tools entry visible"); entry.performClick();
                 java.util.List<?> sheets = (java.util.List<?>) field(reopened, "sheets");
                 Dialog tools = (Dialog) field(sheets.get(sheets.size()-1), "dialog");
                 View browser = findPrefix(tools.getWindow().getDecorView(), "浏览网页");
@@ -238,7 +248,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         ui(() -> {
             method(local, "openModelSettings").invoke(local);
             tapAction(local, "管理模型配置");
-            tapAction(local, "添加模型配置");
+            tapAction(local, "添加自定义 API");
             find(latest(local).getWindow().getDecorView(), "Gemini 原生").performClick();
             java.util.List<EditText> inputs = new java.util.ArrayList<>();
             edits(latest(local).getWindow().getDecorView(), inputs);
@@ -301,9 +311,9 @@ public final class LocalAgentUiSmoke extends Instrumentation {
                     method(credentials, "save", type).invoke(credentials, config);
                 }
                 ui(() -> {
-                    find(activity.getWindow().getDecorView(), "打开手机 Agent，无需连接电脑").performClick();
-                    if ("seed".equals(recoveryMode)) find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "新建").performClick(); return null;
+                    find(activity.getWindow().getDecorView(), "打开手机 Agent，无需连接电脑").performClick(); return null;
                 });
+                if ("seed".equals(recoveryMode)) LocalAgentCalendarSmoke.chatOption(this, "新建");
                 session = (String) field(local, "sessionId");
                 if (!"seed".equals(recoveryMode)) {
                     require(session.equals(fixturePrefs.getString("session", "")), "same chat reopened after process restart");
@@ -450,9 +460,8 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         Object memoryUi = field(local, "memory");
         String title = "UI QA 记忆 " + SystemClock.uptimeMillis();
         String body = "QA_ONLY_PRIVATE_MEMORY_CONTENT";
+        LocalAgentCalendarSmoke.chatOption(this, "记忆与资料");
         ui(() -> {
-            View entry = find(((Dialog) field(local, "dialog")).getWindow().getDecorView(), "记忆与资料");
-            require(entry != null, "native personal memory entry visible"); entry.performClick();
             View manager = findPrefix(latest(memoryUi).getWindow().getDecorView(), "管理记忆与资料");
             require(manager != null, "memory manager reachable from current chat"); manager.performClick();
             find(latest(memoryUi).getWindow().getDecorView(), "添加记忆或资料").performClick();
