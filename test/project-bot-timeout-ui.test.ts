@@ -231,7 +231,7 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
     await click('.fusion-bots-create');
     await click('.project-bot-open-presets');
     const { threeProvincesRoles } = await import('../src/shared/three-provinces.js');
-    const ministry = threeProvincesRoles.find(role => role.name === '工部')!;
+    const ministry = threeProvincesRoles.find(role => role.id === 'works')!;
     const category = document.querySelector<HTMLSelectElement>('.project-bot-preset-filters select')!;
     await act(async () => {
       for (const previous of category.querySelectorAll<HTMLOptionElement>('option[selected]')) previous.selected = false;
@@ -239,9 +239,9 @@ test('the bot editor selects node-specific models and efforts and reconciles rec
       category.dispatchEvent(new window.Event('change', { bubbles: true }));
     });
     assert.deepEqual([...document.querySelectorAll('.project-bot-preset-list strong')].map(el => el.textContent),
-      ['尚书省', '中书省', '门下省', '吏部', '户部', '礼部', '兵部', '刑部', '工部']);
-    await editField(search, '工作树');
-    assert.deepEqual([...document.querySelectorAll('.project-bot-preset-list strong')].map(el => el.textContent), ['工部']);
+      threeProvincesRoles.map(role => role.name));
+    await editField(search, '代码实现');
+    assert.deepEqual([...document.querySelectorAll('.project-bot-preset-list strong')].map(el => el.textContent), ['工部（代码实现与构建）']);
     await click('[data-orca-preset="works"]');
     assert.equal(document.querySelector<HTMLInputElement>('dialog input[name=name]')!.value, ministry.name);
     assert.equal(document.querySelector<HTMLTextAreaElement>('dialog textarea[name=instructions]')!.defaultValue, ministry.instructions);

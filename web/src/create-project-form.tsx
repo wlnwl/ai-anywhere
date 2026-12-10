@@ -66,7 +66,7 @@ export function CreateProjectForm({ busy, allowCoordinator, allowThreeProvinces,
         ? t('一次创建九个 Bot。中书省起草、门下省复核，审议通过后由尚书省派给六部并汇总。九个角色默认共用下方 Agent。', 'Create all nine bots together. The Secretariat drafts a plan and the Chancellery reviews it. Once approved, the coordinator assigns work to the ministries and collects their results. All nine use the selected agent by default.')
         : t('在群里说出目标，总指挥会给执行 Bot 分工，再把结果汇总到原消息下。', 'Describe your goal in chat. The coordinator delegates to worker bots and summarizes their results in the same thread.')}</p>
       {routes.length ? <>
-        <label>{threeProvinces ? t(departmentHead.name + '（总指挥）使用的 Agent', 'Agent for ' + departmentHead.en.name + ' (coordinator)') : t('总指挥使用的 Agent', 'Agent for the coordinator')}
+        <label>{threeProvinces ? t(departmentHead.name + '使用的 Agent', 'Agent for ' + departmentHead.en.name) : t('总指挥使用的 Agent', 'Agent for the coordinator')}
           <select name="coordinatorRouteId" value={leadId} disabled={busy} onChange={event => setLead(event.target.value)}>{routeOptions}</select></label>
         <details className="collab-fields"><summary>{threeProvinces ? t('按角色选择 Agent', 'Choose an agent for each role') : t('执行 Bot', 'Worker bots') + ' · ' + workers.length}</summary>
           {chosenWorkers.map((value, index) => <div key={threeProvinces ? departmentWorkers[index].id : index} className="project-worker-choice">

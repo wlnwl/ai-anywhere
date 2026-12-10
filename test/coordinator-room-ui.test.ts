@@ -177,6 +177,7 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
       assert.equal(document.querySelector('[value=coordinator]'), null);
       await choose('roomTemplate', 'three-provinces');
       assert.equal(element<HTMLInputElement>('[name=name]').placeholder, '三省六部');
+      assert.equal(element('[name=coordinatorRouteId]').parentElement!.firstChild!.textContent!.trim(), '尚书省（总指挥、派工与汇总）使用的 Agent');
       assert.equal(element<HTMLButtonElement>('.project-create-form .collab-primary').disabled, false);
       const workerPickers = [...document.querySelectorAll<HTMLSelectElement>('select[name^="worker-"]')];
       assert.equal(workerPickers.length, 8);
@@ -208,12 +209,14 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     const task = { title: goal, instructions: '', roomMessageId: 'post', targetDeviceId: 'pc', deviceId: null, fileIds: [],
       status: 'queued' as const, result: '', createdAt: 1, updatedAt: 1 };
     createdTeam.tasks = [
-      { ...task, id: 'draft', roomCourtStage: 'draft', roomBotId: workers[0].id },
+      { ...task, id: 'draft', roomCourtStage: 'draft', roomBotId: workers[0].id, roomAgentName: '中书省' },
       { ...task, id: 'review', roomCourtStage: 'review', roomBotId: workers[1].id, roomSummaryTaskIds: ['draft'] },
       { ...task, id: 'dispatch', roomCourtStage: 'dispatch', roomBotId: lead.id, roomSummaryTaskIds: ['draft', 'review'] },
     ];
     await open(true);
     assert.deepEqual([...document.querySelectorAll('.room-role')].map(el => el.textContent), ['起草', '复核', '调度']);
+    assert.equal(element('.room-response .room-byline strong').textContent, '中书省（拟案与任务拆解）');
+    assert.equal(createdTeam.tasks[0].roomAgentName, '中书省');
     assert.match(element('.room-history').textContent!, /等待中书省草案/);
     assert.match(element('.room-history').textContent!, /等待门下省审议/);
   } finally { await act(async () => root.unmount()); }

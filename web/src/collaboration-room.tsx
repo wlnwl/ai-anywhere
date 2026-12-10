@@ -14,6 +14,7 @@ import { PublicationCard, PublicationForm } from './room-publication';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 import { effectiveCoordinatorRoom } from '../../src/shared/coordinator-room-template';
+import { threeProvincesShortName } from '../../src/shared/three-provinces';
 import { RESEARCH_ACK, RESEARCH_ERROR, RESEARCH_QUOTE, RESEARCH_READY, parseResearchQuote } from '../../src/shared/research-quote';
 import { appendResearchQuote, isResearchProject, readResearchDraft, researchDraftChanged, writeResearchDraft, type ResearchPanel } from './research-room-draft';
 
@@ -156,11 +157,16 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
     const messageIds = new Set(messages.map(message => message.id));
     const byThread = new Map<string, CollabProject['tasks']>();
     const replyIds = new Set<string>();
+    const botNames = new Map(project.bots?.map(bot => [bot.id, bot.name]));
     for (const task of project.tasks) {
       if (!task.roomMessageId || !messageIds.has(task.roomMessageId)) continue;
       const thread = byThread.get(task.roomMessageId);
-      if (thread) thread.push(task);
-      else byThread.set(task.roomMessageId, [task]);
+      // Add duties to old reply headers only for the same Bot and its original office name.
+      const name = task.roomBotId && botNames.get(task.roomBotId);
+      const reply = name && task.roomAgentName && task.roomAgentName === threeProvincesShortName(name)
+        ? { ...task, roomAgentName: name } : task;
+      if (thread) thread.push(reply);
+      else byThread.set(task.roomMessageId, [reply]);
       replyIds.add(roomReplyAuthorId(task));
     }
     const memberIds = project.members.map(member => member.deviceId).concat(project.bots?.map(bot => bot.id) ?? []);
@@ -467,6 +473,9 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
               thread.some(task => task.id === id && (task.status === 'queued' || task.status === 'running')));
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
             const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
+            const parentName = reply.roomParentTaskId && thread.find(task => task.id === reply.roomParentTaskId)?.roomAgentName;
+            const caller = parentName && reply.roomCallerName && threeProvincesShortName(parentName) === reply.roomCallerName
+              ? parentName : reply.roomCallerName || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
             return <div key={reply.id} className="room-post room-response" data-assistant-reply="" style={replyStyles.get(roomReplyAuthorId(reply))}
               tabIndex={reply.result ? 0 : undefined}
@@ -481,8 +490,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
                   aria-haspopup="menu" aria-expanded={messageMenu?.element.dataset.replyMenu === reply.id}
                   data-reply-menu={reply.id} onClick={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>⋯</button>}</div>
                 {reply.roomParentTaskId && <div className="room-invitation"><strong>{reply.roomReturnForTaskId
-                  ? t(`${reply.roomCallerName || 'Agent'} 回传给 ${name}`, `${reply.roomCallerName || 'Agent'} returned this to ${name}`)
-                  : t(`由 ${reply.roomCallerName || 'Agent'} 邀请`, `Invited by ${reply.roomCallerName || 'Agent'}`)}</strong>
+                  ? t(`${caller} 回传给 ${name}`, `${caller} returned this to ${name}`)
+                  : t(`由 ${caller} 邀请`, `Invited by ${caller}`)}</strong>
                   <span>{reply.instructions}</span></div>}
                 {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {botArkReplyError(reply.result, agent?.runtime) ?? reply.result}</p>

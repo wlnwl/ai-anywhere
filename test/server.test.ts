@@ -248,7 +248,9 @@ test('a member receives the coordinator summary in both room templates through o
   const courtPost = { projectId: court.id, messageId: crypto.randomUUID(), text: '请交付版本清单。' };
   const draft = '拟案 D47：核对冻结日期后整理清单。';
   const review = '准行\n审议 R82：发布日期必须有记录可查。';
-  const dispatch = '@[工部] 派单 S63：按已审议的范围核对版本清单。';
+  const works = '工部（代码实现与构建）';
+  const worksMention = '@[' + works + ']';
+  const dispatch = worksMention + ' 派单 S63：按已审议的范围核对版本清单。';
   const result = '交付 W29：周四冻结、周五发布，记录相符。';
   const summary = '收尾 F18：工部已核对并交付版本清单。';
   const courtStart = prompts.length;
@@ -266,15 +268,15 @@ test('a member receives the coordinator summary in both room templates through o
   } while (!t.signal.aborted);
   assert.deepEqual(project.roomMessages?.map(message => message.id), [courtPost.messageId]);
   assert.deepEqual(project.tasks.map(task => [task.roomAgentName, task.roomCourtStage, task.roomMessageId, task.result]), [
-    ['中书省', 'draft', courtPost.messageId, draft], ['门下省', 'review', courtPost.messageId, review],
-    ['尚书省', 'dispatch', courtPost.messageId, dispatch], ['工部', undefined, courtPost.messageId, result],
-    ['尚书省', undefined, courtPost.messageId, summary],
+    ['中书省（拟案与任务拆解）', 'draft', courtPost.messageId, draft], ['门下省（方案复核）', 'review', courtPost.messageId, review],
+    ['尚书省（总指挥、派工与汇总）', 'dispatch', courtPost.messageId, dispatch], [works, undefined, courtPost.messageId, result],
+    ['尚书省（总指挥、派工与汇总）', undefined, courtPost.messageId, summary],
   ]);
   const requests = prompts.slice(courtStart);
   assert.equal(requests.length, 5);
   assert.ok(requests[0].includes(courtPost.text));
   assert.ok(requests[1].includes('拟案 D47'), 'reviewer receives the actual plan');
-  assert.ok(requests[2].includes('拟案 D47') && requests[2].includes('审议 R82') && requests[2].includes('@[工部]'),
+  assert.ok(requests[2].includes('拟案 D47') && requests[2].includes('审议 R82') && requests[2].includes(worksMention),
     'coordinator receives the plan, the verdict and the available ministry');
   assert.ok(requests[3].includes('派单 S63'), 'ministry receives its actual assignment');
   assert.ok(requests[4].includes('交付 W29') && requests[4].includes(courtPost.text), 'final report receives the receipt and original goal');

@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveAgentMention, resolveRoomMentions, roomAgentCalls } from '../src/shared/agent-mentions.js';
+import { projectRoomBots } from '../src/shared/project-bots.js';
+import { threeProvincesRoles } from '../src/shared/three-provinces.js';
 
 const routes = [
   { id: 'device-1', name: 'Studio Desktop', aliases: ['codex'] },
   { id: 'device-2', name: 'Claude Code', aliases: ['claude', 'claude-code'] },
   { id: 'api:example', name: '模型 审查', aliases: ['deepseek'] },
 ];
+
+test('annotated office bots retain their short mentions without taking an existing name', () => {
+  const bots = threeProvincesRoles.map(role => ({ id: 'bot:' + role.id, name: role.name, routeId: routes[0].id, instructions: role.instructions }));
+  const members = [...routes, ...projectRoomBots(bots, routes)];
+  for (const bot of bots) {
+    const short = bot.name.split('（')[0];
+    assert.deepEqual(resolveRoomMentions('@' + short + ' 请核对', members), [bot.id]);
+    assert.deepEqual(roomAgentCalls('@[' + short + '] 核对', members), [{ target: bot.id, request: '核对' }]);
+    assert.deepEqual(roomAgentCalls('@[' + bot.name + '] 核对', members), [{ target: bot.id, request: '核对' }]);
+  }
+  const existing = { ...bots[0], id: 'custom', name: '兵部' };
+  const custom = { ...bots[0], id: 'other', name: '交付组（测试）' };
+  const withCustom = projectRoomBots([...bots, existing, custom], routes);
+  assert.deepEqual(resolveRoomMentions('@兵部 请核对', withCustom), [existing.id]);
+  assert.throws(() => resolveRoomMentions('@交付组 请核对', withCustom), /collab_mention_unknown/);
+});
 
 test('line-leading slug, bracketed display name and route ID select one enabled agent', () => {
   for (const [source, id] of [

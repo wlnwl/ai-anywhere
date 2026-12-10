@@ -13,7 +13,7 @@ export function defaultRoomResponders<T extends Pick<AgentMentionTarget, 'id' | 
   return roomResponderIds.flatMap(id => agents.find(agent => agent.id === id) ?? []).slice(0, limit);
 }
 
-function normalizeLabel(value: string) {
+export function normalizeLabel(value: string) {
   return value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
