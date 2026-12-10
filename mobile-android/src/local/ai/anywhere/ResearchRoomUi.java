@@ -279,7 +279,8 @@ final class ResearchRoomUi {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         // Frosted composer pane matching MainActivity
-        composer = column();
+        composer = new BorderBeamCard(activity);
+        composer.setOrientation(LinearLayout.VERTICAL);
         composer.setPadding(dp(12), dp(8), dp(8), dp(8));
         composer.setElevation(0f);
         ChatSurfaceUi.styleComposerCard(activity, composer, colors, false);

@@ -6,6 +6,7 @@ import { roomReplyAuthorId, roomReplySlots } from '../../src/shared/room-reply-p
 import { getAppearance, getAppearanceColors, getPalette, subscribeAppearance } from './appearance';
 import { roomAssistantReplyColors } from './reply-colors';
 import { MessageMarkdown } from './message-markdown';
+import { ComposerBorderBeam } from './composer-border-beam';
 import { RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
@@ -537,7 +538,8 @@ function RoomConversation({ project, space, agents, busy, viewerId, memberName, 
           if (published && timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
           publishButton.current?.focus({ preventScroll: true });
         });
-      }} /> : <form className="room-composer" onSubmit={send}>
+      }} /> : <form className="room-composer has-border-beam" onSubmit={send}>
+        <ComposerBorderBeam />
         <div className="room-mention-field"><textarea ref={input} aria-label={t('群消息', 'Group message')} aria-invalid={!!problem} aria-describedby={problem ? hintId : undefined}
           aria-autocomplete="list" aria-controls={draft ? listId : undefined} aria-activedescendant={activeOption ? listId + '-' + activeOption.id : undefined}
           placeholder={coordinatorRoom ? t('把任务要求告诉总指挥…', 'Give the coordinator your task…')

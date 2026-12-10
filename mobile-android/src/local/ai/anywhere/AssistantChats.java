@@ -288,7 +288,7 @@ final class AssistantChats {
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         // Frosted composer pane matching MainActivity
-        composerCard = new LinearLayout(activity);
+        composerCard = new BorderBeamCard(activity);
         composerCard.setOrientation(LinearLayout.HORIZONTAL);
         composerCard.setGravity(Gravity.BOTTOM);
         composerCard.setPadding(dp(14), dp(6), dp(6), dp(6));

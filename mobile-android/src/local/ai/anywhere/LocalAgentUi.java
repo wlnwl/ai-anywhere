@@ -259,7 +259,7 @@ final class LocalAgentUi {
         LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.topMargin = dp(4); attLp.bottomMargin = dp(6);
         panel.addView(attachmentRow, attLp);
         attachmentRow.setVisibility(View.GONE);
-        LinearLayout composer = new LinearLayout(activity);
+        LinearLayout composer = new BorderBeamCard(activity);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(5), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);

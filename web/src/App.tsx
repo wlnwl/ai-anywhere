@@ -1,4 +1,5 @@
 import { TeamLogin } from './team-account';
+import { ComposerBorderBeam } from './composer-border-beam';
 import type { MessageEditPlan } from './message-edit-dialog';
 import {
   KeyboardEvent,
@@ -3177,7 +3178,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
               >×</button>
             </div>
           )}
-          <div className="composer">
+          <div className="composer has-border-beam">
+            <ComposerBorderBeam />
             <input
               ref={attachmentInputRef}
               className="image-input"

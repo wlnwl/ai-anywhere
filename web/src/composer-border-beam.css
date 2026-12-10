@@ -1,0 +1,39 @@
+.composer.has-border-beam, .room-composer.has-border-beam {
+  position: relative;
+  isolation: isolate;
+}
+.composer-border-beam {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: var(--beam-padding);
+}
+.composer-border-beam canvas {
+  position: absolute;
+  top: calc(0px - var(--beam-padding));
+  left: calc(0px - var(--beam-padding));
+  width: calc(100% + var(--beam-padding) * 2);
+  height: calc(100% + var(--beam-padding) * 2);
+  pointer-events: none;
+}
+/* Only the rim takes touch drags. The textarea keeps its native selection and scrolling. */
+.beam-horizontal-edges::before, .beam-horizontal-edges::after,
+.beam-vertical-edges::before, .beam-vertical-edges::after {
+  content: "";
+  position: absolute;
+  touch-action: none;
+  pointer-events: auto;
+}
+.beam-horizontal-edges::before, .beam-horizontal-edges::after { inset-inline: 0; height: 6px; }
+.beam-horizontal-edges::before { top: 0; }
+.beam-horizontal-edges::after { bottom: 0; }
+.beam-vertical-edges::before, .beam-vertical-edges::after { inset-block: 0; width: 6px; }
+.beam-vertical-edges::before { left: 0; }
+.beam-vertical-edges::after { right: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .beam-horizontal-edges, .beam-vertical-edges { display: none; }
+}

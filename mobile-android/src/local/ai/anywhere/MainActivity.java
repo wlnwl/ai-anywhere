@@ -239,7 +239,7 @@ public class MainActivity extends Activity {
    });
    root.addView(historyScroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-   composer = new LinearLayout(this);
+   composer = new BorderBeamCard(this);
    composer.setOrientation(LinearLayout.VERTICAL);
    composer.setPadding(dp(10), dp(8), dp(8), dp(8));
    composer.setElevation(0f);

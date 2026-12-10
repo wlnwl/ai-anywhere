@@ -5,6 +5,7 @@ import { directChannelSource, type DirectRequest } from './direct-channels';
 import { botArkReplyError } from './botark-reply-error';
 import { formatDate, makeId } from './app-utils';
 import { MessageMarkdown } from './message-markdown';
+import { ComposerBorderBeam } from './composer-border-beam';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
@@ -242,7 +243,8 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
       {menuNotice && <p role="status" className="direct-note">{menuNotice}</p>}
       {sendError && <p role="alert" className="direct-note">{sendError}</p>}
       {!online && <p role="status" className="direct-note">{t('中继已断开，正在重连…', 'Relay disconnected. Reconnecting…')}</p>}
-      <form className="composer" onSubmit={send}>
+      <form className="composer has-border-beam" onSubmit={send}>
+        <ComposerBorderBeam />
         <textarea ref={input} aria-label={t('直聊消息', 'Direct message')} placeholder={t('发消息给', 'Message ') + name + '…'}
           rows={1} value={draft} maxLength={textLimit}
           disabled={sending} onChange={e => { editDraft(e.currentTarget.value); setMenuNotice(''); }}

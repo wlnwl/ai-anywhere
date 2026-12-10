@@ -10,6 +10,7 @@ import { installViewportMetrics } from './viewport';
 import './appearance-toggle.css';
 import './styles.scss';
 import './direct-chat-layout.css';
+import './composer-border-beam.css';
 import './session-sidebar.css';
 import './android-download-link.css';
 import './chat-outline.css';
