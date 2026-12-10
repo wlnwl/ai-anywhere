@@ -163,6 +163,10 @@ final class LocalAgentRunner {
             return RELAY_API_KEY.equals(apiKey) && relayChannelId() != null;
         }
 
+        boolean isComputerModel() {
+            return isRelay() && relayChannelId().startsWith("pc-model:");
+        }
+
         String relayOrigin() {
             URI uri = URI.create(endpoint);
             return uri.getScheme() + "://" + uri.getRawAuthority();
@@ -496,8 +500,8 @@ final class LocalAgentRunner {
             }
             if (message.has("_localImage")) {
                 JSONArray pages = LocalAgentImage.payloads(message);
-                if (!"user".equals(role) || call.hasImage || call.hasPdf || pages.length() < 1 || pages.length() > LocalAgentImage.MAX_ATTACHMENT_PAGES)
-                    throw fail(Code.CONFIG, "一次可附一组图片，最多 4 页。");
+                if (!"user".equals(role) || call.hasImage || call.hasPdf || pages.length() < 1 || pages.length() > LocalAgentImage.MAX_COMPUTER_PAGES)
+                    throw fail(Code.CONFIG, "一次可附一组图片，最多 " + LocalAgentImage.MAX_COMPUTER_PAGES + " 页。");
                 int total = 0;
                 for (int p = 0; p < pages.length(); p++) {
                     JSONObject page = pages.getJSONObject(p);

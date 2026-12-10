@@ -145,6 +145,14 @@ public final class LocalAgentCredentialsTest {
     }
 
     private static void roles(SecretKey key, LocalAgentRunner.Config original) throws Exception {
+        LocalAgentCredentials.Profile pc = new LocalAgentCredentials.Profile("pc", "desktop", LocalAgentRunner.Config.forRelay(
+                LocalAgentRunner.Provider.OPENAI_COMPATIBLE, "https://example.test", "pc-model:my-computer", "test-model"));
+        LocalAgentCredentials.Profile api = new LocalAgentCredentials.Profile("api", "api", original);
+        java.util.List<LocalAgentCredentials.Profile> profiles = java.util.Arrays.asList(pc, api);
+        check(new LocalAgentCredentials.Snapshot(profiles, pc.id, LocalAgentCredentials.VisionMode.PROFILE, api.id).vision() == pc,
+                "explicitly chosen computer receives its own attachments even with a saved API vision profile");
+        check(new LocalAgentCredentials.Snapshot(profiles, pc.id, LocalAgentCredentials.VisionMode.OFF, "").vision() == null,
+                "explicitly disabling images still prevents sending them to a computer");
         MemoryPreferences prefs = new MemoryPreferences(); TestKeys keys = new TestKeys(); keys.value = key;
         LocalAgentCredentials store = new LocalAgentCredentials(prefs, keys);
         check(store.snapshot().visionMode == LocalAgentCredentials.VisionMode.FOLLOW_MAIN && store.loadVision() == null, "new empty store defaults to follow main with no selected model");

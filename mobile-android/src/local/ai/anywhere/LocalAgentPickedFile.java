@@ -12,7 +12,7 @@ import java.util.TreeMap;
 
 /** Opens only the URI chosen for this message. All provider I/O runs on the attachment worker. */
 final class LocalAgentPickedFile {
-    static LocalAgentAttachment read(Context context, Uri uri, LocalAgentRunner.Cancellation task) throws IOException {
+    static LocalAgentAttachment read(Context context, Uri uri, LocalAgentRunner.Cancellation task, boolean computer) throws IOException {
         if (uri == null || !"content".equals(uri.getScheme())) throw new IOException("请从系统文件选择器选择附件。");
         ContentResolver resolver = context.getContentResolver();
         String name = "";
@@ -29,9 +29,10 @@ final class LocalAgentPickedFile {
         if ("application/pdf".equals(mime) || lower.endsWith(".pdf")) {
             try (LocalAgentPdf.Document pdf = LocalAgentPdf.open(context, uri, task)) {
                 String filename = name.isEmpty() ? "附件.pdf" : name;
-                String text = LocalAgentPdfText.read(pdf, task);
+                String text = computer ? null : LocalAgentPdfText.read(pdf, task);
                 if (text != null) return new LocalAgentAttachment(filename, text);
-                if (pdf.pageCount <= LocalAgentImage.MAX_ATTACHMENT_PAGES) {
+                int maxPages = computer ? LocalAgentImage.MAX_COMPUTER_PAGES : LocalAgentImage.MAX_ATTACHMENT_PAGES;
+                if (pdf.pageCount <= maxPages) {
                     TreeMap<Integer, LocalAgentImage.Image> pages = new TreeMap<>();
                     int bytes = 0;
                     for (int i = 0; i < pdf.pageCount; i++) {
@@ -40,11 +41,12 @@ final class LocalAgentPickedFile {
                         if (bytes > LocalAgentImage.MAX_IMAGE_BYTES) break;
                         pages.put(i, page);
                     }
-                    if (pages.size() == pdf.pageCount) return new LocalAgentAttachment(filename, pages);
+                    if (pages.size() == pdf.pageCount) return new LocalAgentAttachment(filename, pages, maxPages);
                 }
+                if (computer) return null;
                 byte[] original = pdf.originalForModel(task);
                 // The page picker is the fallback when neither the complete rendering nor original fits.
-                return original == null ? null : new LocalAgentAttachment(filename, original);
+                return original == null ? null : new LocalAgentAttachment(filename, original, uri);
             }
         }
         if (mime.startsWith("image/") || lower.matches(".*\\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)"))

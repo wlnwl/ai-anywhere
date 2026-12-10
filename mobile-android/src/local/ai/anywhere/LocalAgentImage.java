@@ -28,6 +28,7 @@ final class LocalAgentImage {
     static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
     static final int MAX_EDGE = 1600;
     static final int MAX_ATTACHMENT_PAGES = 4;
+    static final int MAX_COMPUTER_PAGES = 8;
     private static final String OMITTED = "[用户选取的图片未保存在会话文件中]";
 
     static final class Image {

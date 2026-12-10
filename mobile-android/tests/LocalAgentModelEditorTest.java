@@ -88,7 +88,7 @@ public final class LocalAgentModelEditorTest {
                 && LocalAgentRelay.friendlyError("phone_model_offline").contains("离线")
                 && LocalAgentRelay.friendlyError("phone_model_timeout").contains("时限"), "node diagnostics distinguish sign-in, offline and timeout");
         String[][] connectorErrors = {
-                {"unavailable", "重新选择"}, {"busy", "另一条请求"}, {"media_unsupported", "只接受文字"},
+                {"unavailable", "重新选择"}, {"busy", "另一条请求"}, {"media_unsupported", "支持看图"}, {"attachment_limit", "减少页数"},
                 {"invalid_request", "本次输入"}, {"invalid_tools", "工具定义"}, {"invalid_output", "格式"},
                 {"no_final_text", "没有返回文字"}, {"runtime_unsupported", "版本"},
                 {"seed_failed", "启动"}, {"runtime_failed", "运行失败"}

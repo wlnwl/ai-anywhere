@@ -563,7 +563,7 @@ final class LocalAgentModelProfilesUi {
         }
     }
     private static String relaySource(LocalAgentRunner.Config config) {
-        return config.relayChannelId().startsWith("pc-model:") ? "电脑模型" : "服务器 API";
+        return config.isComputerModel() ? "电脑模型" : "服务器 API";
     }
 
     private static String protocol(LocalAgentRunner.Provider provider) {

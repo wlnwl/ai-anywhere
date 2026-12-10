@@ -16,8 +16,11 @@ final class LocalAgentAttachment {
     final String fileName;
     private final String documentText;
     private final byte[] pdf;
+    final android.net.Uri pickedPdf;
 
-    LocalAgentAttachment(String fileName, byte[] pdf) {
+    LocalAgentAttachment(String fileName, byte[] pdf) { this(fileName, pdf, null); }
+    LocalAgentAttachment(String fileName, byte[] pdf, android.net.Uri pickedPdf) {
+        this.pickedPdf = pickedPdf;
         this.fileName = fileName;
         this.pdf = pdf;
         documentText = null;
@@ -28,11 +31,13 @@ final class LocalAgentAttachment {
     LocalAgentAttachment(String fileName, String documentText) {
         this.fileName = fileName;
         pdf = null;
+        pickedPdf = null;
         this.documentText = documentText;
         images = Collections.emptyList();
         pageNumbers = "";
     }
 
+    boolean isOriginalPdf() { return pdf != null; }
     boolean usesVision() { return !images.isEmpty() || pdf != null; }
     String description() {
         if (documentText != null) return fileName + " · " + documentText.length() + " 字符";
@@ -46,6 +51,7 @@ final class LocalAgentAttachment {
         this.fileName = fileName;
         documentText = null;
         pdf = null;
+        pickedPdf = null;
         images = Collections.singletonList(image);
         pageNumbers = "";
     }
@@ -55,11 +61,15 @@ final class LocalAgentAttachment {
     }
 
     LocalAgentAttachment(String fileName, Map<Integer, LocalAgentImage.Image> selectedPages) {
+        this(fileName, selectedPages, LocalAgentImage.MAX_ATTACHMENT_PAGES);
+    }
+    LocalAgentAttachment(String fileName, Map<Integer, LocalAgentImage.Image> selectedPages, int maxPages) {
         this.fileName = fileName;
         documentText = null;
         pdf = null;
-        if (selectedPages.isEmpty() || selectedPages.size() > LocalAgentImage.MAX_ATTACHMENT_PAGES)
-            throw new IllegalArgumentException("每条消息可选择 1 至 4 页。");
+        pickedPdf = null;
+        if (selectedPages.isEmpty() || selectedPages.size() > maxPages)
+            throw new IllegalArgumentException("每条消息可选择 1 至 " + maxPages + " 页。");
         List<LocalAgentImage.Image> ordered = new ArrayList<>();
         List<String> numbers = new ArrayList<>();
         int bytes = 0;

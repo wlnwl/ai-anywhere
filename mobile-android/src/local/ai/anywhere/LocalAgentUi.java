@@ -74,6 +74,7 @@ final class LocalAgentUi {
     private TextView attachmentLabel;
     private LocalAgentAttachment selectedAttachment;
     private AttachmentRead attachmentRead;
+    private boolean computerVision;
     private String attachmentPickerSession;
     private JSONObject session;
     private String sessionId = "";
@@ -432,6 +433,11 @@ final class LocalAgentUi {
                 LocalAgentCredentials.Snapshot models = selectedModels == null ? credentials.snapshot() : selectedModels;
                 boolean visual = attachment != null && attachment.usesVision();
                 LocalAgentCredentials.Profile profile = visual ? models.vision() : models.active();
+                if (visual && profile != null && profile.config.isComputerModel() && attachment.isOriginalPdf()) {
+                    if (attachment.pickedPdf != null) readPickedAttachment(attachment.pickedPdf, false);
+                    else banner("请点「＋」重新选择 PDF，以页面图片发送给电脑模型。", false);
+                    return false;
+                }
                 if (visual && profile == null) {
                     banner(visionUnavailable(models) + "。草稿和附件已保留。", false);
                     return false;
@@ -950,15 +956,19 @@ final class LocalAgentUi {
         try {
             LocalAgentCredentials.Snapshot models = credentials.snapshot();
             LocalAgentCredentials.Profile profile = models.active();
+            LocalAgentCredentials.Profile vision = models.vision();
+            computerVision = vision != null && vision.config.isComputerModel();
             modelButton.setText(profile == null ? "选用模型" : profile.name);
             modelButton.setContentDescription(profile == null ? "选用模型" : "模型设置，" + profile.name + "，" + profile.config.model);
             if (selectedAttachment != null) {
                 boolean visual = selectedAttachment.usesVision();
-                LocalAgentCredentials.Profile recipient = visual ? models.vision() : profile;
+                LocalAgentCredentials.Profile recipient = visual ? vision : profile;
                 String destination = recipient != null
                         ? (visual ? "图片模型 · " : "文字模型 · ") + recipient.name + "（" + recipient.config.model + "）"
                         : visual ? visionUnavailable(models) : "请先选用模型";
                 attachmentLabel.setText(selectedAttachment.description() + "\n" + destination);
+                if (computerVision && selectedAttachment.pickedPdf != null && attachmentRead == null)
+                    readPickedAttachment(selectedAttachment.pickedPdf, false);
             }
             if (transcript.length() == 0 && rows != null) render();
         } catch (Exception error) {
@@ -1279,22 +1289,28 @@ final class LocalAgentUi {
         String owner = attachmentPickerSession;
         attachmentPickerSession = null;
         if (result != android.app.Activity.RESULT_OK || data == null || data.getData() == null || dialog == null || !sessionId.equals(owner)) return true;
+        readPickedAttachment(data.getData(), request == PICK_IMAGE);
+        return true;
+    }
+    private void readPickedAttachment(android.net.Uri uri, boolean imageOnly) {
         if (attachmentRead != null) attachmentRead.cancel();
+        final String owner = sessionId;
+        final boolean computer = computerVision;
         AttachmentRead task = new AttachmentRead();
         attachmentRead = task;
         updateControls();
         banner("正在读取附件…", false);
-        android.net.Uri uri = data.getData();
         task.thread = new Thread(() -> {
             try {
-                LocalAgentAttachment attachment = request == PICK_IMAGE
+                LocalAgentAttachment attachment = imageOnly
                         ? new LocalAgentAttachment("", LocalAgentImage.read(activity, uri, task))
-                        : LocalAgentPickedFile.read(activity, uri, task);
+                        : LocalAgentPickedFile.read(activity, uri, task, computer);
                 activity.syncHandler.post(() -> {
                     if (attachmentRead != task || task.isCancelled() || dialog == null || !sessionId.equals(owner)) return;
                     attachmentRead = null;
                     if (attachment == null) {
-                        banner("整份 PDF 超过当前附件上限，请选择需要发送的页面。", false);
+                        banner(computer ? "请选取要给电脑模型查看的页面（整份直发上限为 8 页、2 MiB 页面图片）。"
+                                : "整份 PDF 超过当前附件上限，请选择需要发送的页面。", false);
                         updateControls();
                         openPdf(uri);
                     } else showAttachment(attachment);
@@ -1310,7 +1326,6 @@ final class LocalAgentUi {
             }
         }, "local-agent-attachment");
         task.thread.start();
-        return true;
     }
     private void pickAttachment(boolean imagesOnly) {
         if (dialog == null || attachmentRead != null) return;

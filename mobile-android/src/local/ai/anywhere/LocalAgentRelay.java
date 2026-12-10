@@ -287,7 +287,9 @@ final class LocalAgentRelay {
         if ("phone_model_busy".equals(code))
             return "电脑模型正在处理另一条请求，请等它完成后重试。";
         if ("phone_model_media_unsupported".equals(code))
-            return "该电脑模型通道只接受文字，请移除图片或改用支持图片的模型。";
+            return "电脑连接器未接收这份图像。请更新该电脑的 AI Anywhere 连接器并确认所选模型支持看图。";
+        if ("phone_model_attachment_limit".equals(code))
+            return "所选页面超过电脑模型的附件上限，请减少页数或缩小图片后重试。";
         if ("phone_model_invalid_request".equals(code))
             return "电脑连接器无法处理本次输入，请缩短对话或精简附件后重试。";
         if ("phone_model_invalid_tools".equals(code))

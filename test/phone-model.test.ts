@@ -47,6 +47,37 @@ test('unlisted models and unsupported image messages never reach the runtime', a
   ] } }), /phone_model_media_unsupported/);
 });
 
+test('phone JPEGs are passed to the selected runtime in page order and never copied into the prompt', async () => {
+  const image = (page: number, size = 12) => {
+    const bytes = Buffer.alloc(size, page);
+    bytes.set([0xff, 0xd8, 0xff]); bytes.set([0xff, 0xd9], size - 2);
+    return 'data:image/jpeg;base64,' + bytes.toString('base64');
+  };
+  const part = (url: string) => ({ type: 'image_url', image_url: { url } });
+  const pages = [image(1, 810_000), image(2, 620_000)];
+  const content = [{ type: 'text', text: 'Read both pages.' }, ...pages.map(part)];
+  const send = (channel: PhoneModel, role: string, parts: object[]) => channel.complete({
+    ...request, payload: { ...payload, messages: [{ role, content: parts }] },
+  });
+  let calls = 0;
+  const channel = new PhoneModel('codex', 'unused', models, async (_bin, _model, prompt, _cwd, _dir, images) => {
+    calls++;
+    assert.deepEqual(images, pages);
+    assert.match(prompt, /Read both pages/);
+    assert.match(prompt, /Attached image 1.*Attached image 2/s);
+    assert.ok(!prompt.includes('base64'));
+    return JSON.stringify({ text: 'Both read.' });
+  });
+  assert.equal((await send(channel, 'user', content)).body.choices[0].message.content, 'Both read.');
+  await assert.rejects(send(channel, 'tool', content), /phone_model_media_unsupported/);
+  for (const url of ['https://host/image.jpg', 'file:///private/image.jpg', 'data:image/jpeg;base64,YWJj']) {
+    await assert.rejects(send(channel, 'user', [part(url)]), /phone_model_media_unsupported/);
+  }
+  await assert.rejects(send(channel, 'user', Array(9).fill(part(image(1)))), /phone_model_attachment_limit/);
+  await assert.rejects(send(channel, 'user', [part(image(1, 2 * 1024 * 1024 + 1))]), /phone_model_attachment_limit/);
+  assert.equal(calls, 1);
+});
+
 test('an unavailable agy cannot silently fall back to a desktop agent', async () => {
   const channel = new PhoneModel('antigravity', 'aia-missing-agy-' + process.pid, models);
   await assert.rejects(channel.complete(request), /phone_model_runtime_unsupported/);

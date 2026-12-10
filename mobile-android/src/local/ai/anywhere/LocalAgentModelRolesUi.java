@@ -26,7 +26,7 @@ final class LocalAgentModelRolesUi {
             failed.setPrimary("重试", () -> { failed.dismiss(); open(saved); }); failed.setSecondary("关闭", failed::dismiss); failed.show(); return;
         }
         DialogUi.Sheet sheet = sheets.create("手机 Agent", "模型分工",
-                "主模型用于普通文字对话；图片与 PDF 使用你选择的分工。这里只引用已经保存的模型配置，不另存密钥、不请求服务。改变分工只影响后续发送，已发任务不变。未保存的模型编辑内容仍会保留。");
+                "选择电脑上的 Codex 或 agy 后，图片和扫描 PDF 也发给这台电脑。其他主模型可使用独立的图片配置。");
         Selection selected = new Selection(state);
         TextView main = activity.popupUi.label(""); main.setContentDescription("主模型分工状态"); sheet.content.addView(main);
         TextView vision = activity.popupUi.label(""); vision.setContentDescription("图片与 PDF 分工状态");
@@ -101,8 +101,9 @@ final class LocalAgentModelRolesUi {
     }
     static String visionLabel(LocalAgentCredentials.Snapshot state, LocalAgentCredentials.VisionMode mode, String id, String mainId) {
         if (mode == LocalAgentCredentials.VisionMode.OFF) return "图片与 PDF：已关闭\n新的图文请求会保留草稿，不会改用主模型。删除专用配置也会进入关闭状态；已发任务不变。";
+        LocalAgentCredentials.Profile main = state.find(mainId);
+        if (main != null && main.config.isComputerModel()) return "图片与扫描 PDF：电脑上的 " + main.name + "\n" + main.config.model;
         if (mode == LocalAgentCredentials.VisionMode.FOLLOW_MAIN) {
-            LocalAgentCredentials.Profile main = state.find(mainId);
             return main == null ? "图片与 PDF：使用主模型，但尚未设置主模型。发送前需先配置。"
                     : "图片与 PDF：使用主模型 · " + main.name + "\n" + main.config.model;
         }

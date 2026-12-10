@@ -63,7 +63,12 @@ final class LocalAgentCredentials {
         }
         Profile active() { return find(activeId); }
         Profile find(String id) { for (Profile p : profiles) if (p.id.equals(id)) return p; return null; }
-        Profile vision() { return visionMode == VisionMode.OFF ? null : visionMode == VisionMode.FOLLOW_MAIN ? active() : find(visionProfileId); }
+        Profile vision() {
+            if (visionMode == VisionMode.OFF) return null;
+            Profile main = active();
+            if (visionMode == VisionMode.FOLLOW_MAIN || main != null && main.config.isComputerModel()) return main;
+            return find(visionProfileId);
+        }
     }
 
     LocalAgentCredentials(Context context) {
