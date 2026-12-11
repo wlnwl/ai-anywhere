@@ -12,6 +12,7 @@ import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarge
 import { ChatOutline, ChatOutlineButton, jumpToChatEntry, useChatOutline } from './chat-outline';
 import { SidebarIcon } from './ui-components';
 import { t } from './i18n';
+import { BotRoomHistory, type BotRoomHistoryProps } from './bot-room-history';
 
 const errors: Record<string, string> = {
   account_login_required: t('请登录团队账号后使用私聊。', 'Sign in to your team account to use private chat.'),
@@ -59,12 +60,15 @@ function mergeTurns(current: DirectTurn[], incoming: DirectTurn[]) {
 export type DirectDraft = { text: string; clientMessageId?: string };
 type ProjectBotChannel = { provider: 'project-bot'; id: string; projectId: string; name: string; source: string };
 type Props = { channel?: DirectChannel | ProjectBotChannel; channelsLoaded: boolean; directoryError?: string; online: boolean; revision: number;
-  request: DirectRequest; onReloadDirectory?(): void; openSidebar?(): void; sidebarToggle?: ReactNode; headerActions?: ReactNode; savedDraft?: DirectDraft };
+  request: DirectRequest; onReloadDirectory?(): void; openSidebar?(): void; sidebarToggle?: ReactNode; headerActions?: ReactNode;
+  savedDraft?: DirectDraft; roomHistory?: BotRoomHistoryProps };
 
-export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle, headerActions, savedDraft }: Props) {
+export default function DirectChat({ channel, channelsLoaded, directoryError, onReloadDirectory, online, revision, request, openSidebar, sidebarToggle, headerActions, savedDraft, roomHistory }: Props) {
   const id = channel?.id;
   const projectId = channel?.provider === 'project-bot' ? channel.projectId : undefined;
-  const sendPlane = useSendPlane(JSON.stringify([projectId, id]));
+  const sendPlane = useSendPlane(JSON.stringify([projectId, id]), projectId ? 'arrow-up' : 'plane');
+  const teamHistory = projectId && roomHistory?.project.id === projectId && roomHistory.botId === id &&
+    roomHistory.project.tasks.some(task => !!task.roomMessageId && task.roomBotId === id) ? roomHistory : undefined;
   const latestFlight = useRef<{ id: string; motion: ReturnType<typeof sendPlane.launch> } | null>(null);
   const showArrival = useCallback((node: HTMLDivElement | null) => {
     if (node) latestFlight.current?.motion.arrive(node);
@@ -240,10 +244,12 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
         {history?.hasMore && <button type="button" className="load-older" disabled={!online || olderBusy} onClick={() => void earlier()}>{t('查看更早的消息', 'Show earlier messages')}</button>}
         {readError && <p className="direct-note" role="alert">{readError} <button disabled={!online} onClick={() => setRefresh(v => v + 1)}>{t('重新读取', 'Reload history')}</button></p>}
         {!history && !readError && <p className="direct-note" role="status">{t('正在读取聊天记录…', 'Loading this conversation…')}</p>}
-        {history?.turns.length === 0 && <div className="empty-conversation direct-empty">
+        {teamHistory && <BotRoomHistory {...teamHistory} />}
+        {history?.turns.length === 0 && !teamHistory && <div className="empty-conversation direct-empty">
           <h2>{t(`与 ${name} 开始直聊`, `Start a chat with ${name}`)}</h2>
           <p>{destination}</p>
         </div>}
+        {teamHistory && !!history?.turns.length && <h2 className="direct-private-heading">{t('直聊记录', 'Direct chat history')}</h2>}
         <div role="log" aria-label={t('直聊记录', 'Direct chat history')} aria-live="polite" className="direct-turns">
           {history?.turns.map(turn => <Fragment key={turn.clientMessageId}>
             <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>

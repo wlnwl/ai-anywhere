@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
 import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
@@ -30,6 +30,7 @@ type RoomProps = {
   online?: boolean;
   busy: boolean;
   canApproveRoomTools?: boolean;
+  canContinueCourt?: boolean;
   viewerId?: string;
   memberName?(id: string): string;
   loadPatch?(taskId: string): Promise<string>;
@@ -70,7 +71,44 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function RoomConversation({ project, space, agents, online = true, busy, canApproveRoomTools = false, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
+function ContinueCourt({ projectId, messageId, dispatchId, disabled, commit }: {
+  projectId: string; messageId: string; dispatchId: string; disabled: boolean; commit: RoomProps['commit'];
+}) {
+  const [open, setOpen] = useState(false);
+  const note = useRef<HTMLTextAreaElement>(null);
+  const androidDiagnostics = useRef<HTMLInputElement>(null);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled) return;
+    const text = note.current?.value.trim();
+    const updated = await commit('collab.room.continueCourt', {
+      projectId, messageId, expectedDispatchId: dispatchId,
+      ...(text && { note: text }),
+      ...(androidDiagnostics.current?.checked && { androidDiagnostics: true }),
+    });
+    if (updated) setOpen(false);
+  }
+
+  return <div className="room-court-continue">
+    {open ? <form aria-label={t('继续原帖', 'Continue in original thread')} onSubmit={submit}>
+      <label>{t('补充已确认的条件（可选）', 'Add confirmed details (optional)')}
+        <textarea ref={note} rows={3} maxLength={2000} autoFocus />
+      </label>
+      <label className="collab-check"><input ref={androidDiagnostics} type="checkbox" />
+        {t('允许只读检查 Android SDK、Java 和 ADB', 'Allow read-only Android SDK, Java, and ADB checks')}
+      </label>
+      <p className="collab-help">{t('授权仅限这一轮的固定只读检查。', 'This grants the predefined read-only checks for this round.')}</p>
+      <div className="collab-approval-actions">
+        <button className="collab-primary" type="submit" disabled={disabled}>{t('继续原帖', 'Continue in original thread')}</button>
+        <button type="button" disabled={disabled} onClick={() => setOpen(false)}>{t('取消', 'Cancel')}</button>
+      </div>
+    </form> : <button type="button" disabled={disabled} onClick={() => setOpen(true)}>
+      {t('继续原帖', 'Continue in original thread')}
+    </button>}
+  </div>;
+}
+
+function RoomConversation({ project, space, agents, online = true, busy, canApproveRoomTools = false, canContinueCourt = false, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const persistentDraft = !!draftKey && !space && isResearchProject(project);
   const [text, setDraftText] = useState(() => {
@@ -508,6 +546,10 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
             name={memberName ?? (id => agents.find(agent => agent.id === id)?.name || id)} busy={busy} commit={commit} loadPatch={loadPatch}
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           const ownMessage = !!viewerId && message.authorId === viewerId;
+          const thread = replies.get(message.id) ?? [];
+          const dispatch = canContinueCourt && courtWorkflow ? thread.filter(task => task.roomCourtStage === 'dispatch').at(-1) : undefined;
+          const canContinue = dispatch && (dispatch.status === 'completed' || dispatch.status === 'failed') &&
+            !thread.some(task => task.status === 'queued' || task.status === 'running' || task.roomParentTaskId || task.roomReturnForTaskId);
           const content = <>{message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
             {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}</>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
@@ -522,8 +564,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               </div> : content}
             </div>
           </div>
-          <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={replies.get(message.id) ?? []} />
-          {replies.get(message.id)?.map((reply, _, thread) => {
+          <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={thread} />
+          {thread.map((reply, index) => {
             const waitingForInputs = reply.status === 'queued' && reply.roomSummaryTaskIds?.some(id =>
               thread.some(task => task.id === id && (task.status === 'queued' || task.status === 'running')));
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
@@ -532,7 +574,12 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
             const caller = parentName && reply.roomCallerName && threeProvincesShortName(parentName) === reply.roomCallerName
               ? parentName : reply.roomCallerName || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
-            return <div key={reply.id} className="room-post room-response" data-assistant-reply="" style={replyStyles.get(roomReplyAuthorId(reply))}
+            const round = reply.roomCourtRun ?? 1;
+            return <Fragment key={reply.id}>
+            {round > 1 && round !== (thread[index - 1]?.roomCourtRun ?? 1) && <p className="room-court-round">
+              {t(`继续原帖 · 第 ${round} 轮`, `Original thread · Round ${round}`)}
+            </p>}
+            <div className="room-post room-response" data-assistant-reply="" style={replyStyles.get(roomReplyAuthorId(reply))}
               tabIndex={reply.result ? 0 : undefined}
               onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
@@ -572,8 +619,10 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                     })}>{decision === 'allow' ? t('允许一次', 'Allow once') : t('拒绝', 'Deny')}</button>)}</div>
                 </div>}
               </div>
-            </div>;
+            </div></Fragment>;
           })}
+          {canContinue && <ContinueCourt key={dispatch.id} projectId={project.id} messageId={message.id}
+            dispatchId={dispatch.id} disabled={busy || !online} commit={commit} />}
         </article>;
         })}
       </div>

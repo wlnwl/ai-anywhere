@@ -98,6 +98,13 @@ test('Bot opens a private chat with isolated drafts, delivery and history, and s
     assert.equal(document.querySelector('.bot-activity-panel'), null);
     assert.match(document.querySelector('.project-bot-chat .conversation-title')!.textContent!, /兵部/);
     assert.ok(document.querySelector('.project-bot-chat + .workspace-dock-region[hidden]'));
+    const shared = () => document.querySelector('.project-bot-chat .direct-room-history')!;
+    assert.match(shared().textContent!, /请核对重连测试/);
+    assert.doesNotMatch(shared().textContent!, /请检查权限|AUDIT_FAILED|UNATTRIBUTED|INTERNAL_/);
+    assert.equal(shared().querySelector('details summary')?.textContent, '执行详情');
+    assert.match(shared().querySelector('details li:last-child')?.textContent ?? '', /已启动测试或检查/);
+    assert.ok(document.querySelector('.project-bot-chat button[aria-label="发送"] [data-send-arrow]'));
+    assert.equal(document.querySelector('.project-bot-chat .direct-empty'), null);
     await type('仅给兵部的草稿');
     await selectBot('刑部');
     assert.equal(field().defaultValue, '');
@@ -127,6 +134,8 @@ test('Bot opens a private chat with isolated drafts, delivery and history, and s
     project = { ...project, tasks: [{ ...first, status: 'completed', result: 'RECONNECT_OK', updatedAt: 1010 }, second, legacy] };
     await render();
     assert.deepEqual(ids(), ['recheck']);
+    assert.match(shared().querySelector('.direct-reply .message.assistant')?.textContent ?? '', /RECONNECT_OK/);
+    assert.doesNotMatch(shared().textContent!, /PRIVATE_REPLY/);
     assert.match(dialog().textContent!, /RECONNECT_OK/);
     assert.match(dialog().textContent!, /当前没有进行中的任务/);
     await click(panelButton('查看原消息'));
@@ -134,6 +143,8 @@ test('Bot opens a private chat with isolated drafts, delivery and history, and s
     assert.ok(document.querySelector('.room-thread[id$="msg-0"]'), 'source opened in its workspace');
     assert.ok(scrolled.some(id => id.endsWith('msg-0')), 'scrolled to this specific message');
     await selectBot('刑部');
+    assert.match(shared().textContent!, /请检查权限.*AUDIT_FAILED/);
+    assert.doesNotMatch(shared().textContent!, /RECONNECT_OK|PRIVATE_REPLY/);
     await openActivity();
     assert.deepEqual(ids(), ['audit']);
     assert.match(dialog().textContent!, /AUDIT_FAILED/);
@@ -153,6 +164,9 @@ test('Bot opens a private chat with isolated drafts, delivery and history, and s
     await render();
     await selectBot('兵部');
     assert.doesNotMatch(document.querySelector('.project-bot-chat [role=log]')!.textContent!, /PRIVATE_REPLY/);
+    await click(shared().querySelector('button'));
+    assert.equal(field(), null);
+    assert.ok(document.querySelector('.room-thread[id$="msg-0"]'));
     await selectBot('刑部');
     assert.equal(field().defaultValue, '');
     await click(document.querySelector('button[aria-label="编辑 兵部"]'));

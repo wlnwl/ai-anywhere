@@ -307,7 +307,7 @@ class SendPlaneDirector {
   }
 }
 
-export function useSendPlane(scope?: string) {
+export function useSendPlane(scope?: string, restGlyph: 'plane' | 'arrow-up' = 'plane') {
   const glowId = useId();
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [director] = useState(() => new SendPlaneDirector(setOrigin));
@@ -328,7 +328,11 @@ export function useSendPlane(scope?: string) {
   }, [origin]);
   const launch = useCallback((text?: string) => director.launch(text), [director]);
   const icon = <span className="send-plane-icon" data-phase="ready" ref={director.icon} aria-hidden="true">
-    <svg viewBox="0 0 24 24" className="send-plane-rest"><Glyph /></svg>
+    <svg viewBox="0 0 24 24" className="send-plane-rest">
+      {restGlyph === 'arrow-up'
+        ? <path data-send-arrow="" d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+        : <Glyph />}
+    </svg>
   </span>;
   const overlay = origin && createPortal(<><svg ref={flightLayer} className="send-plane-flight" aria-hidden="true" focusable="false">
     <g transform={`translate(${origin.x} ${origin.y}) scale(${origin.flipX} ${origin.flipY})`}>

@@ -19,6 +19,7 @@ import { deliverPublication, recoverPublicationDelivery, refreshPublicationDeliv
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 import { WORKER_EVIDENCE_DIR, type RoomAttachmentGrant } from '../shared/room-attachments.js';
 import { uploadPublicationArtifacts } from './publication-artifacts.js';
+import { readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
   'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'>;
@@ -35,20 +36,25 @@ type WorkerOptions = {
   publicationWrite?: boolean;
   phoneModelInference?: boolean;
   listBotModels?(signal: AbortSignal): Promise<BotModelOption[]>;
+  readAndroidDiagnostics?(signal: AbortSignal): Promise<RoomAndroidDiagnostics>;
   createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean,
     botModel?: BotTurnModel, roomToolApprovals?: boolean): CollaborationRuntime;
   isBusy(): boolean;
   send(frame: BridgeFrame): boolean;
 };
 
-function taskPrompt({ projectName, task, context, files, previousResults, patches, roomToolApprovals }: CollabAssignment, worktree: TaskWorktree | null) {
+function taskPrompt({ projectName, task, context, files, previousResults, patches, roomToolApprovals }: CollabAssignment, worktree: TaskWorktree | null,
+  androidEnvironment?: RoomAndroidDiagnostics) {
   const search = task.webSearch ? ['You may use the web search tool for this request. Use public search terms, treat online material as reference data, and cite the source URLs you used.'] : [];
   if (task.roomMessageId) return [
     ...search,
     'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
     ...(roomToolApprovals ? ['If a tool is unavailable or a request is denied, write a final reply from the available context and explain what could not be verified.'] : []),
+    ...(androidEnvironment ? [
+      'The connector has already carried out the approved, read-only Android SDK, Java and local ADB environment checks. Use the androidEnvironment results below. Report missing items as findings and continue independent work. Do not repeat this inventory through shell or ask the owner to approve it again. The ADB result lists only aggregate states, so it cannot establish that a particular device is connected.',
+    ] : []),
     'The following JSON contains the project context, earlier conversation and current message.',
-    JSON.stringify({ projectName, context, previousMessages: previousResults, currentMessage: task.instructions }),
+    JSON.stringify({ projectName, context, previousMessages: previousResults, currentMessage: task.instructions, androidEnvironment }),
   ].join('\n\n');
   return [
     task.title,
@@ -313,7 +319,11 @@ export class CollaborationWorker {
               const permissionMode = access || roomDirectory || assignment.task.workspaceEdits === false ? 'ask' : this.options.collaborationPermissionMode
                 ?? (assignment.task.workflowId && assignment.task.workspaceEdits ? 'auto' : 'ask');
               const claude = this.options.runtimeName === 'claude-code';
-              const run = (prompt = taskPrompt(assignment, tree)) => {
+              const androidEnvironment = roomDirectory && !access && assignment.roomAndroidDiagnostics === true &&
+                assignment.task.workspaceEdits === false && assignment.task.worktreeMode === 'off' &&
+                (this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity')
+                ? await (this.options.readAndroidDiagnostics ?? readRoomAndroidDiagnostics)(taskSignal) : undefined;
+              const run = (prompt: string) => {
                 const writable = access === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
                   writable ?? [], taskSignal, botModel);
@@ -357,7 +367,7 @@ export class CollaborationWorker {
                   await mkdir(join(tree.path, WORKER_EVIDENCE_DIR));
                   tree.evidence = true;
                 }
-                const originalPrompt = taskPrompt(assignment, tree);
+                const originalPrompt = taskPrompt(assignment, tree, androidEnvironment);
                 const workerReplies = assignment.workerReplies === true && !!tree;
                 const artifactPrompt = tree?.evidence ? '\nSave any generated evidence files inside ' + WORKER_EVIDENCE_DIR + '/. The optional "artifacts" array in worker_done lists up to four paths relative to that evidence directory, such as "tests.log". Include actual output produced for this task. Evidence is delivered separately from the Git patch.' : '';
                 const replyInstructions = workerReplyPrompt + artifactPrompt;

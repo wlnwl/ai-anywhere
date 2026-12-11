@@ -636,7 +636,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');
@@ -707,6 +707,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               data = board.taskPatch(payload.projectId, payload.taskId);
             } else if (action === 'collab.replyWorkerEvent') {
               data = board.replyWorkerEvent(payload, meta.account?.accountId ?? meta.device.id);
+              changed = true;
+            } else if (action === 'collab.room.continueCourt') {
+              if (!canApproveRoomTools) throw new Error('account_forbidden');
+              data = board.continueCourt(payload, agentCatalog(payload.projectId), approvedIdentityForRoute);
               changed = true;
             } else if (action === 'collab.room.received') {
               changed = !!meta.account && board.acknowledgeRoomMessages(payload, meta.account.accountId);

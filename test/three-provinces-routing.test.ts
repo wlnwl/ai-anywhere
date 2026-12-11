@@ -4,13 +4,14 @@ import test from 'node:test';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
 import { researchRecipients } from '../mobile-android/engine/research-recipients.js';
 
-function court() {
-  const routes = Array.from({ length: 9 }, (_, index) => 'api:court-' + index);
+function court(prefix = 'api:') {
+  const routes = Array.from({ length: 9 }, (_, index) => prefix + 'court-' + index);
   const agents = routes.map(id => ({ id, name: id, aliases: [], online: true, botModels: [{ id: id + '-model', efforts: ['high'] }] }));
   const identity = (id: string) => 'key:' + id;
   const board = new CollaborationBoard(null, () => [], { agents: () => agents, identityForRoute: identity });
   const { project } = board.edit('collab.createProject', { name: '庭议', roomTemplate: 'three-provinces',
-    coordinatorRouteId: routes[0], workerRouteIds: routes.slice(1) }, identity, agents);
+    coordinatorRouteId: routes[0], workerRouteIds: routes.slice(1),
+    ...(!prefix && { workspacesByRoute: Object.fromEntries(routes.map(route => [route, '/repo'])) }) }, identity, agents);
   const bots = project.bots!;
   const send = (to: string[] = [], text = '梳理项目需求', authorId = 'owner') => board.sendRoomMessage({ projectId: project.id, messageId: randomUUID(),
     text, targetDeviceIds: to }, { id: authorId, name: authorId }, agents, identity).project;
@@ -93,6 +94,47 @@ test('the second review cannot restart the loop or dispatch without approval', (
   assert.ok(report.previousResults.some(text => text.includes('未获准派工')));
   assert.equal(claim(3), null);
   assert.equal(tasks().length, 5);
+});
+
+test('an owner continuation can finish under the original post with a new round and scoped diagnostics', () => {
+  const { board, project, identity, bots, send, claim, finish, agents, tasks } = court('');
+  const message = send().roomMessages![0];
+  finish(1, '原拟案');
+  finish(2, '退回\n现有依据不足。');
+  const earlierDispatch = finish(0, '等待补充现有工具链。').task;
+  const payload = { projectId: project.id, messageId: message.id, expectedDispatchId: earlierDispatch.id,
+    note: '先核查现有 SDK，只读。', androidDiagnostics: true };
+  assert.throws(() => board.continueCourt({ ...payload, expectedDispatchId: randomUUID() }, agents, identity),
+    /collab_room_continue_conflict/);
+  const opened = board.continueCourt(payload, agents, identity).project;
+  assert.deepEqual(opened.roomMessages!.map(row => [row.id, row.text]), [[message.id, message.text]]);
+  assert.deepEqual(opened.tasks.map(t => t.roomCourtRun), [undefined, undefined, undefined, 2, 2, 2]);
+  assert.equal(board.continueCourt(payload, agents, identity).project.tasks.length, 6, 'duplicate resume returns the same round');
+  const current = opened.tasks.at(-1)!;
+  assert.throws(() => board.continueCourt({ ...payload, expectedDispatchId: current.id }, agents, identity),
+    /collab_room_continue_unavailable/);
+  assert.equal(claim(0), null);
+  const draft = finish(1, '新拟案：盘点工具链');
+  assert.equal(draft.roomAndroidDiagnostics, true);
+  assert.match(draft.task.instructions, /先核查现有 SDK/);
+  assert.ok(draft.previousResults.some(row => row.includes('原拟案')));
+  assert.ok(draft.previousResults.some(row => row.includes('等待补充现有工具链')));
+  finish(2, '退回修订\n补充设备状态。');
+  assert.equal(finish(1, '修订：同时核查设备').roomAndroidDiagnostics, true);
+  finish(2, '准行\n可以开展只读核查。');
+  finish(0, bots.slice(3).map(bot => '@[' + bot.id + '] 检查权限内资料').join('\n'));
+  assert.equal(tasks().filter(t => t.roomCourtRun === 2).length, 12, 'a prior round consumes no ministry seats');
+  assert.ok(tasks().every(t => t.roomMessageId === message.id && t.workspaceEdits === false));
+  for (let i = 3; i < 9; i++) {
+    assert.equal(claim(0), null);
+    assert.equal(finish(i, '结果已回报').roomAndroidDiagnostics, true);
+  }
+  const summary = finish(0, '回报已收齐，汇总在原帖。');
+  assert.equal(summary.task.roomReturnForTaskId, current.id);
+  assert.equal(summary.previousResults.length, 6);
+  assert.equal(board.continueCourt(payload, agents, identity).project.tasks.length, 15);
+  assert.throws(() => board.continueCourt({ ...payload, expectedDispatchId: current.id }, agents, identity),
+    /collab_room_continue_unavailable/);
 });
 
 test('a node that went offline before review finishes cannot receive automatic revisions', () => {

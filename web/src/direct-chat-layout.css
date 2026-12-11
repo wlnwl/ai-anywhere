@@ -124,6 +124,16 @@
 .project-bot-chat .conversation-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-bot-chat .project-bot-activity-button { flex: none; white-space: nowrap; font-size: 12px; }
 .project-bot-chat .composer textarea { border: 0; background: transparent; box-shadow: none; }
+.direct-room-history { margin-bottom: 16px; }
+.direct-room-heading, .direct-room-source { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.direct-room-heading { justify-content: space-between; margin-bottom: 14px; }
+.direct-room-heading h2, .direct-private-heading { margin: 0; color: var(--appearance-muted); font-size: 13px; font-weight: 600; }
+.direct-private-heading { margin-bottom: 14px; }
+.direct-room-thread + .direct-room-thread { border-top: 1px solid var(--workspace-border); padding-top: 14px; }
+.direct-room-source button { min-height: 24px; padding: 0 5px; background: transparent; color: var(--appearance-accent); font-size: 11px; }
+.direct-room-thread .room-reply-progress { max-width: 100%; overflow-wrap: anywhere; }
+.direct-room-thread .message.user > :first-child { margin-top: 0; }
+.direct-room-thread .message.user > :last-child { margin-bottom: 0; }
 .codex-chat-shell .composer textarea {
   padding: 1px 2px;
   min-height: 36px;
@@ -150,6 +160,7 @@
   box-shadow: none;
 }
 .codex-chat-shell .dm-composer-toolbar .send-button:disabled { opacity: .45; }
+.project-bot-chat .dm-composer-toolbar .send-button { border-radius: 50%; }
 .dm-composer-toolbar .send-button svg { width: 16px; height: 16px; }
 .dm-composer-toolbar .attach-button, .dm-shortcuts summary {
   display: grid;

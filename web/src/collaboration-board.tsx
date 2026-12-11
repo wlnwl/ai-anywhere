@@ -67,6 +67,8 @@ function errorLabel(err: unknown) {
   if (code === 'collab_workspace_not_found') return t('此工作区已不可用，请返回项目聊天室。', 'This workspace is unavailable. Return to the project room.');
   if (code === 'collab_workspace_create_conflict') return t('工作区已存在，请从侧栏打开。', 'This workspace already exists. Open it from the sidebar.');
   if (code === 'collab_room_message_conflict') return t('消息标识已被使用，请刷新后重试。', 'This message ID is already in use. Refresh and try again.');
+  if (code === 'collab_room_continue_conflict') return t('这条原帖的轮次已变更，请刷新后查看最新进度。', 'This discussion has advanced. Refresh to see its current round.');
+  if (code === 'collab_room_continue_unavailable') return t('这条原帖当前无法继续，请查看最新派工和回报。', 'This discussion cannot be continued now. Check its assignments and replies.');
   if (code === 'collab_workspace_absolute_required') return t('请输入执行设备上的绝对路径。', 'Enter an absolute path on the worker.');
   if (code === 'collab_workspace_binding_changed') return t('执行节点的项目目录已变更，请刷新后重新选择。', 'The bound project directory changed. Refresh and choose the runtime again.');
   if (code === 'collab_invalid_room_template') return t('当前中继无法创建此聊天室模板。', 'This relay cannot create the selected room template.');
@@ -88,7 +90,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_file_missing') return t('此任务的共享文件已被移除。', 'A shared file for this task was removed.');
   if (code === 'collab_approval_expired') return t('这次审批请求已失效，请查看任务的最新状态。', 'This approval request expired. Check the latest task status.');
   if (code === 'collab_approval_decided') return t('其他设备已经处理了这次审批。', 'Another device already decided this request.');
-  if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候再发送。', 'Several replies are still pending. Please send again shortly.');
+  if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候重试。', 'Several replies are still pending. Retry in a moment.');
   if (code === 'collab_court_offices_unavailable') return t('请在项目设置中检查中书省、门下省是否已启用，并确认它们的 Agent 通道在线后再发送。', 'Check that the Secretariat and Chancellery are enabled in project settings and that their agent channels are online, then send again.');
   if (code === 'collab_room_invalid_targets' || code === 'collab_unknown_target') return t('邀请的 Agent 已变更，请重新选择。', 'Invited agents have changed. Select their names again.');
   if (code === 'collab_mention_ambiguous') return t('多个项目成员使用这个名称。请从 @ 候选列表选择具体成员。', 'Several project members use this name. Choose a member from the @ suggestions.');
@@ -107,6 +109,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
   const [canApproveRoomTools, setCanApproveRoomTools] = useState(false);
+  const [canContinueCourt, setCanContinueCourt] = useState(false);
   const [coordinatorRoomTemplate, setCoordinatorRoomTemplate] = useState(false);
   const [threeProvincesRoomTemplate, setThreeProvincesRoomTemplate] = useState(false);
   const [initialSelection] = useState(() => initialWorkspaceSelection(window.location?.search || '', !!researchPanel));
@@ -179,7 +182,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; canContinueCourt?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
       if (current) {
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
@@ -190,6 +193,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
         setNativeWorkspace(response.nativeWorkspace);
         setCanManageChannels(response.canManageChannels === true);
         setCanApproveRoomTools(response.canApproveRoomTools === true);
+        setCanContinueCourt(response.canContinueCourt === true);
         setReadError('');
       }
     }).catch(error => { if (current) setReadError(errorLabel(error)); });
@@ -318,7 +322,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
               messageOpened={() => setRoomJump(undefined)} createWorkspace={() => setCreatingWorkspace(true)} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
-              channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} canApproveRoomTools={canApproveRoomTools} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
+              channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
         {creatingWorkspace && project && <Suspense fallback={null}><CreateWorkspaceDialog projects={projects} initialProjectId={project.id} catalog={catalog}
           busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} /></Suspense>}
       </>}
@@ -360,7 +364,7 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, canApproveRoomTools, refresh, connectAgent, connectPersonal }: Devices & {
+function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, canApproveRoomTools, canContinueCourt, refresh, connectAgent, connectPersonal }: Devices & {
   researchPanel?: ResearchPanel;
   hostRequest?: HostRequest;
   flowOwner: boolean;
@@ -371,6 +375,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
   directRevisions?: Record<string, number>; relayOnline: boolean;
   channels: Channel[]; botArkMode: BotArkMode; botArkNodes?: BotArkNodes; catalog: CatalogEntry[]; canManageChannels: boolean; refresh: () => void; connectAgent: () => void; connectPersonal: () => void;
   canApproveRoomTools: boolean;
+  canContinueCourt: boolean;
 }) {
   const [runId, setRunId] = useState(() => new URLSearchParams(window.location?.search).get('run') || '');
   const [runExecution, setRunExecution] = useState(() => new URLSearchParams(window.location?.search).get('run-view') === 'execution');
@@ -571,6 +576,13 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     setRequestedMention({ id });
   }
 
+  function openBotRoomMessage(id: string) {
+    const message = project.roomMessages?.find(item => item.id === id);
+    if (!message) return;
+    setChatBotId(undefined);
+    openSpace(message.workspaceId ?? '', id);
+  }
+
   useEffect(() => {
     if (requestedMessage) selectTab('room');
   }, [requestedMessage]);
@@ -621,16 +633,12 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     {chatBot && showBotActivity && <Suspense fallback={null}><BotActivityPanel key={chatBot.id} project={project} bot={chatBot}
       runtimeName={name(chatBot.routeId)} runtimeLabel={name} onClose={() => setShowBotActivity(false)}
       onMention={chatBots.some(bot => bot.id === chatBot.id) ? () => mentionAgent(chatBot.id) : undefined}
-      onOpenMessage={id => {
-        const message = project.roomMessages?.find(item => item.id === id);
-        if (!message) return;
-        setChatBotId(undefined);
-        openSpace(message.workspaceId ?? '', id);
-      }} /></Suspense>}
+      onOpenMessage={openBotRoomMessage} /></Suspense>}
     {chatBot && <div className="workspace-dock-region codex-chat-shell project-bot-chat">
       <Suspense fallback={<p role="status">{t('正在打开直聊…', 'Opening chat…')}</p>}>
         <DirectChat key={chatBot.id} channel={{ provider: 'project-bot', projectId: project.id, id: chatBot.id, name: chatBot.name,
           source: [name(chatBot.routeId), chatBot.model].filter(Boolean).join(' · ') }} savedDraft={botDrafts.current.get(chatBot.id)}
+          roomHistory={{ project, botId: chatBot.id, canApproveRoomTools, onOpenMessage: openBotRoomMessage }}
           online={relayOnline} channelsLoaded revision={directRevisions?.['project-bot:' + project.id + ':' + chatBot.id] ?? 0} request={request}
           sidebarToggle={<button type="button" className="icon-button" onClick={() => selectTab('room')} title={t('返回项目聊天室', 'Return to project chat')}
             aria-label={t('返回项目聊天室', 'Return to project chat')}>←</button>}
@@ -655,7 +663,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
               <button type="button" onClick={connectAgent}>{t('连接执行设备', 'Connect a worker')}</button></div>
           </section>}
         room={<div className="workspace-room-pane">
-          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} canApproveRoomTools={canApproveRoomTools} commit={commitRoom}
+          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} commit={commitRoom}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
             openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention} requestedMessage={requestedMessage} messageOpened={messageOpened}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />

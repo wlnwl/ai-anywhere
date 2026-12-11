@@ -160,6 +160,14 @@
 .room-post-body { min-width: 0; }
 .room-tool-approval { min-width: 0; }
 .room-tool-approval pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.room-court-continue, .room-court-round { margin: 10px 0 0 clamp(8px, 3vw, 40px); }
+.room-court-round { color: var(--workspace-muted); font-size: 12px; }
+.room-court-continue form {
+  width: min(100%, 52ch); padding: 10px; border: 1px solid var(--workspace-border);
+  border-radius: 9px; background: var(--workspace-field);
+}
+.room-court-continue label { display: block; font-size: 12px; }
+.room-court-continue textarea { width: 100%; margin-block: 6px 9px; resize: vertical; }
 .room-post-outgoing {
   width: fit-content;
   max-width: min(92%, 80ch);

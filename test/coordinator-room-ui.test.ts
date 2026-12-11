@@ -42,9 +42,10 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
   let courtSupported = false;
   let createdTeam = team;
   let canManage = false;
+  let canContinueCourt = false;
   const request = async <T,>(action: string, payload: Record<string, unknown>) => {
     if (action === 'collab.list') return { projects, coordinatorRoomTemplate: supported, threeProvincesRoomTemplate: courtSupported,
-      canManageChannels: canManage, agentCatalog: catalog, viewerId: 'user' } as T;
+      canManageChannels: canManage, canContinueCourt, agentCatalog: catalog, viewerId: 'user' } as T;
     if (action === 'collab.files.list') return { files: [] } as T;
     writes.push({ action, payload });
     if (action === 'collab.createProject' && writes.length === 1) throw Error('request_timeout');
@@ -53,6 +54,12 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
       return { project: createdTeam } as T;
     }
     if (action === 'collab.room.send' && payload.projectId === 'court') throw Error('collab_court_offices_unavailable');
+    if (action === 'collab.room.continueCourt') {
+      const prior = createdTeam.tasks.find(task => task.id === payload.expectedDispatchId)!;
+      createdTeam.tasks = [...createdTeam.tasks, { ...prior, id: 'resumed-draft', roomCourtStage: 'draft', roomCourtRun: 2,
+        status: 'queued', roomSummaryTaskIds: undefined, result: '' }];
+      return { project: createdTeam } as T;
+    }
     if (action === 'collab.configureCoordinator') {
       team.coordinatorId = payload.coordinatorId as string || undefined;
       team.roomResponderIds = [team.coordinatorId ?? 'lead'];
@@ -232,5 +239,30 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.equal(document.querySelectorAll('.room-thread').length, 1);
     assert.deepEqual([...document.querySelectorAll('.room-role')].map(el => el.textContent), ['起草', '复核', '调度', '修订', '复审']);
     assert.match(element('.room-history').textContent!, /等待中书省修订稿/);
+
+    canContinueCourt = true;
+    await open(true);
+    assert.equal(document.querySelector('.room-court-continue'), null);
+    createdTeam.tasks.forEach(task => { task.status = 'completed'; });
+    canContinueCourt = false;
+    await open(false);
+    assert.equal(document.querySelector('.room-court-continue'), null);
+
+    canContinueCourt = true;
+    await open(true);
+    assert.equal(element('.room-court-continue button').textContent, '继续原帖');
+    await click('.room-court-continue button');
+    const checkbox = element<HTMLInputElement>('.room-court-continue input[type="checkbox"]');
+    assert.equal(Boolean(checkbox.checked), false);
+    checkbox.checked = true;
+    element<HTMLTextAreaElement>('.room-court-continue textarea').value = '  只接续已经确认的并行线 A  ';
+    await submit('.room-court-continue form');
+    assert.deepEqual(writes.at(-1), { action: 'collab.room.continueCourt', payload: {
+      projectId: 'court', messageId: 'post', expectedDispatchId: 'dispatch',
+      note: '只接续已经确认的并行线 A', androidDiagnostics: true,
+    } });
+    assert.equal(document.querySelectorAll('.room-thread').length, 1);
+    assert.match(element('.room-thread .room-court-round').textContent!, /第 2 轮/);
+    assert.equal(document.querySelector('.room-court-continue'), null);
   } finally { await act(async () => root.unmount()); }
 });

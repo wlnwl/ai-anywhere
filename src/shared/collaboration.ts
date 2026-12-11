@@ -101,6 +101,9 @@ export type CollabTask = {
   roomWorkerBotIds?: string[];
   roomCourtStage?: 'draft' | 'review' | 'dispatch';
   roomCourtRevision?: true;
+  roomCourtRun?: number;
+  roomCourtPreviousDispatchId?: string;
+  roomAndroidDiagnostics?: true;
   roomSummaryTaskIds?: string[];
   roomDispatchIssue?: 'collab_room_busy' | 'collab_room_worker_unavailable' | 'collab_room_invalid_assignment' | 'collab_room_revision_unavailable';
   botModel?: string;
@@ -179,6 +182,7 @@ export type CollabAssignment = {
   task: CollabTask;
   claimId: string;
   roomToolApprovals?: true;
+  roomAndroidDiagnostics?: true;
   largePatchesSupported?: boolean;
   allowConflictResolution?: true;
   workerReplies?: true;

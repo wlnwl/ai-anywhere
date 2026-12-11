@@ -93,6 +93,26 @@ function roomSize(project: CollabProject, replies: CollabTask[]) {
     replies.filter(task => task.status === 'queued' || task.status === 'running').length * RESULT_BYTES;
 }
 
+function prepareCourtOffices(dispatch: CollabTask, court: NonNullable<CollabProject['coordinatorRoom']>,
+  members: ReturnType<typeof roomTargets>, authorName: string) {
+  const draftBot = members.find(bot => bot.id === court.draftBotId && bot.online !== false);
+  const reviewBot = members.find(bot => bot.id === court.reviewBotId && bot.online !== false);
+  if (!draftBot || !reviewBot) throw new Error('collab_court_offices_unavailable');
+  const draft = roomTask(dispatch.roomMessageId!, authorName, draftBot, dispatch.instructions, false);
+  const review = roomTask(dispatch.roomMessageId!, authorName, reviewBot, dispatch.instructions, false);
+  for (const office of [draft, review]) {
+    office.roomCourtRun = dispatch.roomCourtRun;
+    office.roomAndroidDiagnostics = dispatch.roomAndroidDiagnostics;
+  }
+  draft.roomCourtStage = 'draft';
+  review.roomCourtStage = 'review';
+  review.roomSummaryTaskIds = [draft.id];
+  dispatch.roomCourtStage = 'dispatch';
+  dispatch.roomSummaryTaskIds = [draft.id, review.id];
+  dispatch.roomWorkerBotIds = dispatch.roomWorkerBotIds!.filter(id => id !== draftBot.id && id !== reviewBot.id);
+  return [draft, review];
+}
+
 function hasCourtDraft(draft?: CollabTask): draft is CollabTask {
   return draft?.status === 'completed' && !!draft.result.trim() && draft.result.trim() !== 'Task finished without a final message.';
 }
@@ -958,7 +978,8 @@ export class CollaborationBoard {
   private roomPeers(state: BoardState, project: CollabProject, source: CollabTask) {
     if (!this.roomDirectory || !source.roomMessageId || source.roomReturnForTaskId || source.botBindingRevoked) return;
     if (source.roomCourtStage && (source.roomCourtStage !== 'dispatch' || !courtApproved(project, source))) return;
-    const turns = project.tasks.filter(task => task.roomMessageId === source.roomMessageId);
+    const turns = project.tasks.filter(task => task.roomMessageId === source.roomMessageId &&
+      (task.roomCourtRun ?? 1) === (source.roomCourtRun ?? 1));
     const parent = turns.find(task => task.id === source.roomParentTaskId);
     // A template worker reports through the batch summary, even when its reply contains mentions.
     if (parent?.roomWorkerBotIds) return;
@@ -1091,24 +1112,56 @@ export class CollaborationBoard {
         if (task.scope === templateRoles.workers[0].instructions) task.scope = templateRoles.lead.instructions;
         const room = project.coordinatorRoom!;
         if (room.template === 'three-provinces' && agent.id === room.leadBotId) {
-          const draftBot = members.find(bot => bot.id === room.draftBotId && bot.online !== false);
-          const reviewBot = members.find(bot => bot.id === room.reviewBotId && bot.online !== false);
-          if (!draftBot || !reviewBot) throw new Error('collab_court_offices_unavailable');
-          const draft = roomTask(id, author.name, draftBot, text, false);
-          const review = roomTask(id, author.name, reviewBot, text, false);
-          draft.roomCourtStage = 'draft';
-          review.roomCourtStage = 'review';
-          review.roomSummaryTaskIds = [draft.id];
-          task.roomCourtStage = 'dispatch';
-          task.roomSummaryTaskIds = [draft.id, review.id];
-          task.roomWorkerBotIds = team.workerBotIds.filter(id => id !== draftBot.id && id !== reviewBot.id);
-          project.tasks.push(draft, review);
+          project.tasks.push(...prepareCourtOffices(task, room, members, author.name));
         }
       }
       project.tasks.push(task);
     }
 
     this.trimRoom(state,project,id);
+    this.commit(state);
+    return { project };
+  }
+
+  continueCourt(payload: Payload, agents: readonly AgentMentionTarget[], identityForRoute: RoomDirectory['identityForRoute']) {
+    const state = structuredClone(this.state);
+    const project = getProject(state, payload.projectId);
+    const message = project.roomMessages?.find(row => row.id === payload.messageId && !row.workspaceId && !row.publicationId);
+    const court = project.coordinatorRoom;
+    const team = effectiveCoordinatorRoom(project);
+    if (!message || court?.template !== 'three-provinces' || !team || team.leadId !== court.leadBotId)
+      throw new Error('collab_room_continue_unavailable');
+
+    const turns = project.tasks.filter(task => task.roomMessageId === message.id);
+    const prior = turns.filter(task => task.roomCourtStage === 'dispatch').at(-1);
+    if (!prior) throw new Error('collab_room_continue_unavailable');
+    const expectedDispatchId = textField(payload.expectedDispatchId, 36);
+    if (prior.roomCourtPreviousDispatchId === expectedDispatchId) return { project };
+    if (prior.id !== expectedDispatchId) throw new Error('collab_room_continue_conflict');
+    if ((prior.status !== 'completed' && prior.status !== 'failed') ||
+        turns.some(task => task.status === 'queued' || task.status === 'running' || task.roomParentTaskId || task.roomReturnForTaskId)) {
+      throw new Error('collab_room_continue_unavailable');
+    }
+
+    const note = payload.note === undefined ? '' : textField(payload.note, 2000, true);
+    if (payload.androidDiagnostics !== undefined && typeof payload.androidDiagnostics !== 'boolean')
+      throw new Error('collab_room_continue_unavailable');
+    const members = roomTargets(project, state.bindings[project.id], agents, identityForRoute);
+    const lead = members.find(agent => agent.id === team.leadId && agent.online !== false);
+    if (!lead) throw new Error('collab_court_offices_unavailable');
+    const instructions = [message.text, '继续此原帖。保留已确认条件和原先范围。先安排在现有权限内能完成的部分，将未完成的依赖作为回报，只有阻塞全部可开展工作时才带回用户决定。',
+      note && '管理员本次补充：\n' + note].filter(Boolean).join('\n\n');
+    const dispatch = roomTask(message.id, message.authorName, lead, instructions, false);
+    dispatch.roomCourtRun = (prior.roomCourtRun ?? 1) + 1;
+    dispatch.roomCourtPreviousDispatchId = prior.id;
+    if (payload.androidDiagnostics === true) dispatch.roomAndroidDiagnostics = true;
+    dispatch.roomWorkerBotIds = team.workerBotIds;
+    const [draft, review] = prepareCourtOffices(dispatch, court, members, message.authorName);
+    draft.roomSummaryTaskIds = [...(prior.roomSummaryTaskIds ?? []), prior.id];
+    project.tasks.push(draft, review, dispatch);
+    const replies = project.tasks.filter(task => task.roomMessageId);
+    if (roomSize(project, replies) > ROOM_BYTES || this.boardSize(state) > MAX_FRAME_BYTES * 0.9)
+      throw new Error('collab_room_busy');
     this.commit(state);
     return { project };
   }
@@ -1818,6 +1871,7 @@ export class CollaborationBoard {
     }
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
       ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
+      ...(task.roomAndroidDiagnostics && !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
       ...(workerArtifacts && { workerArtifacts: true }), context: project.context, task: assignedTask, claimId, files, ...(patches.length ? { patches } : {}),
       ...(review && { review }), ...(resumeWorktree && { resumeWorktree }), previousResults: previous };
     if (Buffer.byteLength(JSON.stringify(assignment)) + 256 > MAX_FRAME_BYTES) {
@@ -2132,6 +2186,8 @@ export class CollaborationBoard {
           const peer = targets.get(target);
           if (!peer || request.length > COLLAB_ROOM_MAX_TEXT) continue;
           const child = roomTask(task.roomMessageId, task.roomAgentName!, peer, request, !!task.webSearch);
+          child.roomCourtRun = task.roomCourtRun;
+          child.roomAndroidDiagnostics = task.roomAndroidDiagnostics;
           if (task.roomWorkerBotIds && child.scope === templateRoles.lead.instructions) child.scope = templateRoles.workers[0].instructions;
           child.roomParentTaskId = task.id;
           child.roomCallerName = task.roomAgentName;
@@ -2156,6 +2212,8 @@ export class CollaborationBoard {
           const summary = roomTask(task.roomMessageId, task.roomAgentName!, lead,
             '所有已派分工均有回执。请根据每位执行者的状态和结果，按用户的语言汇总原任务的交付、失败和待办。本回合是最终回复。\n\n' + task.instructions, false);
           useCallerSnapshot(summary, task);
+          summary.roomCourtRun = task.roomCourtRun;
+          summary.roomAndroidDiagnostics = task.roomAndroidDiagnostics;
           summary.roomSummaryTaskIds = children.map(child => child.id);
           summary.roomReturnForTaskId = task.id;
           // Reserve this seat atomically with all assignments; the claim waits for every receipt.

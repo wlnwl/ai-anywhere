@@ -12,6 +12,18 @@ type HostContext = { clientDeviceId: string; projectId: string; root: string; wo
 type FrameRecord = { id: string; width: number; height: number; updated: number };
 type Adb = (args: string[]) => Promise<Buffer>;
 
+export function parseAndroidDevices(output: string) {
+  return output.split(/\r?\n/).flatMap((line) => {
+    const match = /^(\S+)\s+(device|offline|unauthorized|recovery|sideload|bootloader)(?:\s+(.*))?$/u.exec(line.trim());
+    if (!match || !serialPattern.test(match[1])) return [];
+    return [{
+      serial: match[1],
+      state: match[2],
+      model: match[3]?.match(/(?:^|\s)model:(\S+)/)?.[1]?.replaceAll('_', ' ') || '',
+    } satisfies AndroidDevice];
+  });
+}
+
 function defaultAdb() {
   const name = process.platform === 'win32' ? 'adb.exe' : 'adb';
   const roots = [
@@ -46,22 +58,7 @@ export function createAndroidDevices({ stateDir, adb = defaultAdb() }: { stateDi
     } catch {
       throw new Error('android_adb_unavailable');
     }
-    return output
-      .toString('utf8')
-      .split(/\r?\n/)
-      .flatMap((line) => {
-        const m = /^(\S+)\s+(device|offline|unauthorized|recovery|sideload|bootloader)(?:\s+(.*))?$/u.exec(
-          line.trim(),
-        );
-        if (!m || !serialPattern.test(m[1])) return [];
-        return [
-          {
-            serial: m[1],
-            state: m[2],
-            model: m[3]?.match(/(?:^|\s)model:(\S+)/)?.[1]?.replaceAll('_', ' ') || '',
-          } satisfies AndroidDevice,
-        ];
-      });
+    return parseAndroidDevices(output.toString('utf8'));
   }
   async function dispatch(action: string, payload: Record<string, unknown>, scope: HostContext) {
     const granted = hasOperatorGrant(stateDir, 'android', scope.clientDeviceId);

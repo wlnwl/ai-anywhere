@@ -526,6 +526,49 @@ test('room replies use a disposable directory and deny ordinary approvals even o
 });
 
 for (const runtimeName of ['codex', 'antigravity'] as const) {
+  test(`approved Android inventory reaches only the tagged ${runtimeName} room continuation`, async () => {
+    let probes = 0;
+    let finished = 0;
+    const runtimes: Runtime[] = [];
+    const worker = new CollaborationWorker({
+      runtimeName, allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], isBusy: () => false,
+      async readAndroidDiagnostics() {
+        probes++;
+        return { sdk: null, java: { configuredHome: null, javaOnPath: true, pathJavaVersion: '21.0.4', installedJdkVersions: ['21.0.4'] },
+          adb: { status: 'available', devices: 1, states: { device: 1 } } };
+      },
+      createRuntime() {
+        const runtime = new Runtime(emit => {
+          emit('turn.final', { text: 'Checked' });
+          emit('turn.ended', { reason: 'completed' });
+        });
+        runtimes.push(runtime);
+        return runtime;
+      },
+      send(frame) {
+        let data = {};
+        if (frame.action === 'collab.claim') {
+          const job = assignment('room-diagnostics-' + finished, process.cwd());
+          Object.assign(job.task, { roomMessageId: 'original', workspaceEdits: false, worktreeMode: 'off' });
+          job.roomToolApprovals = true;
+          if (finished === 0) job.roomAndroidDiagnostics = true;
+          data = { assignment: job };
+        }
+        if (frame.action === 'collab.finish') finished++;
+        queueMicrotask(() => {
+          worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true, data });
+          if (finished === 2) worker.close();
+        });
+        return true;
+      },
+    });
+    await worker.run();
+    assert.equal(probes, 1);
+    assert.match(runtimes[0].inputs[0].text, /"pathJavaVersion":"21.0.4"/);
+    assert.match(runtimes[0].inputs[0].text, /Do not repeat this inventory through shell/);
+    assert.doesNotMatch(runtimes[1].inputs[0].text, /androidEnvironment/);
+  });
+
   test(`room tool decisions return to the ${runtimeName} request and empty turns fail`, async () => {
     const cases = [
       { decision: 'allow', answer: 'Reference found', reason: 'completed', status: 'completed', result: 'Reference found' },

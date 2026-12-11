@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { elapsedLabel } from './live-activity';
 import type { CollabTask, RoomReplyMilestone } from '../../src/shared/collaboration';
 import { roomReplyAuthorId } from '../../src/shared/room-reply-palette';
@@ -39,8 +39,8 @@ function label(kind: RoomReplyMilestone) {
   }
 }
 
-export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTools }: {
-  task: CollabTask; sentAt: number; clientSentAt?: number; canApproveRoomTools?: boolean;
+export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTools, detailLabel, children }: {
+  task: CollabTask; sentAt: number; clientSentAt?: number; canApproveRoomTools?: boolean; detailLabel?: string; children?: ReactNode;
 }) {
   const progress = task.roomProgress;
   const ended = ['completed', 'failed', 'cancelled'].includes(task.status);
@@ -69,7 +69,8 @@ export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTo
     setExpanded(event.currentTarget.open);
     if (event.currentTarget.open) setNow(Date.now());
   }}>
-    <summary>{ended && task.status !== 'cancelled' ? t('查看回复耗时', 'Reply timing') : status}</summary>
+    <summary>{detailLabel ?? (ended && task.status !== 'cancelled' ? t('查看回复耗时', 'Reply timing') : status)}</summary>
+    {children}
     {expanded && !ended && <p>{t('距发送', 'Time since sending')} {elapsedLabel(sentAt, now)}</p>}
     <ol>{clientSentAt && <li><span>{t('发送设备时间', 'Sent on device')}</span>
       <time dateTime={new Date(clientSentAt).toISOString()}>{clock.format(clientSentAt)}</time></li>}
