@@ -61,6 +61,11 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
       return { project: createdTeam } as T;
     }
     if (action === 'collab.configureCoordinator') {
+      if (payload.projectId === 'court') {
+        createdTeam.coordinatorRoom = { ...createdTeam.coordinatorRoom!, managed: payload.managed === true,
+          managedWorkspace: payload.managedWorkspace as string | undefined };
+        return { project: createdTeam } as T;
+      }
       team.coordinatorId = payload.coordinatorId as string || undefined;
       team.roomResponderIds = [team.coordinatorId ?? 'lead'];
     }
@@ -146,6 +151,7 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     address.searchParams.set('section', 'settings');
     await open(true);
     const picker = () => element<HTMLSelectElement>('dialog[open] select[name=projectCoordinatorId]');
+    assert.equal(document.querySelector('[name=managed]'), null);
     assert.deepEqual([...picker().querySelectorAll('optgroup')].map(group => group.label || group.getAttribute('label')), ['项目 Bot', 'Agent']);
     assert.deepEqual([...picker().querySelectorAll('option')].map(option => option.value), ['', 'lead', 'worker', 'second', 'pc', 'api:test']);
     for (const id of ['worker', 'pc', '']) {
@@ -264,5 +270,95 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.equal(document.querySelectorAll('.room-thread').length, 1);
     assert.match(element('.room-thread .room-court-round').textContent!, /第 2 轮/);
     assert.equal(document.querySelector('.room-court-continue'), null);
+
+    // Managed mode is opt-in, scoped to the team owner, and does not change the selected lead.
+    address.search = '?project=court&section=settings';
+    await open(false);
+    assert.equal(document.querySelector('[name=managed]'), null);
+    await open(true);
+    const management = 'section[aria-label="总指挥托管模式"]';
+    const toggle = async (enabled: boolean) => {
+      const check = element<HTMLInputElement>('input[name=managed]');
+      check.checked = enabled;
+      await act(async () => check.click());
+    };
+    assert.match(element(management).textContent!, /已关闭/);
+    assert.equal(document.querySelector('input[name=managedWorkspace]'), null);
+    await toggle(true);
+    const directory = element<HTMLInputElement>('input[name=managedWorkspace]');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(directory, '  D:/dev/NeXtep  ');
+    await act(async () => { directory.dispatchEvent(new window.Event('input', { bubbles: true })); });
+    await click(management + ' button');
+    assert.deepEqual(writes.at(-1), { action: 'collab.configureCoordinator', payload: {
+      projectId: 'court', coordinatorId: lead.id, managed: true, managedWorkspace: 'D:/dev/NeXtep',
+    } });
+    assert.match(element(management).textContent!, /已开启/);
+    address.search = '?project=court&section=room';
+    canContinueCourt = false;
+    await open(false);
+    assert.match(element('.room-targets-label').textContent!, /仅聊天/);
+    canContinueCourt = true;
+    createdTeam.tasks = createdTeam.tasks.filter(task => task.id !== 'resumed-draft');
+    await open(true);
+    assert.match(element('.room-targets-label').textContent!, /总指挥托管/);
+    await click('.room-court-continue button');
+    assert.match(element('.room-court-continue form').textContent!, /本轮由总指挥托管/);
+    assert.equal(document.querySelector('.room-court-continue input[type=checkbox]'), null);
+    await submit('.room-court-continue form');
+    assert.deepEqual(writes.at(-1), { action: 'collab.room.continueCourt', payload: {
+      projectId: 'court', messageId: 'post', expectedDispatchId: 'dispatch',
+    } });
+    createdTeam.tasks.at(-1)!.status = 'completed';
+    const managedTask = { ...task, roomCourtRun: 2, roomParentTaskId: 'dispatch2', status: 'running' as const };
+    createdTeam.tasks.push({ ...task, id: 'dispatch2', roomCourtStage: 'dispatch', roomCourtRun: 2, status: 'completed',
+      roomManaged: { phase: 'office', attempt: 1, verdict: 'blocked', reason: '尚书省未返回有效分工' } });
+    await open(true);
+    assert.match(element('.room-thread .collab-error').textContent!, /托管受阻 · 尚书省未返回有效分工/);
+    createdTeam.tasks.at(-1)!.roomManaged = { phase: 'office', attempt: 1 };
+    createdTeam.tasks.push({ ...managedTask, id: 'build', roomAgentName: '工部', roomManaged: { phase: 'work', attempt: 1 } });
+    await open(true);
+    const receipt = () => element('.room-thread .room-thread-receipt').textContent!;
+    assert.match(receipt(), /正在执行.*0\/1/);
+    createdTeam.tasks.at(-1)!.roomManaged!.reconnectingAt = 10;
+    await open(true);
+    assert.match(receipt(), /等待自动恢复/);
+    assert.match(element('.room-thread').textContent!, /连接中断，等待自动恢复/);
+    createdTeam.tasks.at(-1)!.status = 'completed';
+    createdTeam.tasks.push({ ...managedTask, id: 'verify', roomManaged: { phase: 'acceptance', attempt: 1 },
+      roomSummaryTaskIds: ['build'], instructions: 'internal-check-prompt' });
+    await open(true);
+    assert.match(receipt(), /正在自动验收.*1\/1/);
+    assert.equal([...document.querySelectorAll('.room-role')].at(-1)?.textContent, '自动验收');
+    assert.doesNotMatch(element('.room-thread').textContent!, /internal-check-prompt/);
+    assert.doesNotMatch(element('.room-thread').textContent!, /等待自动恢复/);
+    createdTeam.tasks.at(-1)!.status = 'completed';
+    createdTeam.tasks.at(-1)!.result = '验收通过\n声称已完成';
+    createdTeam.tasks.at(-1)!.roomManaged = { phase: 'acceptance', attempt: 1, verdict: 'rework', reason: '缺少安装记录' };
+    createdTeam.tasks.push({ ...managedTask, id: 'redo', roomManaged: { phase: 'work', attempt: 2 } });
+    await open(true);
+    assert.match(receipt(), /正在返工/);
+    assert.match(element('.room-thread').textContent!, /退回返工 · 缺少安装记录/);
+    assert.doesNotMatch(element('.room-thread').textContent!, /声称已完成/);
+    createdTeam.tasks.at(-1)!.status = 'completed';
+    createdTeam.tasks.push({ ...managedTask, id: 'recheck', status: 'completed',
+      roomManaged: { phase: 'acceptance', attempt: 2, verdict: 'blocked', reason: '设备离线' } });
+    await open(true);
+    assert.match(element('.room-thread .collab-error').textContent!, /托管受阻 · 设备离线/);
+    assert.doesNotMatch(receipt(), /已验收并汇总/);
+    createdTeam.tasks.at(-1)!.roomManaged = { phase: 'acceptance', attempt: 2, verdict: 'passed' };
+    createdTeam.tasks.push({ ...task, roomCourtRun: 2, roomReturnForTaskId: 'dispatch2', roomSummaryTaskIds: ['redo', 'recheck'],
+      id: 'summary', status: 'completed', roomManaged: { phase: 'summary', attempt: 2, verdict: 'passed' }, result: '新版已完成' });
+    await open(true);
+    assert.equal(document.querySelectorAll('.room-thread').length, 1);
+    assert.match(receipt(), /已验收并汇总/);
+    assert.match(element('.room-thread').textContent!, /新版已完成/);
+    address.search = '?project=court&section=settings';
+    await open(true);
+    await toggle(false);
+    await click(management + ' button');
+    assert.deepEqual(writes.at(-1), { action: 'collab.configureCoordinator', payload: {
+      projectId: 'court', coordinatorId: lead.id, managed: false,
+    } });
+    assert.match(element(management).textContent!, /已关闭/);
   } finally { await act(async () => root.unmount()); }
 });

@@ -58,7 +58,7 @@ export function observedCheckCommand(raw: unknown) {
   if (typeof raw !== 'string') return;
   const wrapper = /^(?:(?:\/[\w/-]+\/)?(?:ba|z)?sh -lc|(?:"[^"\r\n]+[\\/](?:pwsh|powershell)\.exe"|(?:[\w:\\/-]+[\\/])?(?:pwsh|powershell)(?:\.exe)?)(?: -NoProfile)? -Command) (["'])([^"'\r\n]+)\1$/i;
   const command = wrapper.exec(raw)?.[2] ?? raw;
-  const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)$/.exec(command.trim());
+  const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:--(?:offline|no-daemon|max-workers=\d+|console=plain) )*(?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)(?: --tests [\w.$]+)?$/.exec(command.trim());
   if (gradle) return 'gradlew ' + gradle[1];
   const safe = /^(npm(?:\.cmd)? (?:test|run (?:test|typecheck|check)(?::(?:unit|integration|e2e|web|node|extension|test|docs))?)|(?:pnpm|yarn) (?:test|typecheck|check)|node --test|pytest|python(?:3)? -m pytest|go test|cargo test|dotnet test)(?: --)?(?: [\w./][\w./@:-]*)*$/i.exec(command.trim());
   return safe?.[1].toLowerCase().replace('npm.cmd', 'npm');

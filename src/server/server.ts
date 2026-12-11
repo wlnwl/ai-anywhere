@@ -107,6 +107,7 @@ type BridgeServerOptions = {
   authMaxEntries?: number;
   sessionMaxAgeMs?: number;
   heartbeatIntervalMs?: number;
+  managedReconnectGraceMs?: number;
   clock?: () => number;
   deviceRegistryPath?: string | null;
   deviceRegistry?: DeviceRegistry;
@@ -176,7 +177,29 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const workerSettings = new WeakMap<AliveWebSocket, WorkerSettings>();
   const clients = new Map<string, AliveWebSocket>();
   const socketMeta = new WeakMap<AliveWebSocket, SocketMeta>();
-  const activeClaim = new WeakMap<AliveWebSocket, { id: string; private: boolean; roomToolApprovals: boolean }>();
+  const activeClaim = new WeakMap<AliveWebSocket, { id: string; private: boolean; roomToolApprovals: boolean; managed?: boolean }>();
+  // Never release a live managed run for another worker to execute. The connector
+  // retains the original process and can rebind only its existing, signed route.
+  const managedClaims = new Map<string, { socket?: AliveWebSocket; timer?: NodeJS.Timeout }>();
+  let shuttingDown = false;
+  function holdManagedClaim(id: string) {
+    if (shuttingDown) return;
+    const since = board.holdManagedClaim(id);
+    if (since === undefined) return;
+    const remaining = (options.managedReconnectGraceMs ?? 180_000) - (Date.now() - since);
+    const timer = setTimeout(() => {
+      managedClaims.delete(id);
+      try {
+        if (board.disconnected(id)) notifyCollaborators();
+      } catch {
+        console.error('Failed to save disconnected managed task; check the private registry directory.');
+      }
+    }, Math.max(0, remaining));
+    timer.unref();
+    managedClaims.set(id, { timer });
+    notifyCollaborators();
+  }
+  for (const id of board.runningManagedClaims()) holdManagedClaim(id);
   function agentCatalog(projectId?: string, includeReusableWorkspace = false) {
     const native = deviceRegistry.listApproved().flatMap(device => {
       if (device.role !== 'connector' || !device.routeDeviceId) return [];
@@ -463,7 +486,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   throw new Error('workspace_access_denied');
                 }
                 data = { workspace: board.hostWorkspace(payload.projectId, payload.workspaceId, meta.deviceId, meta.device.id) };
-              } else if (action === 'collab.claim') {
+              } else if (action === 'collab.claim' || action === 'collab.resumeManaged') {
                 const mode = ['ask','auto','full'].includes(payload.collaborationPermissionMode) ? payload.collaborationPermissionMode : undefined;
                 const previous = workerSettings.get(socket);
                 const botModels = readBotModels(payload.botModels);
@@ -489,25 +512,42 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
                 const current = activeClaim.get(socket);
-                const result = current?.private ? { assignment: null } : board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
-                  botModels, botModelsPending, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
-                  largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
-                  conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
-                  workerReplies: publicationWrite && payload.workerReplies === true,
-                  workerArtifacts: publicationWrite && payload.workerArtifacts === true,
-                  publicationDelivery: publicationWrite && payload.publicationDelivery === true,
-                });
-                const privateTask = !result.assignment && !current && botDirect
-                  ? botDirect.claim(meta.deviceId, meta.device.id, { botModels, botModelsPending }) : null;
-                const assignment = result.assignment ?? privateTask;
-                if (assignment) {
-                  const roomToolApprovals = !!result.assignment?.task.roomMessageId &&
-                    (payload.runtimeName === 'codex' || payload.runtimeName === 'antigravity');
-                  if (roomToolApprovals) assignment.roomToolApprovals = true;
-                  activeClaim.set(socket, { id: assignment.claimId, private: !!privateTask, roomToolApprovals });
+                if (action === 'collab.resumeManaged') {
+                  if (payload.managedResume !== true || (current && current.id !== payload.claimId)) throw new Error('collab_claim_mismatch');
+                  const state = board.resumeManagedClaim(meta.deviceId, meta.device.id, payload);
+                  if (state === 'running') {
+                    const held = managedClaims.get(payload.claimId);
+                    if (!held) throw new Error('collab_claim_mismatch');
+                    clearTimeout(held.timer);
+                    managedClaims.set(payload.claimId, { socket });
+                    activeClaim.set(socket, { id: payload.claimId, private: false, roomToolApprovals: false, managed: true });
+                    changed = true;
+                  }
+                  data = { state };
+                } else {
+                  const result = current?.private ? { assignment: null } : board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
+                    managedResume: payload.managedResume === true,
+                    botModels, botModelsPending, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
+                    largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
+                    conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
+                    workerReplies: publicationWrite && payload.workerReplies === true,
+                    workerArtifacts: publicationWrite && payload.workerArtifacts === true,
+                    publicationDelivery: publicationWrite && payload.publicationDelivery === true,
+                  });
+                  const privateTask = !result.assignment && !current && botDirect
+                    ? botDirect.claim(meta.deviceId, meta.device.id, { botModels, botModelsPending }) : null;
+                  const assignment = result.assignment ?? privateTask;
+                  if (assignment) {
+                    const managed = !!result.assignment?.task.roomManaged;
+                    const roomToolApprovals = !managed && !!result.assignment?.task.roomMessageId &&
+                      (payload.runtimeName === 'codex' || payload.runtimeName === 'antigravity');
+                    if (roomToolApprovals) assignment.roomToolApprovals = true;
+                    activeClaim.set(socket, { id: assignment.claimId, private: !!privateTask, roomToolApprovals, managed });
+                    if (managed) managedClaims.set(assignment.claimId, { socket });
+                  }
+                  if (result.assignment || result.changed) changed = true;
+                  data = { assignment, ...(publicationRead && { publicationWorkspaces: workspaces }) };
                 }
-                if (result.assignment || result.changed) changed = true;
-                data = { assignment, ...(publicationRead && { publicationWorkspaces: workspaces }) };
               } else if (action === 'collab.worktreeReady') {
                 if (!activeClaim.has(socket) || activeClaim.get(socket)?.id !== payload.claimId) throw new Error('collab_claim_mismatch');
                 changed = board.recordWorktree(meta.deviceId, meta.device.id, payload);
@@ -538,6 +578,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   activeClaim.get(socket)?.id === payload.claimId && connectors.get(meta.deviceId) === socket &&
                   connectorApproved(socket) && board.projectExists(projectId), worker);
               } else if (action === 'collab.finish') {
+                const held = managedClaims.get(payload.claimId);
+                if (held && held.socket !== socket) throw new Error('collab_claim_mismatch');
                 if (typeof payload.projectId === 'string' && payload.projectId.startsWith('bot-dm:') && botDirect) {
                   data = botDirect.finish(meta.deviceId, meta.device.id, payload);
                 } else {
@@ -545,6 +587,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   changed = true;
                 }
                 if (activeClaim.get(socket)?.id === payload.claimId) activeClaim.delete(socket);
+                if (held) managedClaims.delete(payload.claimId);
               } else throw new Error('unsupported_relay_action');
             } else if (typeof action === 'string' && action.startsWith('team.')) {
               data = await teamRequest(meta, action, payload, clientAddress);
@@ -723,7 +766,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (['collab.room.send', 'collab.publishTask', 'collab.confirmPublication', 'collab.replanPublication', 'collab.revisePublication', 'collab.updatePublicationPlan', 'collab.choosePublicationCandidate', 'collab.annotatePublicationCandidate', 'collab.deliverPublication', 'collab.refreshPublicationDelivery', 'collab.archivePublication'].includes(action)) {
               const author = meta.account ? { id: meta.account.accountId, name: meta.account.username } :
                 { id: meta.device.id, name: deviceRegistry.listApproved().find(device => device.role === 'client' && device.id === meta.device.id)?.label || 'Web browser' };
-              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, author, agentCatalog(payload.projectId), approvedIdentityForRoute,
+              data = action === 'collab.room.send' ? board.sendRoomMessage(payload, { ...author, isOwner: meta.account?.role === 'owner' }, agentCatalog(payload.projectId), approvedIdentityForRoute,
                 payload.attachmentIds === undefined ? [] : roomAttachments.resolve(String(payload.projectId ?? ''), payload.attachmentIds))
                 : board.publication(action, payload, author);
               changed = true;
@@ -812,7 +855,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       const claim = activeClaim.get(socket);
       if (claim) {
         try {
-          if (claim.private) botDirect?.disconnected(claim.id);
+          if (claim.managed) {
+            // A replacement socket may already have resumed before this close.
+            if (managedClaims.get(claim.id)?.socket === socket) holdManagedClaim(claim.id);
+          } else if (claim.private) botDirect?.disconnected(claim.id);
           else if (board.disconnected(claim.id)) notifyCollaborators();
         } catch {
           console.error('Failed to save disconnected collaboration task; check the private registry directory.');
@@ -864,6 +910,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       return httpServer.address();
     },
     async close() {
+      shuttingDown = true;
+      for (const held of managedClaims.values()) clearTimeout(held.timer);
       clearInterval(heartbeat);
       clearInterval(activityTimer);
       await Promise.all([apiWorkers?.close(), directChats?.close()]);

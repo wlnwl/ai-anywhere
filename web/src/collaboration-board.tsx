@@ -92,6 +92,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_approval_expired') return t('这次审批请求已失效，请查看任务的最新状态。', 'This approval request expired. Check the latest task status.');
   if (code === 'collab_approval_decided') return t('其他设备已经处理了这次审批。', 'Another device already decided this request.');
   if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候重试。', 'Several replies are still pending. Retry in a moment.');
+  if (code === 'collab_managed_unavailable') return t('无法启用托管。请检查尚书省是否为总指挥，以及执行节点和 Git 仓库配置。', 'Managed mode is unavailable. Check the default coordinator, workers and Git repository.');
   if (code === 'collab_court_offices_unavailable') return t('请在项目设置中检查中书省、门下省是否已启用，并确认它们的 Agent 通道在线后再发送。', 'Check that the Secretariat and Chancellery are enabled in project settings and that their agent channels are online, then send again.');
   if (code === 'collab_room_invalid_targets' || code === 'collab_unknown_target') return t('邀请的 Agent 已变更，请重新选择。', 'Invited agents have changed. Select their names again.');
   if (code === 'collab_mention_ambiguous') return t('多个项目成员使用这个名称。请从 @ 候选列表选择具体成员。', 'Several project members use this name. Choose a member from the @ suggestions.');
@@ -329,6 +330,39 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
       </>}
     </div>
   </main>;
+}
+
+function ManagedCourtSettings({ project, busy, canManage, commit }: {
+  project: CollabProject; busy: boolean; canManage: boolean; commit: Commit;
+}) {
+  const room = project.coordinatorRoom!;
+  const [managed, setManaged] = useState(room.managed === true);
+  const [directory, setDirectory] = useState(room.managedWorkspace ?? '');
+  const ready = project.coordinatorId === room.leadBotId;
+  const changed = managed !== !!room.managed || (managed && directory.trim() !== (room.managedWorkspace ?? ''));
+  const title = t('总指挥托管模式', 'Managed coordinator mode');
+  return <section className="collab-section" aria-label={title}>
+    <h3>{title} · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
+    <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收，最多返工两次。常规操作无需逐次确认。', 'Only new tasks and thread continuations from the team owner can run automatically. The coordinator delegates and the Chancellery checks the results, with up to two rounds of rework. Routine steps need no confirmation.')}</p>
+    <p className="collab-help">{t('只有工部可改代码，须绑定电脑上的 Codex。工部在连接器已授权的 Git 仓库中使用独立工作树，并回传测试记录。不会自动合并或发布。', 'Only the Ministry of Works can edit code. Bind it to Codex on a computer. It reports test evidence from an isolated worktree in a connector-authorized Git repository. No automatic merges or deployments.')}</p>
+    {canManage && <div className="collab-fields">
+      <label className="collab-check"><input name="managed" type="checkbox" checked={managed}
+        disabled={busy || (!ready && !managed)} onChange={event => setManaged(event.target.checked)} />
+        {t('启用总指挥托管', 'Enable managed mode')}</label>
+      {!ready && <p className="collab-help">{t('请先将项目总指挥切回尚书省。', 'Select the original coordinator first.')}</p>}
+      {managed && <label>{t('Git 仓库绝对路径（可选）', 'Absolute Git repository path (optional)')}
+        <input type="text" name="managedWorkspace" value={directory} disabled={busy || !ready} spellCheck={false} maxLength={4096}
+          placeholder={t('留空使用执行节点的项目目录', 'Defaults to the worker’s project directory')}
+          onChange={event => setDirectory(event.currentTarget.value)} />
+      </label>}
+      <div className="collab-channel-actions"><button className="collab-primary" type="button"
+        disabled={busy || !changed || (managed && !ready)}
+        onClick={() => void commit('collab.configureCoordinator', { projectId: project.id, coordinatorId: project.coordinatorId ?? null,
+          managed, ...(managed && directory.trim() && { managedWorkspace: directory.trim() }) })}>
+        {t('保存托管设置', 'Save managed mode')}
+      </button></div>
+    </div>}
+  </section>;
 }
 
 function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
@@ -767,6 +801,9 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
       </div>}
       {!canManageChannels && <p className="collab-help">{t('仅团队管理员可更改总指挥。', 'Only the team owner can change the coordinator.')}</p>}
     </section>
+    {project.coordinatorRoom?.template === 'three-provinces' &&
+      <ManagedCourtSettings key={JSON.stringify([project.coordinatorId, project.coordinatorRoom.managed, project.coordinatorRoom.managedWorkspace])}
+        project={project} busy={busy} canManage={flowOwner && canManageChannels} commit={commit} />}
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
     <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={roomAgents}
       busy={busy} canManage={canManageChannels} commit={commit} />

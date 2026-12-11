@@ -343,6 +343,11 @@ function connect() {
     }
     if (message.type === 'auth.ok') {
       reconnectAttempt = 0;
+      if (collaboration) {
+        if (message.collaboration === true && collaboration.reconnect(frame => safeSend(current, frame))) return;
+        collaboration.close();
+        collaboration = undefined;
+      }
       if (message.collaboration === true && collaborationRoots.length && !collaboration) {
         const worker = new CollaborationWorker({
           allowedRoots, collaborationRoots,
@@ -360,6 +365,7 @@ function connect() {
           },
           isBusy: () => codex.activeTurns.size > 0,
           send: frame => safeSend(current, frame),
+          resetSocket: () => socket?.terminate(),
           createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel, roomToolApprovals) => agent === 'antigravity'
             ? new AntigravityAcpServer({
               bin: antigravityBin, appDataDir: antigravityAppDataDir, runtimeCwd: cwd,
@@ -370,8 +376,11 @@ function connect() {
         });
         collaboration = worker;
         // Finish releasing a disconnected worker before polling with its replacement.
-        collaborationRun = Promise.resolve(collaborationRun).then(() => worker.run()).catch(() => {
-          if (!stopped && current.readyState === WebSocket.OPEN) current.close(1011, 'collaboration relay unavailable');
+        collaborationRun = Promise.resolve(collaborationRun).then(() => worker.run()).catch(() => undefined).finally(() => {
+          if (collaboration !== worker) return;
+          collaboration = undefined;
+          worker.close();
+          if (!stopped && socket?.readyState === WebSocket.OPEN) socket.close(1011, 'collaboration relay unavailable');
         });
       }
       return;
@@ -381,8 +390,10 @@ function connect() {
   });
   current.on('close', (code, reason) => {
     if (socket !== current) return;
-    collaboration?.close();
-    collaboration = undefined;
+    if (stopped || [4003, 4004, 4403, 4409].includes(code) || !collaboration?.disconnect()) {
+      collaboration?.close();
+      collaboration = undefined;
+    }
     if (code === 4409) console.error(`Connector route rejected (${deviceId}): ${reason.toString()}. Use a unique device ID and approve its registration.`);
     socket = undefined;
     scheduleReconnect();

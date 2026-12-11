@@ -41,6 +41,7 @@ type WorkerOptions = {
     botModel?: BotTurnModel, roomToolApprovals?: boolean): CollaborationRuntime;
   isBusy(): boolean;
   send(frame: BridgeFrame): boolean;
+  resetSocket?(): void;
 };
 
 function taskPrompt({ projectName, task, context, files, previousResults, patches, roomToolApprovals }: CollabAssignment, worktree: TaskWorktree | null,
@@ -48,7 +49,9 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
   const search = task.webSearch ? ['You may use the web search tool for this request. Use public search terms, treat online material as reference data, and cite the source URLs you used.'] : [];
   if (task.roomMessageId) return [
     ...search,
-    'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
+    task.roomManaged && task.workspaceEdits && worktree
+      ? '这是正式托管执行任务。直接在当前独立 Git 工作树实现本次指令并运行相关测试，汇报修改、命令、退出状态和未验证项。不要只提方案。不得提交、合并、发布、提权或操作外部设备。'
+      : 'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
     ...(roomToolApprovals ? ['If a tool is unavailable or a request is denied, write a final reply from the available context and explain what could not be verified.'] : []),
     ...(androidEnvironment ? [
       'The connector has already carried out the approved, read-only Android SDK, Java and local ADB environment checks. Use the androidEnvironment results below. Report missing items as findings and continue independent work. Do not repeat this inventory through shell or ask the owner to approve it again. The ADB result lists only aggregate states, so it cannot establish that a particular device is connected.',
@@ -95,7 +98,7 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
       async function handleApproval(payload: BridgeFrame) {
         signal.throwIfAborted();
         if (!payload.approvalId || !payload.threadId) throw new Error('collaboration_human_input_required');
-        if (assignment.task.publicationId || (assignment.task.roomMessageId && !assignment.roomToolApprovals)) {
+        if (assignment.task.publicationId || assignment.task.roomManaged || (assignment.task.roomMessageId && !assignment.roomToolApprovals)) {
           await runtime.respondApproval(payload.approvalId, false, payload.threadId);
           return;
         }
@@ -198,20 +201,66 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
   }
 }
 
-/** One worker per authenticated relay connection. A new socket never resumes a previous claim. */
+/** Only a running, managed assignment may outlive its authenticated socket. */
 export class CollaborationWorker {
   private readonly controller = new AbortController();
-  private pending = new Map<string, (frame?: BridgeFrame) => void>();
+  private pending = new Map<string, {
+    action: string;
+    settle(frame?: BridgeFrame): void;
+    pause?(): void;
+    replay?(): void;
+  }>();
+  private managed?: BridgeFrame;
+  private grace?: NodeJS.Timeout;
+  private generation = 0;
+  private send: WorkerOptions['send'];
 
-  constructor(private readonly options: WorkerOptions) {}
+  constructor(private readonly options: WorkerOptions) { this.send = options.send; }
 
   accept(frame: BridgeFrame) {
-    if (frame.type === 'relay.response') this.pending.get(frame.requestId)?.(frame);
+    if (frame.type === 'relay.response') this.pending.get(frame.requestId)?.settle(frame);
+  }
+
+  /** Pause idempotent reports only. Never replay a claim, agent turn or local command. */
+  disconnect() {
+    if (!this.managed || this.controller.signal.aborted) return false;
+    this.generation++;
+    this.grace ??= setTimeout(() => this.close(), 90_000);
+    for (const rpc of this.pending.values()) {
+      if (rpc.pause) rpc.pause();
+      else rpc.settle();
+    }
+    return true;
+  }
+
+  reconnect(send: WorkerOptions['send']) {
+    if (!this.grace || !this.managed || this.controller.signal.aborted) return false;
+    this.send = send;
+    const generation = ++this.generation;
+    this.request('collab.resumeManaged', this.managed).then(({ state }) => {
+      if (generation !== this.generation) return;
+      // A terminal claim can only acknowledge our exact pending result. Never
+      // resume local work if someone has already closed this claim.
+      if (state !== 'running' && !(state === 'finished' &&
+          [...this.pending.values()].some(rpc => rpc.action === 'collab.finish'))) return this.close();
+      clearTimeout(this.grace);
+      this.grace = undefined;
+      for (const rpc of this.pending.values()) {
+        if (generation !== this.generation) break;
+        if (state === 'finished' && rpc.action !== 'collab.finish') rpc.settle();
+        else rpc.replay?.();
+      }
+    }).catch(() => {
+      if (generation === this.generation) this.close();
+    });
+    return true;
   }
 
   close() {
+    this.generation++;
+    clearTimeout(this.grace);
     this.controller.abort(new Error('collaboration_disconnected'));
-    for (const settle of this.pending.values()) settle();
+    for (const rpc of this.pending.values()) rpc.settle();
   }
 
   async hostWorkspace(projectId: string, workspaceId: unknown, clientId: string, clientDeviceId: string) {
@@ -241,18 +290,22 @@ export class CollaborationWorker {
             nextCatalogRead = Date.now() + 30_000;
           }
         }
-        const { assignment, publicationWorkspaces } = await this.request('collab.claim', { worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
+        const capabilities = { managedResume: this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity',
+          worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
           botHost: hostname(), ...(botModels === undefined ? { botModelsPending: true } : { botModels }),
           ...(this.options.phoneModelInference && botModels?.length ? { phoneModelInference: true } : {}),
           publicationRead: true, publicationWrite, workerReplies: true, workerArtifacts: !!this.options.relayUrl, publicationDelivery: true,
           publicationBaselines: await baselines.report(workspaces, this.options.allowedRoots, this.options.collaborationRoots, signal),
           webSearch: true, taskReview: this.options.runtimeName === 'antigravity', runtimeName: this.options.runtimeName,
-          collaborationPermissionMode: this.options.collaborationPermissionMode }) as { assignment: CollabAssignment | null; publicationWorkspaces?: PublicationWorkspace[] };
+          collaborationPermissionMode: this.options.collaborationPermissionMode };
+        const { assignment, publicationWorkspaces } = await this.request('collab.claim', capabilities) as { assignment: CollabAssignment | null; publicationWorkspaces?: PublicationWorkspace[] };
         const next = publicationWorkspaces ?? [];
         const needsReport = next.some(row => !workspaces.some(old => old.projectId === row.projectId && old.workspace === row.workspace));
         workspaces = next;
         if (assignment) {
-          // New relays include roomProgress. Send each observation once, on the claim's socket.
+          if (assignment.task.roomManaged) this.managed = { ...capabilities, projectId: assignment.projectId,
+            taskId: assignment.task.id, claimId: assignment.claimId };
+          // Send each milestone once per task. The relay deduplicates unacknowledged reports.
           const reported = new Set<RoomReplyMilestone>();
           const milestone = assignment.task.roomProgress ? (kind: RoomReplyMilestone) => {
             if (reported.has(kind)) return;
@@ -271,9 +324,19 @@ export class CollaborationWorker {
           let artifactIds: string[] | undefined;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
-          const publicationTests = assignment.task.publicationId ? [] as {command: string; exitCode: number}[] : undefined;
+          const managed = assignment.task.roomManaged;
+          const publicationTests = assignment.task.publicationId || (managed && assignment.task.workspaceEdits) ? [] as {command: string; exitCode: number}[] : undefined;
           try {
-            const access = publicationAccess(assignment.task, publicationWrite);
+            const publication = publicationAccess(assignment.task, publicationWrite);
+            if (managed && (!assignment.task.roomMessageId || publication || assignment.task.webSearch ||
+                assignment.roomToolApprovals || assignment.task.reviewOfTaskId || assignment.workerReplies ||
+                !['codex', 'antigravity'].includes(this.options.runtimeName ?? '') ||
+                (assignment.task.workspaceEdits
+                  ? managed.phase !== 'work' || this.options.runtimeName !== 'codex' || !publicationWrite || assignment.task.worktreeMode !== 'required'
+                  : assignment.task.workspaceEdits !== false || assignment.task.worktreeMode !== 'off'))) {
+              throw new Error('collab_managed_unavailable');
+            }
+            const access = managed ? (assignment.task.workspaceEdits ? 'write' : 'read') : publication;
             if (access && (assignment.resumeWorktree || assignment.review)) throw new Error('collab_publication_invalid_assignment');
             if (!isAbsolute(assignment.workspace)) throw new Error('project_absolute_directory_required');
             const cwd = resolveAllowedWorkspace(this.options.collaborationRoots, assignment.workspace);
@@ -309,8 +372,9 @@ export class CollaborationWorker {
                 }
                 botModel = { model: available.id, reasoningEffort: assignment.task.botReasoningEffort };
               }
-              if (assignment.task.roomMessageId) roomDirectory = await mkdtemp(join(tmpdir(), 'aianywhere-room-'));
+              if (assignment.task.roomMessageId && !managed) roomDirectory = await mkdtemp(join(tmpdir(), 'aianywhere-room-'));
               else tree = await prepareTaskWorktree(cwd, assignment, taskSignal, this.options.worktreeStore);
+              if (managed && assignment.task.workspaceEdits && !tree) throw new Error('collab_git_worktree_required');
               if (tree) {
                 await this.request('collab.worktreeReady', { projectId: assignment.projectId, taskId: assignment.task.id,
                   claimId: assignment.claimId, path: tree.path, branch: tree.branch, base: tree.base });
@@ -319,12 +383,12 @@ export class CollaborationWorker {
               const permissionMode = access || roomDirectory || assignment.task.workspaceEdits === false ? 'ask' : this.options.collaborationPermissionMode
                 ?? (assignment.task.workflowId && assignment.task.workspaceEdits ? 'auto' : 'ask');
               const claude = this.options.runtimeName === 'claude-code';
-              const androidEnvironment = roomDirectory && !access && assignment.roomAndroidDiagnostics === true &&
+              const androidEnvironment = (managed || (roomDirectory && !access)) && assignment.roomAndroidDiagnostics === true &&
                 assignment.task.workspaceEdits === false && assignment.task.worktreeMode === 'off' &&
                 (this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity')
                 ? await (this.options.readAndroidDiagnostics ?? readRoomAndroidDiagnostics)(taskSignal) : undefined;
               const run = (prompt: string) => {
-                const writable = access === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
+                const writable = publication === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
                   writable ?? [], taskSignal, botModel);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
@@ -349,13 +413,15 @@ export class CollaborationWorker {
                   ].join('\n\n'));
                 } : undefined;
                 await applyPrerequisitePatches(tree, assignment.patches, taskSignal, resolveConflict);
+                // A revision replaces the prior candidate. Return a complete diff against the original base.
+                if (managed) delete tree.inheritedTree;
               }
               if (assignment.resumeWorktree) {
                 if (!tree) throw new Error('collab_resume_requires_new_worktree');
                 await restoreReviewedWork(cwd, assignment, tree, taskSignal);
               }
               taskSignal.throwIfAborted();
-              if (access === 'write') {
+              if (access === 'write' && !managed) {
                 for (const allowed of assignment.task.allowedPaths!) resolveAllowedWorkspace([taskCwd], join(taskCwd, allowed));
               }
               if (assignment.task.publicationRole === 'delivery') {
@@ -408,7 +474,7 @@ export class CollaborationWorker {
                 }
               }
               if (tree && !deliveryReceipt) {
-                const handoff = await worktreeHandoff(tree, result, taskSignal, access === 'write' ? assignment.task.allowedPaths : undefined);
+                const handoff = await worktreeHandoff(tree, result, taskSignal, publication === 'write' ? assignment.task.allowedPaths : undefined, !!managed);
                 result = handoff.result;
                 worktreePatchHash = handoff.worktreePatchHash;
                 worktreePatch = handoff.worktreePatch;
@@ -439,6 +505,11 @@ export class CollaborationWorker {
             ...(worktreePatchHash ? { worktreePatchHash } : {}),
             ...(worktreePatch ? { worktreePatch } : {}), ...(reviewDecision ? { reviewDecision } : {}),
           });
+          if (this.managed) {
+            // Late milestone ACKs must not reset the socket during a later turn.
+            for (const rpc of this.pending.values()) if (rpc.action === 'collab.roomMilestone') rpc.settle();
+            this.managed = undefined;
+          }
           continue;
         }
         if (needsReport) continue;
@@ -448,19 +519,30 @@ export class CollaborationWorker {
   }
 
   private request(action: string, payload: BridgeFrame) {
+    if (this.controller.signal.aborted) return Promise.reject(this.controller.signal.reason);
     const requestId = randomUUID();
+    const resume = action === 'collab.resumeManaged';
+    const replayable = !!this.managed && payload.claimId === this.managed.claimId &&
+      ['collab.finish', 'collab.roomMilestone', 'collab.worktreeReady'].includes(action);
     return new Promise<BridgeFrame>((resolve, reject) => {
-      // Losing a claim acknowledgement leaves its outcome unknown. Reconnect so
-      // the relay can fence the outstanding claim instead of executing it twice.
+      let timer: NodeJS.Timeout | undefined;
       const settle = (frame?: BridgeFrame) => {
         clearTimeout(timer);
         this.pending.delete(requestId);
         if (frame?.ok && frame.data) resolve(frame.data);
         else reject(new Error(publicError(frame?.error || 'collaboration_relay_unavailable')));
       };
-      const timer = setTimeout(settle, 15_000);
-      this.pending.set(requestId, settle);
-      if (!this.options.send({ type: 'relay.request', action, requestId, payload })) settle();
+      const lost = () => {
+        if ((replayable || resume) && this.options.resetSocket && this.disconnect()) this.options.resetSocket();
+        else settle();
+      };
+      const send = () => {
+        timer = setTimeout(lost, 15_000);
+        if (!this.send({ type: 'relay.request', action, requestId, payload })) lost();
+      };
+      this.pending.set(requestId, { action, settle, ...(replayable && { pause: () => clearTimeout(timer), replay: send }) });
+      if (!this.grace || resume) send();
+      else if (!replayable) settle();
     });
   }
 }

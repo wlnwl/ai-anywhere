@@ -102,6 +102,16 @@ export type CollabTask = {
   roomCourtStage?: 'draft' | 'review' | 'dispatch';
   roomCourtRevision?: true;
   roomCourtRun?: number;
+  roomManaged?: {
+    phase: 'office' | 'work' | 'acceptance' | 'summary';
+    attempt: number;
+    workspace?: string;
+    verdict?: 'passed' | 'rework' | 'blocked';
+    reason?: string;
+    reconnectingAt?: number;
+    reconnectAttempts?: number;
+    priorWorkId?: string;
+  };
   roomCourtPreviousDispatchId?: string;
   roomAndroidDiagnostics?: true;
   roomSummaryTaskIds?: string[];
@@ -162,6 +172,8 @@ export type CollabProject = {
     leadBotId: string;
     workerBotIds: string[];
     template?: 'three-provinces';
+    managed?: boolean;
+    managedWorkspace?: string;
     draftBotId?: string;
     reviewBotId?: string;
   };

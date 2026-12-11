@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { taskPrerequisites, type CollabProject, type CollabRoomMessage, type CollabTask, type ProjectBot } from '../../src/shared/collaboration';
 import { dateLocale, t } from './i18n';
-import { RoomReplyProgress } from './room-reply-progress';
+import { managedRole, managedVerdict, RoomReplyProgress } from './room-reply-progress';
 import './bot-activity-panel.css';
 
 type Props = {
@@ -32,6 +32,8 @@ function stage(task: CollabTask) {
     case 'review': return task.roomCourtRevision ? t('复审', 'Re-review') : t('复核', 'Review');
     case 'dispatch': return t('派工', 'Dispatch');
   }
+  const managed = managedRole(task);
+  if (managed) return managed;
   if (task.roomSummaryTaskIds) return t('汇总', 'Summary');
   if (task.publicationRole === 'planner') return t('任务规划', 'Task planning');
   if (task.roomReturnForTaskId) return t('回传', 'Return');
@@ -59,7 +61,7 @@ function ActivityTask({ task, message, waiting, runtime, onOpenMessage }: {
     {task.roomDispatchIssue && <p className="bot-activity-error">{dispatchIssues[task.roomDispatchIssue]}</p>}
     {task.roomMessageId && message && !waiting.length && <RoomReplyProgress task={task} sentAt={message.createdAt} clientSentAt={message.clientSentAt} />}
     {task.result && (task.status === 'failed' ? <p className="bot-activity-error">{task.result}</p> :
-      <details className="bot-activity-result"><summary>{t('执行结果', 'Result')}</summary><pre>{task.result}</pre></details>)}
+      <details className="bot-activity-result"><summary>{t('执行结果', 'Result')}</summary><pre>{managedVerdict(task) ?? task.result}</pre></details>)}
     {message && <button type="button" className="bot-activity-source" onClick={() => onOpenMessage(message.id)}>{t('查看原消息', 'View original message')}</button>}
   </article>;
 }

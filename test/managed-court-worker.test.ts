@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { CollaborationWorker } from '../src/connector/collaboration-worker.js';
+import { observedPublicationTest } from '../src/connector/publication-execution.js';
+import type { CollabAssignment } from '../src/shared/collaboration.js';
+import type { BridgeFrame } from '../src/shared/protocol.js';
+
+test('managed Works hands off an isolated Git patch and observed test while ordinary chat stays read-only', async t => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'managed-court-')));
+  t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const root = join(temp, 'project');
+  await mkdir(root);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
+    { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+  git('init', '--quiet');
+  git('config', 'core.autocrlf', 'false');
+  await writeFile(join(root, 'tracked.txt'), 'baseline\n');
+  await writeFile(join(root, 'probe.test.cjs'), "require('node:assert/strict').equal(require('node:fs').readFileSync('tracked.txt','utf8').trim(), 'implemented');\n");
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--no-gpg-sign', '--quiet', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await writeFile(join(root, 'tracked.txt'), 'uncommitted user edit\n');
+
+  const ordinary: CollabAssignment = {
+    workspace: root, projectId: 'court', projectName: 'Court', claimId: 'chat', context: '', files: [], previousResults: [],
+    task: { id: 'chat', title: 'chat', roomMessageId: 'post', roomBotId: 'works', instructions: 'Explain the change',
+      targetDeviceId: 'pc', deviceId: 'pc', fileIds: [], status: 'running', result: '', createdAt: 1, updatedAt: 1,
+      worktreeMode: 'off', workspaceEdits: false },
+  };
+  const managed: CollabAssignment = {
+    ...ordinary, claimId: 'work', largePatchesSupported: true,
+    task: { ...ordinary.task, id: 'work', instructions: 'Implement the change',
+      roomManaged: { phase: 'work', attempt: 1 }, workspaceEdits: true, worktreeMode: 'required' },
+  };
+  const assignments = [managed, ordinary];
+  const reports: BridgeFrame[] = [];
+  const decisions: boolean[] = [];
+  let worktree: BridgeFrame | undefined;
+  let scratch = '';
+  const worker: CollaborationWorker = new CollaborationWorker({
+    allowedRoots: [root], collaborationRoots: [root], worktreeStore: join(temp, 'store'),
+    runtimeName: 'codex', collaborationPermissionMode: 'full', isBusy: () => false,
+    createRuntime(cwd, mode, _search, readOnly, restricted) {
+      const writing = reports.length === 0;
+      assert.notEqual(cwd, root);
+      assert.equal(mode, 'ask');
+      assert.equal(readOnly, !writing);
+      assert.equal(restricted, writing);
+      return new class extends EventEmitter {
+        async ensureStarted() {}
+        async startTurn(options: BridgeFrame) {
+          const emit = (event: string, payload: BridgeFrame) => this.emit('turn-event', {
+            event, requestId: options.requestId, payload: { threadId: 'thread', turnId: 'turn', ...payload },
+          });
+          assert.equal(options.cwd, cwd);
+          emit('approval.requested', { approvalId: 'outside-scope', summary: 'Request elevation' });
+          if (writing) {
+            assert.equal(worktree?.path, cwd);
+            assert.equal(worktree?.base, base);
+            assert.equal(await readFile(join(cwd, 'tracked.txt'), 'utf8'), 'baseline\n');
+            await writeFile(join(cwd, 'tracked.txt'), 'implemented\n');
+            const probe = spawnSync(process.execPath, ['--test', 'probe.test.cjs'], { cwd, windowsHide: true, encoding: 'utf8' });
+            assert.equal(probe.status, 0, probe.stdout + probe.stderr);
+            emit('tool.completed', { testEvidence: observedPublicationTest('node --test probe.test.cjs', probe.status) });
+          } else {
+            scratch = cwd;
+            assert.deepEqual(await readdir(cwd), []);
+            assert.match(options.text, /leave the workspace unchanged/);
+          }
+          emit('turn.final', { text: writing ? 'Implemented' : 'Explained' });
+          emit('turn.ended', { reason: 'completed' });
+          return { threadId: 'thread' };
+        }
+        async respondApproval(id: unknown, approved: boolean) {
+          decisions.push(approved);
+          return { approvalId: String(id), approved };
+        }
+        async readTurnDiff(): Promise<never> { throw Error('unexpected runtime diff'); }
+        async stopTurn() { return { stopped: true }; }
+        async close() {}
+      }();
+    },
+    send(frame) {
+      if (frame.action === 'collab.worktreeReady') {
+        assert.equal(frame.payload.taskId, 'work');
+        worktree = frame.payload;
+      }
+      if (frame.action === 'collab.finish') reports.push(frame.payload);
+      queueMicrotask(() => {
+        worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true,
+          data: frame.action === 'collab.claim' ? { assignment: assignments.shift() } : {} });
+        if (reports.length === 2) worker.close();
+      });
+      return true;
+    },
+  });
+  await worker.run();
+  const [work, chat] = reports;
+  assert.equal(work.status, 'completed', work.result);
+  assert.deepEqual(work.publicationTests, [{ command: 'node --test', exitCode: 0 }]);
+  assert.match(work.worktreePatch, /-baseline\n\+implemented/);
+  assert.equal(work.worktreePatchHash, createHash('sha256').update(work.worktreePatch).digest('hex'));
+  assert.match(work.result, /verified Git patch/);
+  assert.doesNotMatch(work.result, /diff --git|tracked\.txt|-baseline|\+implemented/);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.equal(await readFile(join(root, 'tracked.txt'), 'utf8'), 'uncommitted user edit\n');
+  assert.equal(chat.status, 'completed', chat.result);
+  assert.equal(chat.result, 'Explained');
+  assert.equal(chat.worktreePatchHash, undefined);
+  assert.equal(chat.publicationTests, undefined);
+  assert.deepEqual(decisions, [false, false]);
+  await assert.rejects(readdir(scratch), { code: 'ENOENT' });
+});

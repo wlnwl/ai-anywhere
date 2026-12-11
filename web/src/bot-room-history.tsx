@@ -4,7 +4,7 @@ import { formatDate } from './app-utils';
 import { botArkReplyError } from './botark-reply-error';
 import { t } from './i18n';
 import { MessageMarkdown } from './message-markdown';
-import { RoomReplyProgress } from './room-reply-progress';
+import { managedVerdict, RoomReplyProgress } from './room-reply-progress';
 
 const states: Record<CollabTask['status'], string> = {
   queued: t('排队中', 'Queued'),
@@ -63,7 +63,7 @@ export function BotRoomHistory({ project, botId, canApproveRoomTools, onOpenMess
           <span className="direct-meta">{[task.roomAgentName, failure ? states.failed : states[task.status],
             task.roomCourtRun && task.roomCourtRun > 1 ? t(`第 ${task.roomCourtRun} 轮`, `Round ${task.roomCourtRun}`) : ''].filter(Boolean).join(' · ')}</span>
           {failure ? <div className="message error">{error || states.failed}</div>
-            : task.result ? <div className="message assistant" data-assistant-reply=""><MessageMarkdown text={task.result} /></div> : null}
+            : task.result ? <div className="message assistant" data-assistant-reply=""><MessageMarkdown text={managedVerdict(task) ?? task.result} /></div> : null}
           <RoomReplyProgress task={failure ? { ...task, status: 'failed' } : task} sentAt={message.createdAt}
             clientSentAt={message.clientSentAt} canApproveRoomTools={canApproveRoomTools} detailLabel={t('执行详情', 'Execution details')}>
             {task.botModel && <p>{t('模型', 'Model')} · {task.botModel}</p>}

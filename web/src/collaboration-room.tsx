@@ -9,7 +9,7 @@ import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
 import { useSendPlane } from './send-plane';
 import { MessageReceipt } from './message-receipt';
-import { RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
+import { managedRole, managedVerdict, RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
@@ -58,6 +58,9 @@ const roomPageSize = 50;
 const legacyEmptyReply = 'Task finished without a final message.';
 
 function roomReplyError(code: string, runtime?: string) {
+  if (code === 'collab_managed_unavailable') {
+    return t('托管执行不可用。请确认工部已绑定电脑上的 Codex，且该连接器已获准在指定仓库写入。', 'Managed work is unavailable. Bind the Ministry of Works to a computer running Codex and check the connector’s repository write access.');
+  }
   if (code === 'collab_room_tool_denied') {
     return t('工具请求被拒绝，Agent 未能继续回复。', 'The tool request was denied and the agent could not finish its reply.');
   }
@@ -71,8 +74,8 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function ContinueCourt({ projectId, messageId, dispatchId, requireNote, disabled, commit }: {
-  projectId: string; messageId: string; dispatchId: string; requireNote: boolean; disabled: boolean; commit: RoomProps['commit'];
+function ContinueCourt({ projectId, messageId, dispatchId, requireNote, managed, disabled, commit }: {
+  projectId: string; messageId: string; dispatchId: string; requireNote: boolean; managed: boolean; disabled: boolean; commit: RoomProps['commit'];
 }) {
   const [open, setOpen] = useState(false);
   const note = useRef<HTMLTextAreaElement>(null);
@@ -84,7 +87,7 @@ function ContinueCourt({ projectId, messageId, dispatchId, requireNote, disabled
     const updated = await commit('collab.room.continueCourt', {
       projectId, messageId, expectedDispatchId: dispatchId,
       ...(text && { note: text }),
-      ...(androidDiagnostics.current?.checked && { androidDiagnostics: true }),
+      ...(!managed && androidDiagnostics.current?.checked && { androidDiagnostics: true }),
     });
     if (updated) setOpen(false);
   }
@@ -94,10 +97,11 @@ function ContinueCourt({ projectId, messageId, dispatchId, requireNote, disabled
       <label>{requireNote ? t('说明下一阶段的任务', 'Describe the next stage') : t('补充已确认的条件（可选）', 'Add confirmed details (optional)')}
         <textarea ref={note} required={requireNote} rows={3} maxLength={2000} autoFocus />
       </label>
+      {managed ? <p className="collab-help">{t('本轮由总指挥托管，自动执行只读检查、派工、验收和返工。', 'The coordinator will manage read-only checks, assignments, acceptance and rework this round.')}</p> : <>
       <label className="collab-check"><input ref={androidDiagnostics} type="checkbox" />
         {t('允许只读检查 Android SDK、Java 和 ADB', 'Allow read-only Android SDK, Java, and ADB checks')}
       </label>
-      <p className="collab-help">{t('授权仅限这一轮的固定只读检查。', 'This grants the predefined read-only checks for this round.')}</p>
+      <p className="collab-help">{t('授权仅限这一轮的固定只读检查。', 'This grants the predefined read-only checks for this round.')}</p></>}
       <div className="collab-approval-actions">
         <button className="collab-primary" type="submit" disabled={disabled}>{t('继续原帖', 'Continue in original thread')}</button>
         <button type="button" disabled={disabled} onClick={() => setOpen(false)}>{t('取消', 'Cancel')}</button>
@@ -259,6 +263,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
   const coordinatorRoom = !space && !researchPanel && effectiveCoordinatorRoom(project);
   const courtWorkflow = coordinatorRoom && project.coordinatorRoom?.template === 'three-provinces' &&
     coordinatorRoom.leadId === project.coordinatorRoom.leadBotId;
+  const managed = !!courtWorkflow && project.coordinatorRoom?.managed === true;
   const roomTitle = space?.name ?? (project.coordinatorRoom?.template === 'three-provinces' || isResearchProject(project)
     ? project.name : coordinatorRoom ? t('总指挥聊天室', 'Coordinator room') : t('共同聊天室', 'Shared chat'));
   let mentions: string[] = [];
@@ -476,7 +481,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
   function openMessageMenu(event: MouseEvent<HTMLElement>, message: typeof messages[number], author: string, content: string, deviceId?: string) {
     const discussion = [message.authorName + '\n' + message.text];
     for (const reply of replies.get(message.id) ?? []) {
-      if (reply.result) discussion.push((reply.roomAgentName || memberName?.(reply.targetDeviceId || '') || 'Agent') + '\n' + reply.result);
+      const result = managedVerdict(reply) ?? reply.result;
+      if (result) discussion.push((reply.roomAgentName || memberName?.(reply.targetDeviceId || '') || 'Agent') + '\n' + result);
     }
     const target = roomMenuTarget(event, author, content, discussion.join('\n\n'), deviceId);
     if (target) { setMenuStatus(''); setMessageMenu(target); }
@@ -574,30 +580,36 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               ? parentName : reply.roomCallerName || 'Agent';
             const approval = reply.status === 'running' && reply.approval?.decision === null ? reply.approval : undefined;
             const round = reply.roomCourtRun ?? 1;
+            const role = managedRole(reply) ?? (reply.roomSummaryTaskIds && t('汇总', 'Summary'));
+            const verdict = managedVerdict(reply);
+            const result = verdict ?? reply.result;
             return <Fragment key={reply.id}>
             {round > 1 && round !== (thread[index - 1]?.roomCourtRun ?? 1) && <p className="room-court-round">
               {t(`继续原帖 · 第 ${round} 轮`, `Original thread · Round ${round}`)}
             </p>}
             <div className="room-post room-response" data-assistant-reply="" style={replyStyles.get(roomReplyAuthorId(reply))}
-              tabIndex={reply.result ? 0 : undefined}
-              onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
+              tabIndex={result ? 0 : undefined}
+              onContextMenu={event => openMessageMenu(event, message, name, result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
                 {reply.roomCourtStage ? <span className="room-role">{{ draft: reply.roomCourtRevision ? t('修订', 'Revision') : t('起草', 'Draft'),
                   review: reply.roomCourtRevision ? t('复审', 'Re-review') : t('复核', 'Review'),
                   dispatch: t('调度', 'Dispatch') }[reply.roomCourtStage]}</span>
-                  : reply.roomSummaryTaskIds && <span className="room-role">{t('汇总', 'Summary')}</span>}
+                  : role && <span className="room-role">{role}</span>}
                 <time dateTime={new Date(reply.updatedAt).toISOString()}>{timeFormat.format(reply.updatedAt)}</time>
-                {reply.result && <button type="button" className="room-reply-more" aria-label={t(`${name} 的消息操作`, `Actions for ${name}'s reply`)}
+                {result && <button type="button" className="room-reply-more" aria-label={t(`${name} 的消息操作`, `Actions for ${name}'s reply`)}
                   aria-haspopup="menu" aria-expanded={messageMenu?.element.dataset.replyMenu === reply.id}
-                  data-reply-menu={reply.id} onClick={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>⋯</button>}</div>
-                {reply.roomParentTaskId && <div className="room-invitation"><strong>{reply.roomReturnForTaskId
+                  data-reply-menu={reply.id} onClick={event => openMessageMenu(event, message, name, result, reply.targetDeviceId ?? undefined)}>⋯</button>}</div>
+                {reply.roomParentTaskId && !reply.roomManaged && <div className="room-invitation"><strong>{reply.roomReturnForTaskId
                   ? t(`${caller} 回传给 ${name}`, `${caller} returned this to ${name}`)
                   : t(`由 ${caller} 邀请`, `Invited by ${caller}`)}</strong>
                   <span>{reply.instructions}</span></div>}
-                {reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
+                {verdict ? <p className={reply.roomManaged?.verdict === 'blocked' ? 'collab-error' : 'collab-meta'}>{verdict}</p>
+                  : reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {roomReplyError(reply.result, agent?.runtime)}</p>
                   : null}
+                {reply.roomManaged?.phase === 'office' && reply.roomManaged.verdict === 'blocked' && !reply.roomDispatchIssue &&
+                  <p className="collab-error">{t('托管受阻', 'Blocked')} · {reply.roomManaged.reason}</p>}
                 {reply.roomDispatchIssue && <p className="collab-error">{{
                   collab_room_busy: t('当前分工队列已满，请稍后重新发送任务。', 'The room queue is full. Send your task again in a moment.'),
                   collab_room_worker_unavailable: t('指定的执行 Bot 当前不可用，任务尚未派出。', 'An assigned worker is unavailable. The task has not been dispatched.'),
@@ -607,6 +619,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                 {waitingForInputs ? <p className="collab-meta">{reply.roomCourtStage === 'review' ? (reply.roomCourtRevision
                   ? t('等待中书省修订稿', 'Waiting for the revised draft') : t('等待中书省草案', 'Waiting for the draft'))
                   : reply.roomCourtStage === 'dispatch' ? t('等待门下省审议', 'Waiting for the review')
+                  : reply.roomManaged?.phase === 'summary' ? t('等待验收结果', 'Waiting for acceptance')
                   : t('等待执行 Bot 回报', 'Waiting for worker results')}</p>
                   : <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} canApproveRoomTools={canApproveRoomTools} />}
                 {approval && canApproveRoomTools && <div className="collab-result room-tool-approval">
@@ -621,7 +634,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
             </div></Fragment>;
           })}
           {continuation && <ContinueCourt key={continuation.dispatch.id} projectId={project.id} messageId={message.id}
-            dispatchId={continuation.dispatch.id} requireNote={!!continuation.summary} disabled={busy || !online} commit={commit} />}
+            dispatchId={continuation.dispatch.id} requireNote={!!continuation.summary} managed={managed} disabled={busy || !online} commit={commit} />}
         </article>;
         })}
       </div>
@@ -716,7 +729,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               aria-label={t('取消侧栏邀请 ', 'Remove roster invitation for ') + name} title={name}>@{name} ×</button>
               : <span key={id} title={name}>@{name}</span>;
           })}</div> : <div className="room-targets room-targets-auto" aria-label={t('默认直接回答的助手', 'Assistants replying without @')}>
-            <span className="room-targets-label">{autoNames ? t('发给', 'To') : t('发到', 'To')}</span>
+            <span className="room-targets-label">{managed && autoNames ? (canContinueCourt ? t('总指挥托管', 'Managed') : t('仅聊天', 'Chat only'))
+              : autoNames ? t('发给', 'To') : t('发到', 'To')}</span>
             <span className="room-auto-names" title={autoNames || undefined}>{autoNames || space?.name || project.name}</span>
           </div>}
           {usesApi && <span className="room-api-notice" title={t('本条消息和近期讨论将发给选中的模型 API。', 'This message and recent discussion will be sent to the selected model API.')}>

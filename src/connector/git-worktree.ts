@@ -245,7 +245,7 @@ export async function captureWorktreePatch(tree: TaskWorktree, baseline: string,
   }
 }
 
-export async function worktreeHandoff(tree: TaskWorktree, result: string, signal: AbortSignal, allowedPaths?: string[]): Promise<{
+export async function worktreeHandoff(tree: TaskWorktree, result: string, signal: AbortSignal, allowedPaths?: string[], detach = false): Promise<{
   result: string; worktreePatchHash?: string; worktreePatch?: string; needsExport?: boolean;
 }> {
   const summary = result + '\n\nGit worktree: ' + tree.path + '\nBranch: ' + tree.branch + '\nBase: ' + tree.base;
@@ -256,7 +256,7 @@ export async function worktreeHandoff(tree: TaskWorktree, result: string, signal
       const content = patch.toString('utf8');
       const hash = createHash('sha256').update(patch).digest('hex');
       const inline = summary + '\n\n```diff\n' + content + '```';
-      if (patch.length <= inlineBudget && Buffer.byteLength(JSON.stringify(inline)) <= 32 * 1024) {
+      if (!detach && patch.length <= inlineBudget && Buffer.byteLength(JSON.stringify(inline)) <= 32 * 1024) {
         return { result: inline, worktreePatchHash: hash };
       }
       return { result: summary + '\nA verified Git patch is available to downstream native workers (' + patch.length + ' bytes).',

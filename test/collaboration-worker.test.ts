@@ -218,10 +218,11 @@ test('execution receipts require an actual test command and numeric exit status,
     ['npm run typecheck:node','npm run typecheck:node'], ['/bin/bash -lc "npm test"','npm test'],
     ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "npm test"','npm test'],
     ['node --test test/real.test.js','node --test'], ['./gradlew testDebugUnitTest','gradlew testDebugUnitTest'],
+    ['.\\gradlew.bat --offline --no-daemon --max-workers=2 --console=plain :app:testDebugUnitTest --tests app.ExampleTest','gradlew testDebugUnitTest'],
     ['gradlew.bat test','gradlew test'], ['.\\gradlew.bat :app:connectedDebugAndroidTest','gradlew connectedDebugAndroidTest'],
   ]) assert.deepEqual(observedPublicationTest(raw,1),{command,exitCode:1});
   for (const raw of ['echo npm test','npm test || true','npm test --help','npm test --api-key example','npm test\nfalse',
-    './gradlew testDebugUnitTest -Pkey=example','npm test; npm test','pytest --collect-only','npm test | cat']) {
+    './gradlew --offline testDebugUnitTest --tests app.Test || true', './gradlew testDebugUnitTest -Pkey=example','npm test; npm test','pytest --collect-only','npm test | cat']) {
     assert.equal(observedPublicationTest(raw,0),undefined);
   }
   assert.equal(observedPublicationTest('npm test',null),undefined);
