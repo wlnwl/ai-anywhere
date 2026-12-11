@@ -204,3 +204,46 @@ test('managed initialization failure retries once before a reviewer can consume 
   assert.equal(c.take(1), null);
   assert.equal(c.claim(2).task.roomCourtStage, 'review');
 });
+
+test('a missing dispatch response can recover an approved task once without repeating intake or work', () => {
+  const c = setup();
+  c.configure(true, '/managed');
+  c.send();
+  c.finish(c.claim(1), '起草检查');
+  c.finish(c.claim(2), '准行\n保持范围');
+  const fail = (a: CollabAssignment) => c.finish(a, 'collab_agy_publication_invalid_response', { status: 'failed' });
+  const first = c.claim(0);
+  fail(first);
+  fail(c.claim(0));
+  const retry = c.claim(0);
+  assert.equal(retry.task.id, first.task.id);
+  assert.equal(retry.task.roomManaged?.dispatchRetry, true);
+  assert.equal(retry.task.roomManaged?.verdict, undefined);
+  assert.ok(retry.task.instructions.includes('Android 新增回归测试'));
+  assert.ok(retry.task.instructions.endsWith('只输出本次决定。'));
+  assert.ok(retry.previousResults.some(row => row.includes('保持范围')));
+  assert.ok(!retry.previousResults.some(row => row.includes('Android 新增回归测试')));
+  assert.throws(() => c.finish(first, '@工部 【改动】旧回执'), /claim_mismatch/);
+  c.finish(retry, '@工部 【改动】补测试');
+  assert.equal(c.claim(8).task.workspaceEdits, true);
+  assert.equal(c.tasks().filter(task => task.roomManaged?.phase === 'work').length, 1);
+  assert.equal(c.take(0), null);
+});
+
+test('dispatch recovery stops on rejection, disabled mode, a changed workspace, or a second missing lead reply', () => {
+  for (const policy of ['rejected', 'off', 'changed', 'exhausted']) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send();
+    c.finish(c.claim(1), '拟案');
+    c.finish(c.claim(2), policy === 'rejected' ? '退回\n材料不足' : '准行\n可执行');
+    const fail = () => c.finish(c.claim(0), 'collab_agy_publication_invalid_response', { status: 'failed' });
+    fail();
+    fail();
+    if (policy === 'off') c.configure(false);
+    if (policy === 'changed') c.configure(true, '/other');
+    if (policy === 'exhausted') fail();
+    assert.equal(c.take(0), null);
+    assert.equal(c.tasks().length, 3);
+  }
+});

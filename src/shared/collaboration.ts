@@ -112,6 +112,7 @@ export type CollabTask = {
     reconnectAttempts?: number;
     priorWorkId?: string;
     summaryRetry?: true;
+    dispatchRetry?: true;
   };
   roomCourtPreviousDispatchId?: string;
   roomAndroidDiagnostics?: true;

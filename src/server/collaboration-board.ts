@@ -13,7 +13,7 @@ import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attac
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
-import { managedAcceptance, managedDecision, managedInstructions, managedRework, managedWorker, retryManagedSummary, startManagedCourt } from './managed-court.js';
+import { managedAcceptance, managedDecision, managedInstructions, managedRework, managedWorker, retryManagedLead, startManagedCourt } from './managed-court.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
@@ -1688,7 +1688,9 @@ export class CollaborationBoard {
       if (!member) continue;
       let pubMembers: PubMember[] | undefined;
       for (const task of project.tasks) {
-        if ((task.status !== 'queued' && !retryManagedSummary(project, task)) || task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
+        if (task.status !== 'queued' && !(task.status === 'failed' && task.roomManaged &&
+            retryManagedLead(project, task, task.roomCourtStage === 'dispatch' && courtApproved(project, task)))) continue;
+        if (task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
             (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
         if (task.roomManaged && !deviceId.startsWith('api:') && !capabilities.managedResume) continue;
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
@@ -1738,7 +1740,11 @@ export class CollaborationBoard {
     const task = getTask(project, selected.task.id);
     if (task.status === 'failed' && task.roomManaged) {
       requeue(task);
-      task.roomManaged.summaryRetry = true;
+      if (task.roomCourtStage === 'dispatch') {
+        task.roomManaged.dispatchRetry = true;
+        delete task.roomManaged.verdict;
+        delete task.roomManaged.reason;
+      } else task.roomManaged.summaryRetry = true;
     }
     if (task.botModel || task.botReasoningEffort) {
       const issue = botSelectionIssue(capabilities.botModels, task.botModel, task.botReasoningEffort);
@@ -1872,6 +1878,11 @@ export class CollaborationBoard {
       if (task.roomSummaryTaskIds) {
         for (const id of task.roomSummaryTaskIds) {
           const worker = getTask(project, id);
+          if (task.roomManaged && task.roomCourtStage === 'dispatch' && worker.instructions === task.instructions) {
+            // The full owner request is already in currentMessage. Keep both offices' unabridged decisions.
+            previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status, result: worker.result }));
+            continue;
+          }
           if (task.roomManaged?.phase === 'summary') {
             const current = worker.roomManaged?.attempt === task.roomManaged.attempt;
             previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status,
@@ -1938,6 +1949,8 @@ export class CollaborationBoard {
         'Reply as the project bot ' + JSON.stringify(task.roomAgentName) + '.', task.scope, reviewRule,
         managedInstructions(task, task.roomCourtStage === 'dispatch' && courtApproved(project, task)),
         'Message:', task.instructions,
+        task.roomManaged && task.roomCourtStage === 'dispatch' &&
+          '尚书省当前步骤仅根据随附的中书省拟案和门下省复核结论作出分工决定。严禁调用工具或读取任何文件。核查路径、运行命令等要求由相应承办部门执行，尚书省不得重复执行。只输出本次决定。',
       ].filter(Boolean).join('\n');
     } else if (task.publicationRole === 'work') {
       assignedTask.instructions += '\n\n' +

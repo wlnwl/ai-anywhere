@@ -11,13 +11,19 @@ export function startManagedCourt(task: CollabTask, court: Court) {
   if (/android|安卓|adb|sdk|java|小米|apk/i.test(task.instructions)) task.roomAndroidDiagnostics = true;
 }
 
-// A connector can deliver all worker evidence, then fail while formatting the final reply.
-// Only the most recent round may retry, once, and only with its original bot and workspace.
-export function retryManagedSummary(project: CollabProject, task: CollabTask) {
+// Only the latest round may recover a missing reply, with the same read-only lead.
+// Dispatch has to be approved and have no descendants. Never replay a worker.
+export function retryManagedLead(project: CollabProject, task: CollabTask, approved: boolean) {
   const room = project.coordinatorRoom;
-  return task.status === 'failed' && task.roomManaged?.phase === 'summary' && task.workspaceEdits === false &&
-    !task.roomManaged.summaryRetry && !task.botBindingRevoked && room?.managed && room.leadBotId === task.roomBotId &&
-    room.managedWorkspace === task.roomManaged.workspace &&
+  const mode = task.roomManaged;
+  if (!mode || task.status !== 'failed' || task.workspaceEdits !== false) return false;
+  if (mode.phase === 'summary') {
+    if (mode.summaryRetry) return false;
+  } else if (mode.phase !== 'office' || task.roomCourtStage !== 'dispatch' || !approved || mode.dispatchRetry ||
+      task.roomDispatchIssue || Date.now() - task.updatedAt > 30 * 60_000 ||
+      project.tasks.some(row => row.roomParentTaskId === task.id || row.roomReturnForTaskId === task.id)) return false;
+  return !task.botBindingRevoked && room?.managed && room.leadBotId === task.roomBotId &&
+    room.managedWorkspace === mode.workspace &&
     ['collab_agy_publication_invalid_response', 'collab_agy_publication_network_error',
       'collab_room_no_final_reply'].includes(task.result) &&
     !project.tasks.some(row => row.roomMessageId === task.roomMessageId && (row.roomCourtRun ?? 1) > (task.roomCourtRun ?? 1));
@@ -40,7 +46,7 @@ export function managedInstructions(task: CollabTask, approved: boolean) {
     : '本项只读，直接交付检查结果和可复查依据。') +
     (mode.attempt > 1 ? '这是返工，请以最新门下省验收意见和上轮交付为依据修正。' : '');
   if (task.roomCourtStage === 'dispatch' && approved) return common +
-    '拟案已准行，必须实际派工。每项独占一行，用名单里的 @ 提及开头，任务与验收条件写在同一行，禁止列表前缀或代码块。涉及代码或测试文件修改必须派工部，在提及后的任务开头加【改动】，例如「@工部 【改动】实现需求并运行回归测试」。其他任务只读。工作台在回执齐全后自动送门下省验收、返工并交你汇总。';
+    '只输出派工行，每项限 120 字。执行者会收到本轮原始要求，无需复制路径、命令和背景。不要调用工具。拟案已准行，必须实际派工。每项独占一行，用名单里的 @ 提及开头，任务与验收条件写在同一行，禁止列表前缀或代码块。涉及代码或测试文件修改必须派工部，在提及后的任务开头加【改动】，例如「@工部 【改动】实现需求并运行回归测试」。其他任务只读。工作台在回执齐全后自动送门下省验收、返工并交你汇总。';
   return common + '本轮只起草或审议方案。可在独立工作树完成的修改与测试无需另行申请。';
 }
 
