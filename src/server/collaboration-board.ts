@@ -13,7 +13,7 @@ import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attac
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
-import { managedAcceptance, managedDecision, managedInstructions, managedRework, managedWorker, startManagedCourt } from './managed-court.js';
+import { managedAcceptance, managedDecision, managedInstructions, managedRework, managedWorker, retryManagedSummary, startManagedCourt } from './managed-court.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
@@ -1688,7 +1688,7 @@ export class CollaborationBoard {
       if (!member) continue;
       let pubMembers: PubMember[] | undefined;
       for (const task of project.tasks) {
-        if (task.status !== 'queued' || task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
+        if ((task.status !== 'queued' && !retryManagedSummary(project, task)) || task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
             (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
         if (task.roomManaged && !deviceId.startsWith('api:') && !capabilities.managedResume) continue;
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
@@ -1736,6 +1736,10 @@ export class CollaborationBoard {
     const state = structuredClone(this.state);
     const project = getProject(state, selected.project.id);
     const task = getTask(project, selected.task.id);
+    if (task.status === 'failed' && task.roomManaged) {
+      requeue(task);
+      task.roomManaged.summaryRetry = true;
+    }
     if (task.botModel || task.botReasoningEffort) {
       const issue = botSelectionIssue(capabilities.botModels, task.botModel, task.botReasoningEffort);
       if (issue) {
@@ -1868,6 +1872,14 @@ export class CollaborationBoard {
       if (task.roomSummaryTaskIds) {
         for (const id of task.roomSummaryTaskIds) {
           const worker = getTask(project, id);
+          if (task.roomManaged?.phase === 'summary') {
+            const current = worker.roomManaged?.attempt === task.roomManaged.attempt;
+            previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status,
+              attempt: worker.roomManaged?.attempt, acceptance: worker.roomManaged?.verdict,
+              ...(current && { result: worker.result.slice(0, 1200), tests: worker.publicationTests,
+                worktree: worker.worktree, patchHash: worker.worktreePatchHash }) }));
+            continue;
+          }
           const evidence = task.roomManaged && worker.roomManaged?.phase === 'work'
             ? { tests: worker.publicationTests, worktree: worker.worktree, patchHash: worker.worktreePatchHash } : undefined;
           previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status, result: worker.result, assignment: worker.instructions, evidence, acceptance: worker.roomManaged?.verdict, reason: worker.roomManaged?.reason }));

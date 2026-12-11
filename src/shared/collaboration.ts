@@ -111,6 +111,7 @@ export type CollabTask = {
     reconnectingAt?: number;
     reconnectAttempts?: number;
     priorWorkId?: string;
+    summaryRetry?: true;
   };
   roomCourtPreviousDispatchId?: string;
   roomAndroidDiagnostics?: true;
@@ -221,6 +222,7 @@ export function courtContinuation(thread: readonly CollabTask[], dispatch: Colla
       thread.some(task => task.status === 'queued' || task.status === 'running')) return;
 
   const summary = thread.find(task => task.roomReturnForTaskId === dispatch.id && !task.roomParentTaskId);
-  if (thread.some(task => task.roomParentTaskId === dispatch.id) && summary?.status !== 'completed') return;
+  const failedManagedSummary = summary?.roomManaged?.phase === 'summary' && summary.status === 'failed';
+  if (thread.some(task => task.roomParentTaskId === dispatch.id) && summary?.status !== 'completed' && !failedManagedSummary) return;
   return { dispatch, summary };
 }

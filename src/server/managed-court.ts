@@ -11,6 +11,18 @@ export function startManagedCourt(task: CollabTask, court: Court) {
   if (/android|安卓|adb|sdk|java|小米|apk/i.test(task.instructions)) task.roomAndroidDiagnostics = true;
 }
 
+// A connector can deliver all worker evidence, then fail while formatting the final reply.
+// Only the most recent round may retry, once, and only with its original bot and workspace.
+export function retryManagedSummary(project: CollabProject, task: CollabTask) {
+  const room = project.coordinatorRoom;
+  return task.status === 'failed' && task.roomManaged?.phase === 'summary' && task.workspaceEdits === false &&
+    !task.roomManaged.summaryRetry && !task.botBindingRevoked && room?.managed && room.leadBotId === task.roomBotId &&
+    room.managedWorkspace === task.roomManaged.workspace &&
+    ['collab_agy_publication_invalid_response', 'collab_agy_publication_network_error',
+      'collab_room_no_final_reply'].includes(task.result) &&
+    !project.tasks.some(row => row.roomMessageId === task.roomMessageId && (row.roomCourtRun ?? 1) > (task.roomCourtRun ?? 1));
+}
+
 export function managedInstructions(task: CollabTask, approved: boolean) {
   const mode = task.roomManaged;
   if (!mode) return;
@@ -20,7 +32,7 @@ export function managedInstructions(task: CollabTask, approved: boolean) {
     '现在是独立交付验收，替代拟案复核格式。核对本轮要求、每项交付、补丁和连接器记录的测试。必须使用本次 evidence.worktree、补丁和 evidence.tests，不能把工作树隔离判为未交付。代码任务的 tests 为空或有非零退出码，退回工部单独执行测试命令。不得把计划、口头声称或先前轮次当作本轮成果。首行只能是「验收通过」「退回返工」「需要协助」之一，后续说明证据、缺项和可执行修改意见。可修复问题选退回返工，缺外部授权等无法继续时才需要协助。';
   if (mode.phase === 'summary') return common +
     '本轮验收状态：' + (mode.verdict === 'passed' ? '验收通过' : '未通过，禁止宣称完成') +
-    '。在原帖汇总实际改动、证据、工作树路径与未验证项。' + (mode.reason ?? '');
+    '。在原帖用不超过 500 字汇总实际改动、证据、工作树路径与未验证项。只输出最终回复，禁止调用工具或重新派工。' + (mode.reason ?? '');
   if (mode.phase === 'work') return common + (task.workspaceEdits
     ? '当前工作目录是连接器分配的唯一可写交付树，以此为准。必须实际完成当前改动并执行相关测试。' +
       '中继只认连接器记录的测试退出码。请用单独一条命令运行对应的测试，如 node --test test/example.test.cjs、npm test、./gradlew :app:testDebugUnitTest 或 python -m pytest。' +

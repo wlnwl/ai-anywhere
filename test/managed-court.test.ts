@@ -164,3 +164,27 @@ test('explicit managed edits in a continuation cannot silently turn into a paper
   c.finish(a, '交付中断', { status: 'failed' });
   assert.throws(() => c.board.edit('collab.retryTask', { projectId: c.projectId, taskId: a.task.id }, c.identity), /account_forbidden/);
 });
+
+test('a malformed agy summary retries only the summary once and never reopens workers or an older round', () => {
+  const c = setup();
+  c.configure(true);
+  const messageId = c.send().roomMessages![0].id;
+  const dispatch = c.dispatch('@兵部 检查');
+  c.finish(c.claim(6), '已核对样本');
+  c.finish(c.claim(2), '验收通过\n样本符合条件');
+  const first = c.claim(0);
+  c.finish(first, 'collab_agy_publication_invalid_response', { status: 'failed' });
+  const retry = c.claim(0);
+  assert.equal(retry.task.id, first.task.id);
+  assert.notEqual(retry.claimId, first.claimId);
+  assert.equal(retry.task.roomManaged?.summaryRetry, true);
+  assert.equal(retry.task.roomManaged?.verdict, 'passed');
+  assert.ok(retry.previousResults.some(row => row.includes('已核对样本')));
+  assert.equal(c.take(6), null);
+  c.finish(retry, 'collab_agy_publication_invalid_response', { status: 'failed' });
+  assert.equal(c.take(0), null);
+  c.board.continueCourt({ projectId: c.projectId, messageId, expectedDispatchId: dispatch.task.id, note: '按原帖补验' },
+    c.agents, c.identity);
+  assert.equal(c.claim(1).task.roomCourtRun, 2);
+  assert.equal(c.take(0), null);
+});
