@@ -75,6 +75,8 @@ test('managed owner continuation uses one original post, checks a real patch and
   assert.equal(first.task.worktreeMode, 'required');
   assert.ok(first.previousResults.some(result => result.includes('新增 Android 测试')));
   assert.equal(first.task.workspaceEdits, true);
+  assert.match(first.task.instructions, /唯一可写交付树/);
+  assert.match(first.task.instructions, /单独一条命令/);
   c.change(first, 1);
   assert.equal(c.take(2), null);
   const read = c.claim(6);
@@ -82,6 +84,8 @@ test('managed owner continuation uses one original post, checks a real patch and
   c.finish(read, '交付检查清单');
   const review = c.claim(2);
   assert.equal(review.task.roomManaged?.phase, 'acceptance');
+  assert.match(review.task.instructions, /不得要求在来源目录落盘/);
+  assert.match(review.task.instructions, /evidence.tests/);
   assert.ok(review.previousResults.some(row => row.includes('diff --git')));
   assert.ok(review.previousResults.some(row => row.includes('exitCode')));
   c.finish(review, '验收通过\n假阳性');
