@@ -81,6 +81,7 @@ type CodexAppServerOptions = {
   webSearch?: boolean;
   readOnly?: boolean;
   publication?: boolean;
+  requestedChecks?: readonly string[];
   allowFullAccess?: boolean;
   modelSettingsPath?: string;
   managedSessions?: Pick<ManagedSessions, 'has' | 'add'>;
@@ -159,6 +160,7 @@ export class CodexAppServer extends EventEmitter {
   private readonly botModel: CodexAppServerOptions['botModel'];
   private readonly readOnly: boolean;
   private readonly publication: boolean;
+  private readonly requestedChecks?: readonly string[];
   allowFullAccess: boolean;
   child: ChildProcessWithoutNullStreams | null;
   readyPromise: Promise<void> | null;
@@ -196,6 +198,7 @@ export class CodexAppServer extends EventEmitter {
     this.botModel = options.botModel;
     this.readOnly = options.readOnly === true;
     this.publication = options.publication === true;
+    this.requestedChecks = options.requestedChecks;
     this.allowFullAccess = options.allowFullAccess === true;
     this.child = null;
     this.readyPromise = null;
@@ -1527,7 +1530,7 @@ export class CodexAppServer extends EventEmitter {
     if (method === 'item/completed') {
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const testEvidence = this.publication && item.type === 'commandExecution' && ['completed', 'failed'].includes(item.status)
-          ? observedPublicationTest(item.command, item.exitCode) : undefined;
+          ? observedPublicationTest(item.command, item.exitCode, this.requestedChecks) : undefined;
         emit('tool.completed', { ...summarizeItem(item), ...(testEvidence && { testEvidence }) });
         return;
       }

@@ -1956,7 +1956,12 @@ export class CollaborationBoard {
       assignedTask.instructions += '\n\n' +
         'Use the recorded answers and project conventions for reversible implementation and testing choices. Record significant assumptions and complete independent work within the approved scope. If essential information or authorization still blocks progress, group the unresolved questions in one ask or escalation. Any expansion of the approved scope needs a confirmed plan.';
     }
+    const requestedChecks = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.roomParentTaskId
+      ? getTask(project, task.roomParentTaskId).instructions.split(/\r?\n/).map(line => line.trim())
+        .filter(line => line.startsWith('node --test ') && line.length <= 512).slice(0, 16)
+      : undefined;
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
+      ...(requestedChecks?.length && { requestedChecks }),
       ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
       ...(task.roomAndroidDiagnostics && !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
       ...(workerArtifacts && { workerArtifacts: true }), context: project.context, task: assignedTask, claimId, files, ...(patches.length ? { patches } : {}),

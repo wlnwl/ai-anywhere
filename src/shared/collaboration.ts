@@ -202,6 +202,7 @@ export type CollabAssignment = {
   workerReplies?: true;
   workerArtifacts?: true;
   previousResults: string[];
+  requestedChecks?: string[];
   review?: CollabReviewEvidence & { taskId: string; title: string; instructions: string; scope?: string; expectedOutput?: string; workflowId?: string };
   resumeWorktree?: CollabTask['worktree'];
   patches?: Array<{ taskId: string; base: string; content: string }>;

@@ -366,13 +366,13 @@ function connect() {
           isBusy: () => codex.activeTurns.size > 0,
           send: frame => safeSend(current, frame),
           resetSocket: () => socket?.terminate(),
-          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel, roomToolApprovals) => agent === 'antigravity'
+          createRuntime: (cwd, permissionMode, webSearch, readOnly, publication, botModel, roomToolApprovals, requestedChecks) => agent === 'antigravity'
             ? new AntigravityAcpServer({
               bin: antigravityBin, appDataDir: antigravityAppDataDir, runtimeCwd: cwd,
               allowedRoots: [cwd], sandbox: permissionMode !== 'full', allowFullAccess: permissionMode === 'full',
               skipPermissions: permissionMode === 'full', webSearch, botModel, approvalOnceOnly: roomToolApprovals,
             })
-            : new CodexAppServer({ bin: codexBin, runtimeCwd: cwd, allowedRoots: [cwd], webSearch, readOnly, publication, botModel, allowFullAccess: permissionMode === 'full' }),
+            : new CodexAppServer({ bin: codexBin, runtimeCwd: cwd, allowedRoots: [cwd], webSearch, readOnly, publication, botModel, requestedChecks, allowFullAccess: permissionMode === 'full' }),
         });
         collaboration = worker;
         // Finish releasing a disconnected worker before polling with its replacement.

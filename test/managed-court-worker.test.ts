@@ -34,7 +34,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
       worktreeMode: 'off', workspaceEdits: false },
   };
   const managed: CollabAssignment = {
-    ...ordinary, claimId: 'work', largePatchesSupported: true,
+    ...ordinary, claimId: 'work', largePatchesSupported: true, requestedChecks: ['node --test probe.test.cjs'],
     task: { ...ordinary.task, id: 'work', instructions: 'Implement the change',
       roomManaged: { phase: 'work', attempt: 1 }, workspaceEdits: true, worktreeMode: 'required' },
   };
@@ -46,7 +46,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   const worker: CollaborationWorker = new CollaborationWorker({
     allowedRoots: [root], collaborationRoots: [root], worktreeStore: join(temp, 'store'),
     runtimeName: 'codex', collaborationPermissionMode: 'full', isBusy: () => false,
-    createRuntime(cwd, mode, _search, readOnly, restricted) {
+    createRuntime(cwd, mode, _search, readOnly, restricted, _model, _approval, checks) {
       const writing = reports.length === 0;
       assert.notEqual(cwd, root);
       assert.equal(mode, 'ask');
@@ -67,7 +67,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
             await writeFile(join(cwd, 'tracked.txt'), 'implemented\n');
             const probe = spawnSync(process.execPath, ['--test', 'probe.test.cjs'], { cwd, windowsHide: true, encoding: 'utf8' });
             assert.equal(probe.status, 0, probe.stdout + probe.stderr);
-            emit('tool.completed', { testEvidence: observedPublicationTest('node --test probe.test.cjs', probe.status) });
+            emit('tool.completed', { testEvidence: observedPublicationTest('node --test probe.test.cjs', probe.status, checks) });
           } else {
             scratch = cwd;
             assert.deepEqual(await readdir(cwd), []);
@@ -103,7 +103,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   await worker.run();
   const [work, chat] = reports;
   assert.equal(work.status, 'completed', work.result);
-  assert.deepEqual(work.publicationTests, [{ command: 'node --test', exitCode: 0 }]);
+  assert.deepEqual(work.publicationTests, [{ command: 'node --test probe.test.cjs', exitCode: 0 }]);
   assert.match(work.worktreePatch, /-baseline\n\+implemented/);
   assert.equal(work.worktreePatchHash, createHash('sha256').update(work.worktreePatch).digest('hex'));
   assert.match(work.result, /verified Git patch/);
@@ -116,4 +116,14 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   assert.equal(chat.publicationTests, undefined);
   assert.deepEqual(decisions, [false, false]);
   await assert.rejects(readdir(scratch), { code: 'ENOENT' });
+});
+
+test('only a named test file from the owner request can appear in a managed receipt', () => {
+  const command = 'node --test test/example.test.cjs';
+  assert.deepEqual(observedPublicationTest('pwsh -Command "' + command + '"', 0, [command]), { command, exitCode: 0 });
+  assert.equal(observedPublicationTest(command, 0, ['node --test test/other.test.cjs'])?.command, 'node --test');
+  for (const raw of ['node --test ../private.test.cjs', 'node --test /private.test.cjs', 'node --test private', command + ' secret']) {
+    assert.equal(observedPublicationTest(raw, 1, [raw])?.command, 'node --test');
+  }
+  assert.equal(observedPublicationTest(command + ' || true', 0, [command]), undefined);
 });

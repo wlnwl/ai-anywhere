@@ -54,19 +54,23 @@ export function publicationAccess(task: CollabTask, canWrite: boolean) {
 }
 
 // Report only a recognized command name and the runtime's integer exit status. Arguments may contain private values.
-export function observedCheckCommand(raw: unknown) {
+export function observedCheckCommand(raw: unknown, requestedChecks?: readonly string[]) {
   if (typeof raw !== 'string') return;
   const wrapper = /^(?:(?:\/[\w/-]+\/)?(?:ba|z)?sh -lc|(?:"[^"\r\n]+[\\/](?:pwsh|powershell)\.exe"|(?:[\w:\\/-]+[\\/])?(?:pwsh|powershell)(?:\.exe)?)(?: -NoProfile)? -Command) (["'])([^"'\r\n]+)\1$/i;
-  const command = wrapper.exec(raw)?.[2] ?? raw;
-  const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:--(?:offline|no-daemon|max-workers=\d+|console=plain) )*(?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)(?: --tests [\w.$]+)?$/.exec(command.trim());
+  const command = (wrapper.exec(raw)?.[2] ?? raw).trim();
+  // A managed owner can name a test file on its own line. Only echo an exact match
+  // already visible in the room, never arbitrary CLI arguments, paths or flags.
+  if (requestedChecks?.includes(command) && command.length <= 512 &&
+      /^node --test (?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]s$/.test(command)) return command;
+  const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:--(?:offline|no-daemon|max-workers=\d+|console=plain) )*(?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)(?: --tests [\w.$]+)?$/.exec(command);
   if (gradle) return 'gradlew ' + gradle[1];
-  const safe = /^(npm(?:\.cmd)? (?:test|run (?:test|typecheck|check)(?::(?:unit|integration|e2e|web|node|extension|test|docs))?)|(?:pnpm|yarn) (?:test|typecheck|check)|node --test|pytest|python(?:3)? -m pytest|go test|cargo test|dotnet test)(?: --)?(?: [\w./][\w./@:-]*)*$/i.exec(command.trim());
+  const safe = /^(npm(?:\.cmd)? (?:test|run (?:test|typecheck|check)(?::(?:unit|integration|e2e|web|node|extension|test|docs))?)|(?:pnpm|yarn) (?:test|typecheck|check)|node --test|pytest|python(?:3)? -m pytest|go test|cargo test|dotnet test)(?: --)?(?: [\w./][\w./@:-]*)*$/i.exec(command);
   return safe?.[1].toLowerCase().replace('npm.cmd', 'npm');
 }
 
-export function observedPublicationTest(raw: unknown, exitCode: unknown) {
+export function observedPublicationTest(raw: unknown, exitCode: unknown, requestedChecks?: readonly string[]) {
   if (typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode) || Math.abs(exitCode) > 2147483648) return;
-  const command = observedCheckCommand(raw);
+  const command = observedCheckCommand(raw, requestedChecks);
   if (command) return { command, exitCode };
 }
 

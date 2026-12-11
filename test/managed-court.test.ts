@@ -156,11 +156,12 @@ test('explicit managed edits in a continuation cannot silently turn into a paper
   c.configure(true, '/managed');
   assert.throws(() => c.board.edit('collab.configureMember',
     { projectId: c.projectId, enabled: true, deviceId: 'pc-8', workspace: '/changed' }, c.identity, c.agents), /account_forbidden/);
-  c.board.continueCourt({ projectId: c.projectId, messageId, expectedDispatchId: prior.task.id, note: '【改动】增加测试' },
+  c.board.continueCourt({ projectId: c.projectId, messageId, expectedDispatchId: prior.task.id, note: '【改动】增加测试\nnode --test test/sample.test.cjs' },
     c.agents, c.identity);
   c.dispatch('交由工部承办。');
   const a = c.claim(8);
   assert.equal(a.task.workspaceEdits, true);
+  assert.deepEqual(a.requestedChecks, ['node --test test/sample.test.cjs']);
   c.finish(a, '交付中断', { status: 'failed' });
   assert.throws(() => c.board.edit('collab.retryTask', { projectId: c.projectId, taskId: a.task.id }, c.identity), /account_forbidden/);
 });

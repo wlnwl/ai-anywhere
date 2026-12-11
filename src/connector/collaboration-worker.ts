@@ -38,7 +38,7 @@ type WorkerOptions = {
   listBotModels?(signal: AbortSignal): Promise<BotModelOption[]>;
   readAndroidDiagnostics?(signal: AbortSignal): Promise<RoomAndroidDiagnostics>;
   createRuntime(cwd: string, permissionMode: PermissionMode, webSearch?: boolean, readOnly?: boolean, publication?: boolean,
-    botModel?: BotTurnModel, roomToolApprovals?: boolean): CollaborationRuntime;
+    botModel?: BotTurnModel, roomToolApprovals?: boolean, requestedChecks?: readonly string[]): CollaborationRuntime;
   isBusy(): boolean;
   send(frame: BridgeFrame): boolean;
   resetSocket?(): void;
@@ -394,7 +394,8 @@ export class CollaborationWorker {
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch,
-                  !!roomDirectory || access === 'read', !!access, botModel, assignment.roomToolApprovals), taskCwd, assignment, taskSignal, tree, permissionMode,
+                  !!roomDirectory || access === 'read', !!access, botModel, assignment.roomToolApprovals,
+                  managed && assignment.task.workspaceEdits ? assignment.requestedChecks : undefined), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
                     taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone);
               };
