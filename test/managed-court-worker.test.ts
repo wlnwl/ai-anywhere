@@ -1,3 +1,7 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { RoomAttachments } from '../src/server/room-attachments.js';
+import { WORKER_EVIDENCE_DIR, ROOM_ATTACHMENT_MAX_BYTES } from '../src/shared/room-attachments.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,6 +18,15 @@ import type { BridgeFrame } from '../src/shared/protocol.js';
 test('managed Works hands off an isolated Git patch and observed test while ordinary chat stays read-only', async t => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'managed-court-')));
   t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
+  const files = new RoomAttachments(join(temp, 'attachments'));
+  const server = createServer((req, res) => void files.handle(req, res));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const relayUrl = 'ws://127.0.0.1:' + address.port + '/ws';
+  const artifact = Buffer.alloc(ROOM_ATTACHMENT_MAX_BYTES + 101, 77);
   const root = join(temp, 'project');
   await mkdir(root);
   const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
@@ -34,7 +47,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
       worktreeMode: 'off', workspaceEdits: false },
   };
   const managed: CollabAssignment = {
-    ...ordinary, claimId: 'work', largePatchesSupported: true, requestedChecks: ['node --test probe.test.cjs'],
+    ...ordinary, claimId: 'work', largePatchesSupported: true, workerArtifacts: true, requestedChecks: ['node --test probe.test.cjs'],
     task: { ...ordinary.task, id: 'work', instructions: 'Implement the change',
       roomManaged: { phase: 'work', attempt: 1 }, workspaceEdits: true, worktreeMode: 'required' },
   };
@@ -44,7 +57,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   let worktree: BridgeFrame | undefined;
   let scratch = '';
   const worker: CollaborationWorker = new CollaborationWorker({
-    allowedRoots: [root], collaborationRoots: [root], worktreeStore: join(temp, 'store'),
+    relayUrl, allowedRoots: [root], collaborationRoots: [root], worktreeStore: join(temp, 'store'),
     runtimeName: 'codex', collaborationPermissionMode: 'full', isBusy: () => false,
     createRuntime(cwd, mode, _search, readOnly, restricted, _model, _approval, checks) {
       const writing = reports.length === 0;
@@ -61,6 +74,8 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
           assert.equal(options.cwd, cwd);
           emit('approval.requested', { approvalId: 'outside-scope', summary: 'Request elevation' });
           if (writing) {
+            assert.match(options.text, /aianywhere-evidence/);
+            await writeFile(join(cwd, WORKER_EVIDENCE_DIR, 'debug.apk'), artifact);
             assert.equal(worktree?.path, cwd);
             assert.equal(worktree?.base, base);
             assert.equal(await readFile(join(cwd, 'tracked.txt'), 'utf8'), 'baseline\n');
@@ -94,7 +109,8 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
       if (frame.action === 'collab.finish') reports.push(frame.payload);
       queueMicrotask(() => {
         worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true,
-          data: frame.action === 'collab.claim' ? { assignment: assignments.shift() } : {} });
+          data: frame.action === 'collab.claim' ? { assignment: assignments.shift() }
+            : frame.action === 'collab.workerArtifactGrant' ? files.grant('court', () => true, { taskId: 'work', attempt: 1 }) : {} });
         if (reports.length === 2) worker.close();
       });
       return true;
@@ -104,6 +120,20 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   const [work, chat] = reports;
   assert.equal(work.status, 'completed', work.result);
   assert.deepEqual(work.publicationTests, [{ command: 'node --test probe.test.cjs', exitCode: 0 }]);
+  assert.equal(work.artifactIssue, undefined);
+  const [apk] = files.workerArtifacts('court', work.artifactIds, { taskId: 'work', attempt: 1 });
+  assert.equal(apk.name, 'debug.apk');
+  assert.equal(apk.size, artifact.length);
+  assert.equal(apk.sha256, createHash('sha256').update(artifact).digest('hex'));
+  const reader = new RoomAttachments(join(temp, 'attachments'));
+  assert.equal(reader.list('court')[0].sha256, apk.sha256);
+  const grant = files.grant('court', () => true);
+  const response = await fetch('http://127.0.0.1:' + address.port + grant.url + '/' + apk.id, {
+    headers: { Authorization: 'Bearer ' + grant.token },
+  });
+  assert.equal(response.status, 200);
+  assert.ok(Buffer.from(await response.arrayBuffer()).equals(artifact));
+  assert.doesNotMatch(work.worktreePatch, /debug\.apk/);
   assert.match(work.worktreePatch, /-baseline\n\+implemented/);
   assert.equal(work.worktreePatchHash, createHash('sha256').update(work.worktreePatch).digest('hex'));
   assert.match(work.result, /verified Git patch/);

@@ -10,6 +10,7 @@ import { WorkspaceDeveloperTools } from './workspace-developer-tools';
 import type { HostRequest } from './workspace-host-connection';
 import { OrcaNativeTools } from './orca-native-tools';
 import { FusionProjectRail, type FusionRailAgent } from './fusion-project-rail';
+import type { CenterView, DirectDevice } from './work-center';
 import { initialWorkspaceSelection } from './workspace-first-read';
 import { projectRoomBots } from '../../src/shared/project-bots';
 import { CollaborationFiles } from './collaboration-files';
@@ -29,6 +30,7 @@ import { AndroidDownloadLink } from './android-download-link';
 import { CreateProjectForm } from './create-project-form';
 import { CoordinatorOptions } from './coordinator-options';
 import type { DirectDraft } from './direct-chat';
+const WorkCenter = lazy(() => import('./work-center-panel'));
 const DirectChat = lazy(() => import('./direct-chat'));
 
 const CreateWorkspaceDialog = lazy(() => import('./create-workspace-dialog').then(m => ({ default: m.CreateWorkspaceDialog })));
@@ -105,6 +107,19 @@ function errorLabel(err: unknown) {
 export default function CollaborationBoard({ request, hostRequest, researchPanel, revision, directRevisions, relayOnline, deviceIds, onlineIds, labels, onClose, view, setView, isOwner }: BoardProps) {
   const [projects, setProjects] = useState<CollabProject[] | null>(null);
   const [viewerId, setViewerId] = useState<string>();
+  const [directDevices, setDirectDevices] = useState<DirectDevice[]>([]);
+  const [center, setCenter] = useState<CenterView | undefined>(() => {
+    const value = !researchPanel && new URLSearchParams(window.location?.search).get('center');
+    return value === 'tasks' || value === 'deliveries' ? value : undefined;
+  });
+  function changeCenter(next?: CenterView) {
+    setCenter(next);
+    if (!window.location?.href) return;
+    const url = new URL(window.location.href);
+    if (next) url.searchParams.set('center', next);
+    else url.searchParams.delete('center');
+    window.history.replaceState(window.history.state, '', url);
+  }
   const [channels, setChannels] = useState<Channel[]>([]);
   const [botArkMode, setBotArkMode] = useState<BotArkMode>('desktop');
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
@@ -129,6 +144,19 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [writeError, setWriteError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const mutating = useRef(false);
+  const includeDirectDevices = center === 'tasks';
+  useEffect(() => {
+    if (!relayOnline || !includeDirectDevices) return;
+    function refreshDevices() {
+      if (!document.hidden) setRefresh(value => value + 1);
+    }
+    const timer = window.setInterval(refreshDevices, 12_000);
+    document.addEventListener('visibilitychange', refreshDevices);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshDevices);
+    };
+  }, [relayOnline, includeDirectDevices]);
   useEffect(() => {
     if (researchPanel || view !== 'board') return;
     const params = new URLSearchParams(window.location?.search);
@@ -184,8 +212,9 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; canContinueCourt?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; directDevices?: DirectDevice[]; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; canContinueCourt?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }), ...(includeDirectDevices && { includeDirectDevices }) }).then(response => {
       if (current) {
+        setDirectDevices(response.directDevices ?? []);
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
         setBotArkNodes(response.botArkNodes);
@@ -200,7 +229,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
       }
     }).catch(error => { if (current) setReadError(errorLabel(error)); });
     return () => { current = false; };
-  }, [request, revision, refresh, relayOnline, selectedId, spaceId]);
+  }, [request, revision, refresh, relayOnline, selectedId, spaceId, includeDirectDevices]);
 
   function applyProject(updated: CollabProject) {
     setProjects(previous => {
@@ -260,6 +289,14 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
           onClick={() => { setCreating(value => !value); setWriteError(''); }}><span aria-hidden="true">{creating ? '×' : '+'}</span></button>
       </div>}
       <div className="workspace-head-actions">
+        <button type="button" className="center-launch" aria-label={t('全局任务指挥中心', 'Task center')} title={t('全局任务指挥中心', 'Task center')} aria-haspopup="dialog" onClick={() => changeCenter('tasks')}>
+          <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true"><path d="m3 6 2 2 4-5m-6 11 2 2 4-5M13 6h8m-8 8h8M3 21h18" /></svg>
+          <span>{t('任务指挥中心', 'Task center')}</span>
+        </button>
+        <button type="button" className="center-launch" aria-label={t('成果交付中心', 'Deliveries')} title={t('成果交付中心', 'Deliveries')} aria-haspopup="dialog" onClick={() => changeCenter('deliveries')}>
+          <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" fill="none" aria-hidden="true"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5" /></svg>
+          <span>{t('成果交付', 'Deliveries')}</span>
+        </button>
         <AndroidDownloadLink />
         <WorkspaceSuiteControl
           project={project}
@@ -329,6 +366,12 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
           busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} /></Suspense>}
       </>}
     </div>
+    {!researchPanel && center && projects && <Suspense fallback={<p role="status">{t('加载中…', 'Loading…')}</p>}>
+      <WorkCenter key={viewerId} view={center} changeView={changeCenter} projects={projects} devices={directDevices} viewerId={viewerId}
+        request={request} online={relayOnline} error={readError} refresh={() => setRefresh(value => value + 1)}
+        name={id => directDevices.find(item => item.deviceId === id)?.name ?? catalog.find(item => item.id === id)?.name ?? environmentDisplayName(id, labels)}
+        openThread={(projectId, workspaceId, messageId) => { changeCenter(); openWorkspace(projectId, workspaceId, messageId); }} />
+    </Suspense>}
   </main>;
 }
 
@@ -342,8 +385,8 @@ function ManagedCourtSettings({ project, busy, canManage, commit }: {
   const changed = managed !== !!room.managed || (managed && directory.trim() !== (room.managedWorkspace ?? ''));
   const title = t('总指挥托管模式', 'Managed coordinator mode');
   return <section className="collab-section" aria-label={title}>
-    <h3>{title} · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
-    <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收，最多返工两次。常规操作无需逐次确认。', 'Only new tasks and thread continuations from the team owner can run automatically. The coordinator delegates and the Chancellery checks the results, with up to two rounds of rework. Routine steps need no confirmation.')}</p>
+    <h3>{title} 2.0 · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
+    <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收，最多返工两次。凭据不足时只补验，代码有误时定向修复，已合格部门的回执可沿用。常规操作无需逐次确认。', 'Only new tasks and thread continuations from the team owner can run automatically. The coordinator delegates and the Chancellery checks the results, with up to two rounds of rework. Missing evidence triggers verification, while defects trigger focused repairs. Approved reports can be reused. Routine steps need no confirmation.')}</p>
     <p className="collab-help">{t('只有工部可改代码，须绑定电脑上的 Codex。工部在连接器已授权的 Git 仓库中使用独立工作树，并回传测试记录。不会自动合并或发布。', 'Only the Ministry of Works can edit code. Bind it to Codex on a computer. It reports test evidence from an isolated worktree in a connector-authorized Git repository. No automatic merges or deployments.')}</p>
     {canManage && <div className="collab-fields">
       <label className="collab-check"><input name="managed" type="checkbox" checked={managed}

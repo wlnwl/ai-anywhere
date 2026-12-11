@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { uploadPublicationArtifacts } from '../src/connector/publication-artifacts.js';
-import { ROOM_ATTACHMENT_MAX_BYTES, type RoomAttachment } from '../src/shared/room-attachments.js';
+import { WORKER_ARTIFACT_MAX_BYTES, type RoomAttachment } from '../src/shared/room-attachments.js';
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'anywhere-worker-evidence-'));
@@ -86,7 +86,7 @@ test('outside paths, linked files, excess size and a different project grant are
   await symlink(outside, join(f.worktree, 'linked-dir'), 'junction');
   await link(join(outside, 'report.log'), join(f.worktree, 'hard.log'));
   await writeFile(join(f.worktree, 'large.log'), 'x');
-  await truncate(join(f.worktree, 'large.log'), ROOM_ATTACHMENT_MAX_BYTES + 1);
+  await truncate(join(f.worktree, 'large.log'), WORKER_ARTIFACT_MAX_BYTES + 1);
   await assert.rejects(f.upload(['../outside/report.log']), /invalid_path/);
   await assert.rejects(f.upload(['linked-dir/report.log']), /artifact_path_invalid/);
   await assert.rejects(f.upload(['hard.log']), /artifact_path_invalid/);

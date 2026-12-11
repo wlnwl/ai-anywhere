@@ -13,7 +13,7 @@ import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attac
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
-import { managedAcceptance, managedDecision, managedInstructions, managedRework, managedWorker, retryManagedLead, startManagedCourt } from './managed-court.js';
+import { managedAcceptance, managedCheckpoint, managedDecision, managedInstructions, managedRework, managedWorker, namedManagedChecks, retryManagedLead, startManagedCourt } from './managed-court.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
@@ -335,6 +335,7 @@ function requeue(task: CollabTask) {
   delete task.storedWorktreePatch;
   delete task.publicationTests;
   delete task.publicationArtifacts;
+  delete task.artifactIssue;
   delete task.resumeAfterReviewId;
   task.deviceId = null;
   task.result = '';
@@ -1744,6 +1745,8 @@ export class CollaborationBoard {
         task.roomManaged.dispatchRetry = true;
         delete task.roomManaged.verdict;
         delete task.roomManaged.reason;
+        delete task.roomManaged.failureKind;
+        delete task.roomManaged.recovery;
       } else task.roomManaged.summaryRetry = true;
     }
     if (task.botModel || task.botReasoningEffort) {
@@ -1778,7 +1781,8 @@ export class CollaborationBoard {
     const allowConflictResolution = !task.publicationId && !!capabilities.conflictResolution && materializesPatches && task.workspaceEdits !== false && isIntegration(project, task);
     const worktreeTask = task.publicationRole === 'work' && task.worktreeMode === 'required';
     const workerReplies = capabilities.workerReplies === true && worktreeTask;
-    const workerArtifacts = workerReplies && capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
+    const managedFiles = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.worktreeMode === 'required';
+    const workerArtifacts = !!(workerReplies || managedFiles) && capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
     state.claims[task.id] = { claimId, deviceIdentity, ...(allowConflictResolution && { allowConflictResolution: true }),
       ...(workerReplies && { workerReplies: true }), ...(workerArtifacts && { workerArtifacts: true }) };
     task.status = 'running';
@@ -1786,7 +1790,7 @@ export class CollaborationBoard {
     task.deviceId = deviceId;
     task.updatedAt = Date.now();
     if (task.roomMessageId) task.roomProgress = { claimedAt: task.updatedAt, events: [] };
-    if (worktreeTask) task.workerAttempt = (task.workerAttempt ?? 0) + 1;
+    if (worktreeTask || workerArtifacts) task.workerAttempt = (task.workerAttempt ?? 0) + 1;
     let patches: NonNullable<CollabAssignment['patches']> = [];
     if (materializesPatches || task.publicationRole==='review' || (task.publicationRole==='work' && task.workspaceEdits===false)) {
       try {
@@ -1863,6 +1867,8 @@ export class CollaborationBoard {
       if (task.roomManaged?.phase === 'summary' && !task.roomManaged.verdict) {
         task.roomManaged.verdict = 'blocked';
         task.roomManaged.reason = '门下省未能完成验收，需核实实际交付。';
+        task.roomManaged.failureKind = 'review';
+        task.roomManaged.recovery = 'manual';
       }
       if (task.roomWorkerBotIds && !task.roomCourtStage && task.scope !== templateRoles.lead.instructions) previous.push(templateRoles.lead.instructions);
       if (task.roomCourtStage) {
@@ -1878,21 +1884,29 @@ export class CollaborationBoard {
       if (task.roomSummaryTaskIds) {
         for (const id of task.roomSummaryTaskIds) {
           const worker = getTask(project, id);
+          if (task.roomManaged && task.roomCourtStage === 'draft' && worker.roomManaged?.phase === 'summary' &&
+              worker.roomMessageId === task.roomMessageId && worker.roomManaged.workspace === task.roomManaged.workspace) {
+            previous.push(JSON.stringify({ previousCheckpoint: managedCheckpoint(project, worker) }));
+          }
           if (task.roomManaged && task.roomCourtStage === 'dispatch' && worker.instructions === task.instructions) {
             // The full owner request is already in currentMessage. Keep both offices' unabridged decisions.
             previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status, result: worker.result }));
             continue;
           }
           if (task.roomManaged?.phase === 'summary') {
-            const current = worker.roomManaged?.attempt === task.roomManaged.attempt;
+            const retained = task.roomManaged.retainedWorkIds?.includes(worker.id);
+            const current = retained || worker.roomManaged?.attempt === task.roomManaged.attempt;
             previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status,
-              attempt: worker.roomManaged?.attempt, acceptance: worker.roomManaged?.verdict,
+              attempt: worker.roomManaged?.attempt, acceptance: worker.roomManaged?.verdict, retained,
               ...(current && { result: worker.result.slice(0, 1200), tests: worker.publicationTests,
-                worktree: worker.worktree, patchHash: worker.worktreePatchHash }) }));
+                worktree: worker.worktree, patchHash: worker.worktreePatchHash, artifactIssue: worker.artifactIssue,
+                artifacts: worker.publicationArtifacts?.map(({ name, size }) => ({ name, size })) }) }));
             continue;
           }
           const evidence = task.roomManaged && worker.roomManaged?.phase === 'work'
-            ? { tests: worker.publicationTests, worktree: worker.worktree, patchHash: worker.worktreePatchHash } : undefined;
+            ? { tests: worker.publicationTests, worktree: worker.worktree, patchHash: worker.worktreePatchHash,
+                retained: task.roomManaged.retainedWorkIds?.includes(worker.id), artifactIssue: worker.artifactIssue,
+                artifacts: worker.publicationArtifacts?.map(({ name, size, sha256 }) => ({ name, size, sha256 })) } : undefined;
           previous.push(JSON.stringify({ worker: worker.roomAgentName, status: worker.status, result: worker.result, assignment: worker.instructions, evidence, acceptance: worker.roomManaged?.verdict, reason: worker.roomManaged?.reason }));
           if (task.roomManaged?.phase === 'acceptance' && worker.storedWorktreePatch) {
             try { previous.push(this.taskPatch(project.id, worker.id).content); }
@@ -1957,8 +1971,7 @@ export class CollaborationBoard {
         'Use the recorded answers and project conventions for reversible implementation and testing choices. Record significant assumptions and complete independent work within the approved scope. If essential information or authorization still blocks progress, group the unresolved questions in one ask or escalation. Any expansion of the approved scope needs a confirmed plan.';
     }
     const requestedChecks = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.roomParentTaskId
-      ? getTask(project, task.roomParentTaskId).instructions.split(/\r?\n/).map(line => line.trim())
-        .filter(line => line.startsWith('node --test ') && line.length <= 512).slice(0, 16)
+      ? namedManagedChecks(getTask(project, task.roomParentTaskId).instructions)
       : undefined;
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
       ...(requestedChecks?.length && { requestedChecks }),
@@ -2136,21 +2149,21 @@ export class CollaborationBoard {
     const summary = project.tasks.find(t => t.roomReturnForTaskId === dispatch.id && t.roomManaged?.phase === 'summary');
     if (!summary?.roomManaged || summary.status !== 'queued' || !summary.roomSummaryTaskIds?.includes(check.id)) return;
     const workers = check.roomSummaryTaskIds!.map(id => getTask(project, id));
-    let decision = managedDecision(check, workers);
+    let { decision, remedies } = managedDecision(check, workers, project);
     for (const worker of workers) {
       if (worker.worktreePatchHash) {
         try { this.taskPatch(project.id, worker.id); }
-        catch { decision = { verdict: 'blocked', reason: '已登记的 Git 补丁不可用，无法复核' }; }
+        catch { decision = { verdict: 'blocked', failureKind: 'evidence', recovery: 'manual', reason: '已登记的 Git 补丁不可用，无法复核' }; }
       }
     }
     Object.assign(check.roomManaged!, decision);
     if (decision.verdict === 'rework') {
       const room = project.coordinatorRoom;
-      const canRepeat = room?.managed && room.managedWorkspace === check.roomManaged!.workspace &&
+      const canRepeat = room?.managed && room.leadBotId === dispatch.roomBotId && room.managedWorkspace === check.roomManaged!.workspace &&
         [dispatch, check, ...workers].every(source => !source.botBindingRevoked &&
           project.bots?.some(bot => bot.id === source.roomBotId && bot.routeId === source.targetDeviceId) &&
           state.bindings[project.id]['route:' + source.targetDeviceId] === state.claims[source.id]?.deviceIdentity);
-      const revisions = canRepeat && managedRework(check, workers, dispatch);
+      const revisions = canRepeat && managedRework(check, workers, dispatch, remedies);
       if (revisions) {
         const index = project.tasks.indexOf(summary);
         project.tasks.splice(index, 0, ...revisions);
@@ -2159,6 +2172,10 @@ export class CollaborationBoard {
         if (roomSize(project, project.tasks.filter(t => t.roomMessageId)) <= ROOM_BYTES &&
             this.boardSize(state) <= MAX_FRAME_BYTES * 0.9) {
           summary.roomManaged.attempt++;
+          summary.roomManaged.retainedWorkIds = revisions.at(-1)!.roomManaged!.retainedWorkIds;
+          summary.roomManaged.failureKind = decision.failureKind;
+          summary.roomManaged.recovery = decision.recovery;
+          summary.roomManaged.reason = decision.reason;
           return;
         }
         summary.roomSummaryTaskIds = earlier;
@@ -2166,8 +2183,12 @@ export class CollaborationBoard {
         check.roomDispatchIssue = 'collab_room_busy';
       }
       check.roomManaged!.verdict = 'blocked';
+      check.roomManaged!.recovery = 'manual';
+      if (!canRepeat || revisions) check.roomManaged!.failureKind = 'external';
       check.roomManaged!.reason = (!canRepeat ? '授权或执行节点已变化。' : revisions ? '聊天室空间不足。' : '两次返工后仍未达标。') + decision.reason;
     }
+    summary.roomManaged.failureKind = check.roomManaged!.failureKind;
+    summary.roomManaged.recovery = check.roomManaged!.recovery;
     summary.roomManaged.verdict = check.roomManaged!.verdict;
     summary.roomManaged.reason = check.roomManaged!.reason;
   }
@@ -2184,6 +2205,10 @@ export class CollaborationBoard {
       throw new Error('collab_worker_reply_pending');
     }
     let result = boundedResult(payload.result);
+    const artifactIssue = payload.artifactIssue;
+    if (artifactIssue !== undefined && (typeof artifactIssue !== 'string' || !claim.workerArtifacts || existing.roomManaged?.phase !== 'work' ||
+        !existing.worktree || !['upload_failed', 'invalid_files', 'too_large', 'storage_full'].includes(artifactIssue)))
+      throw new Error('collab_worker_artifacts_invalid');
     let artifacts: RoomAttachment[] | undefined;
     if (payload.artifactIds !== undefined) {
       if (!claim.workerArtifacts || !existing.workerAttempt || !existing.worktree || !this.roomDirectory?.taskArtifacts) {
@@ -2269,7 +2294,7 @@ export class CollaborationBoard {
 
     if (existing.status === status && existing.result === result && existing.worktreePatchHash === hash && existing.reviewDecision === decision && existing.worktreePatchScope === scope &&
         JSON.stringify(existing.publicationTests)===JSON.stringify(tests) &&
-        JSON.stringify(existing.publicationArtifacts) === JSON.stringify(artifacts) &&
+        existing.artifactIssue === artifactIssue && JSON.stringify(existing.publicationArtifacts) === JSON.stringify(artifacts) &&
         (status === 'failed' || JSON.stringify(existing.deliveryReceipt) === JSON.stringify(deliveryReceipt))) return { ok: true };
     if (existing.status !== 'running') throw new Error('collab_task_not_running');
     const state = structuredClone(this.state);
@@ -2296,6 +2321,7 @@ export class CollaborationBoard {
     }
     task.result = result;
     if (artifacts) task.publicationArtifacts = artifacts;
+    if (artifactIssue) task.artifactIssue = artifactIssue;
     if (deliveryReceipt) task.deliveryReceipt = deliveryReceipt;
     if(tests) task.publicationTests=tests;
     if (scope === 'integrated') task.worktreePatchScope = scope;
@@ -2439,6 +2465,8 @@ export class CollaborationBoard {
     if (task.roomManaged && task.roomCourtStage === 'dispatch' &&
         !project.tasks.some(row => row.roomReturnForTaskId === task.id)) {
       task.roomManaged.verdict = 'blocked';
+      task.roomManaged.failureKind = !courtApproved(project, task) ? 'review' : 'execution';
+      task.roomManaged.recovery = 'manual';
       task.roomManaged.reason = !courtApproved(project, task) ? '未获准行' : task.roomDispatchIssue ?? '尚书省未返回有效分工';
     }
     this.commit(state);

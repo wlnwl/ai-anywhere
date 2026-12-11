@@ -32,3 +32,13 @@ export class SessionStatusOverlay {
     return changed ? next : sessions;
   }
 }
+
+// The relay only needs aggregate counts. Never forward titles, thread IDs or approval text.
+export function directTaskCounts(inbox: { rows: { state: string }[]; complete: boolean }, hasMore: boolean) {
+  let running = 0, approval = 0;
+  for (const row of inbox.rows) {
+    if (row.state === 'approval') approval++;
+    else if (row.state === 'running') running++;
+  }
+  return { running, approval, partial: hasMore || !inbox.complete };
+}

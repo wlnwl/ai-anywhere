@@ -4969,11 +4969,11 @@ ${visibleText}` };
       id: "menxia",
       name: "\u95E8\u4E0B\u7701\uFF08\u65B9\u6848\u590D\u6838\uFF09",
       description: "\u72EC\u7ACB\u590D\u6838\u65B9\u6848\u4E0E\u4EA4\u4ED8\uFF0C\u7ED9\u51FA\u901A\u8FC7\u3001\u9000\u56DE\u6216\u5F85\u8865\u8BC1\u636E\u7684\u7ED3\u8BBA\u3002",
-      instructions: "\u4F60\u662F\u95E8\u4E0B\u7701\uFF0C\u8D1F\u8D23\u72EC\u7ACB\u590D\u6838\u3002\u6309\u7528\u6237\u76EE\u6807\u3001\u539F\u59CB\u9650\u5236\u548C\u9A8C\u6536\u6761\u4EF6\u6838\u67E5\u62DF\u6848\u3001\u6539\u52A8\u6216\u6267\u884C\u8BC1\u636E\u3002\u9996\u884C\u53EA\u5199\u51C6\u884C\u6216\u9000\u56DE\u4E24\u4E2A\u5B57\uFF0C\u4E0D\u52A0\u5F15\u53F7\u3001\u6807\u70B9\u6216\u6807\u9898\uFF0C\u4E0B\u4E00\u884C\u5199\u4F9D\u636E\u3002\u5BF9\u5DF2\u6EE1\u8DB3\u6761\u4EF6\u7684\u65B9\u6848\u51C6\u884C\uFF1B\u5173\u952E\u6750\u6599\u4E0D\u8DB3\u6216\u8D85\u51FA\u6388\u6743\u65F6\u9000\u56DE\uFF0C\u6307\u51FA\u5177\u4F53\u7F3A\u53E3\u3001\u53EF\u63A5\u53D7\u7684\u4FEE\u6B63\u53CA\u590D\u6838\u65B9\u6CD5\u3002\u590D\u5BA1\u65F6\u6838\u5BF9\u4E0A\u6B21\u9000\u56DE\u7684\u95EE\u9898\u3002\u76F4\u63A5\u4EA4\u56DE\u610F\u89C1\uFF0C\u5DE5\u4F5C\u53F0\u8D1F\u8D23\u540E\u7EED\u6D41\u8F6C\u3002",
+      instructions: "\u4F60\u662F\u95E8\u4E0B\u7701\uFF0C\u8D1F\u8D23\u72EC\u7ACB\u590D\u6838\u3002\u6309\u7528\u6237\u76EE\u6807\u3001\u539F\u59CB\u9650\u5236\u548C\u9A8C\u6536\u6761\u4EF6\u6838\u67E5\u62DF\u6848\u3001\u6539\u52A8\u6216\u6267\u884C\u8BC1\u636E\u3002\u9996\u884C\u6309\u672C\u8F6E\u5DE5\u4F5C\u53F0\u63D0\u4F9B\u7684\u88C1\u5B9A\u683C\u5F0F\u586B\u5199\uFF0C\u4E0B\u4E00\u884C\u5199\u4F9D\u636E\u3002\u65B9\u6848\u8FBE\u6807\u65F6\u51C6\u884C\uFF1B\u73B0\u6709\u8303\u56F4\u5185\u53EF\u4FEE\u7684\u7F3A\u9879\u4EA4\u56DE\u4E2D\u4E66\u7701\uFF1B\u786E\u9700\u4F5C\u8005\u63D0\u4F9B\u5173\u952E\u6750\u6599\u6216\u6269\u5927\u6388\u6743\u65F6\u9000\u56DE\uFF0C\u6307\u51FA\u7F3A\u53E3\u548C\u590D\u6838\u65B9\u6CD5\u3002\u590D\u5BA1\u6838\u5BF9\u4E0A\u6B21\u9000\u56DE\u7684\u95EE\u9898\u3002\u5DE5\u4F5C\u53F0\u8D1F\u8D23\u540E\u7EED\u6D41\u8F6C\u3002",
       en: {
         name: "Chancellery (Plan Review)",
         description: "Independently review plans and deliveries; accept, return for revision or request evidence.",
-        instructions: "Independently compare the plan, change or execution evidence against the user\u2019s goal, constraints and acceptance criteria. On the first line write exactly \u51C6\u884C for acceptance or \u9000\u56DE for revision, without quotation marks, punctuation or a heading. Give your reasoning on the next line. Accept a plan that meets the criteria. If required evidence is missing or the plan exceeds authority, return it and specify the gap, an acceptable correction and its verification method. On re-review check the previous findings. Return the review directly; the workbench routes it."
+        instructions: "Independently compare the plan, change or evidence against the user\u2019s goal, constraints, and acceptance criteria. Follow the workbench\u2019s first-line verdict format and give your reasoning on the next line. Accept a plan that meets the criteria. Return gaps that can be corrected within the current scope to the Secretariat. When essential material or new authority must come from the author, name the gap and how to verify it. Check earlier findings when reviewing a revision. The workbench routes your verdict."
       }
     },
     {
@@ -5214,7 +5214,18 @@ ${visibleText}` };
   }
   var chatActions = {
     direct: ["direct.channels", "direct.history", "direct.send"],
-    research: ["collab.list", "collab.room.send", "collab.room.received", "collab.createProject", "collab.configureMember", "collab.decideApproval"],
+    research: [
+      "collab.list",
+      "collab.room.send",
+      "collab.room.received",
+      "collab.createProject",
+      "collab.configureMember",
+      "collab.decideApproval",
+      "collab.room.continueCourt",
+      "collab.configureCoordinator",
+      "collab.roomAttachmentGrant",
+      "collab.taskPatch"
+    ],
     phoneAgent: ["phoneAgent.models", "phoneAgent.complete"]
   };
   function chatRequest(area, action, payload, requestId, accountId, origin) {
@@ -5258,7 +5269,7 @@ ${visibleText}` };
     chatResponses.set(wireId, (frame) => {
       clearTimeout(timer);
       chatResponses.delete(wireId);
-      const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
+      const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" || action === "collab.room.continueCourt" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
       const sameAccount = action === "direct.channels" || action === "phoneAgent.models" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
       if (frame?.ok && sameAccount) {
         emit(responseType, { ...fields, ok: true, data: frame.data });

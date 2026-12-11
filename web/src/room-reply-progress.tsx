@@ -6,12 +6,28 @@ import { dateLocale, t } from './i18n';
 
 const clock = new Intl.DateTimeFormat(dateLocale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+export function recoveryLabel(task: CollabTask) {
+  const mode = task.roomManaged;
+  if (!mode) return '';
+  const kind = mode.failureKind && {
+    evidence: t('缺少凭据', 'Missing evidence'), tests: t('测试未通过', 'Failed tests'),
+    implementation: t('代码需修改', 'Changes needed'), execution: t('执行中断', 'Execution interrupted'),
+    review: t('复核异常', 'Review issue'), external: t('等待外部条件', 'External dependency'),
+    stalled: t('重复交付未解决问题', 'No progress'),
+  }[mode.failureKind];
+  const action = mode.recovery && {
+    verify: t('仅补验', 'Verify only'), repair: t('修复并复测', 'Fix and retest'),
+    retry: t('自动重试', 'Automatic retry'), manual: t('需人工处理', 'Needs attention'),
+  }[mode.recovery];
+  return [kind, action].filter(Boolean).join(' · ');
+}
+
 // The relay can reject an apparent pass when the patch or test evidence is missing.
 export function managedVerdict(task: CollabTask) {
   const managed = task.roomManaged;
   if (managed?.phase !== 'acceptance' || !managed.verdict) return;
   const label = { passed: t('验收通过', 'Accepted'), rework: t('退回返工', 'Rework requested'), blocked: t('托管受阻', 'Blocked') };
-  return [label[managed.verdict], managed.reason].filter(Boolean).join(' · ');
+  return [label[managed.verdict], recoveryLabel(task), managed.reason].filter(Boolean).join(' · ');
 }
 
 export function managedRole(task: CollabTask) {
@@ -19,7 +35,7 @@ export function managedRole(task: CollabTask) {
   if (!managed) return;
   switch (managed.phase) {
     case 'work':
-      if (managed.attempt > 1) return t(`返工 ${managed.attempt - 1}/2`, `Rework ${managed.attempt - 1}/2`);
+      if (managed.attempt > 1) return [t(`返工 ${managed.attempt - 1}/2`, `Rework ${managed.attempt - 1}/2`), recoveryLabel(task)].filter(Boolean).join(' · ');
       return task.workspaceEdits ? t('执行 · 独立工作树', 'Work · Isolated worktree') : t('执行 · 只读', 'Work · Read-only');
     case 'acceptance': return t('自动验收', 'Acceptance');
     case 'summary': return t('汇总', 'Summary');
@@ -44,7 +60,8 @@ export function RoomThreadReceipt({ targets, replies }: { targets: readonly stri
   if (current.length) {
     const active = current.filter(task => task.status === 'running' || task.status === 'queued');
     const attempt = Math.max(...current.map(task => task.roomManaged!.attempt));
-    const workers = current.filter(task => task.roomManaged?.phase === 'work' && task.roomManaged.attempt === attempt);
+    const retained = current.find(task => task.roomManaged?.attempt === attempt && task.roomManaged.retainedWorkIds?.length)?.roomManaged?.retainedWorkIds ?? [];
+    const workers = current.filter(task => task.roomManaged?.phase === 'work' && (task.roomManaged.attempt === attempt || retained.includes(task.id)));
     const count = workers.filter(task => task.status === 'completed').length + '/' + workers.length;
     const latest = current.filter(task => task.roomManaged?.attempt === attempt && task.roomManaged.verdict).at(-1)?.roomManaged;
     const status = active.some(task => task.roomManaged?.reconnectingAt != null) ? t('等待自动恢复', 'Waiting to resume')
@@ -56,6 +73,7 @@ export function RoomThreadReceipt({ targets, replies }: { targets: readonly stri
     return <p className="room-thread-receipt">
       <strong>{t('总指挥托管', 'Managed')} · {status}</strong>
       {!!workers.length && <span>{t(`执行回报 ${count}`, `Worker results ${count}`)}</span>}
+      {!!retained.length && <span>{t(`沿用 ${retained.length} 份回执`, `Reused ${retained.length} reports`)}</span>}
     </p>;
   }
   const direct = new Map(replies.filter(task => !task.roomParentTaskId && !task.roomReturnForTaskId)

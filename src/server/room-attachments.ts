@@ -1,12 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { safeUploadName } from '../shared/file-upload.js';
 import type { CollabFile } from '../shared/collaboration.js';
 import {
+  WORKER_ARTIFACT_MAX_BYTES, WORKER_ARTIFACT_PROJECT_BYTES,
   ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_FILES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, ROOM_ATTACHMENT_MAX_PROJECT_BYTES,
   ROOM_ATTACHMENT_MAX_TASK_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, ROOM_ATTACHMENT_MAX_WORKER_FILES, isRoomTaskText,
   type RoomAttachment, type RoomAttachmentGrant, type WorkerAttachmentScope,
@@ -145,25 +146,28 @@ export class RoomAttachments {
     if (requestedId !== undefined && (typeof requestedId !== 'string' || !idPattern.test(requestedId))) {
       throw new HttpError(400, 'room_attachment_selection_invalid');
     }
-    if (Number(req.headers['content-length']) > ROOM_ATTACHMENT_MAX_BYTES) throw new HttpError(413, 'room_attachment_too_large');
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      size += chunk.length;
-      if (size > ROOM_ATTACHMENT_MAX_BYTES) throw new HttpError(413, 'room_attachment_too_large');
-      chunks.push(chunk);
-    }
-    const bytes = Buffer.concat(chunks, size);
+    const limit = worker ? WORKER_ARTIFACT_MAX_BYTES : ROOM_ATTACHMENT_MAX_BYTES;
+    if (Number(req.headers['content-length']) > limit) throw new HttpError(413, 'room_attachment_too_large');
     const files = this.files(projectId);
-    const metadata: RoomAttachment = { id: requestedId ?? randomUUID(), projectId, name, size,
-      sha256: createHash('sha256').update(bytes).digest('hex'), createdAt: Date.now(), ...(worker && { worker }) };
     const dir = this.projectDir(projectId);
     const pending = dir && join(dir, '.pending-' + randomUUID());
+    const chunks: Buffer[] = [];
+    const hash = createHash('sha256');
+    let size = 0;
     try {
-      if (pending) {
-        mkdirSync(pending, { recursive: true, mode: 0o700 });
-        await writeFile(join(pending, 'content'), bytes, { mode: 0o600, flag: 'wx' });
-      }
+      if (pending) mkdirSync(pending, { recursive: true, mode: 0o700 });
+      const destination = pending ? await open(join(pending, 'content'), 'wx', 0o600) : undefined;
+      try {
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += chunk.length;
+          if (size > limit) throw new HttpError(413, 'room_attachment_too_large');
+          hash.update(chunk);
+          if (destination) await destination.writeFile(chunk);
+          else chunks.push(chunk);
+        }
+      } finally { await destination?.close(); }
+      const metadata: RoomAttachment = { id: requestedId ?? randomUUID(), projectId, name, size,
+        sha256: hash.digest('hex'), createdAt: Date.now(), ...(worker && { worker }) };
       // Another upload or a membership change may have completed while reading/writing the body.
       this.authorize(projectId, req.headers.authorization);
       const existing = files.get(metadata.id)?.metadata;
@@ -178,15 +182,16 @@ export class RoomAttachments {
           file.metadata.worker.attempt === worker.attempt).length >= ROOM_ATTACHMENT_MAX_WORKER_FILES) {
         throw new HttpError(409, 'collab_worker_artifacts_invalid');
       }
-      if (files.size >= ROOM_ATTACHMENT_MAX_FILES ||
-          [...files.values()].reduce((sum, file) => sum + file.metadata.size, size) > ROOM_ATTACHMENT_MAX_PROJECT_BYTES) {
+      const group = [...files.values()].filter(file => !!file.metadata.worker === !!worker);
+      if (group.length >= ROOM_ATTACHMENT_MAX_FILES ||
+          group.reduce((sum, file) => sum + file.metadata.size, size) > (worker ? WORKER_ARTIFACT_PROJECT_BYTES : ROOM_ATTACHMENT_MAX_PROJECT_BYTES)) {
         throw new HttpError(409, 'room_attachment_project_full');
       }
       if (dir && pending) {
         writeFileSync(join(pending, 'meta.json'), JSON.stringify(metadata), { mode: 0o600, flag: 'wx' });
         renameSync(pending, join(dir, metadata.id));
       }
-      files.set(metadata.id, { metadata, ...(!dir && { bytes }) });
+      files.set(metadata.id, { metadata, ...(!dir && { bytes: Buffer.concat(chunks, size) }) });
       return metadata;
     } finally {
       if (pending) rmSync(pending, { recursive: true, force: true });

@@ -462,7 +462,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     if (action === 'collab.list' && first) {
       // Share the initial effect replay in Strict Mode, then use fresh reads.
       queueMicrotask(() => { if (firstWorkspaceList.current === first) firstWorkspaceList.current = null; });
-      if (payload.projectId === first.projectId && (payload.workspaceId ?? '') === first.workspaceId) return first.result as Promise<T>;
+      if (!!payload.includeDirectDevices === first.includeDirectDevices && payload.projectId === first.projectId && (payload.workspaceId ?? '') === first.workspaceId) return first.result as Promise<T>;
     }
     return requestCollaboration<T>(action, payload);
   }, [requestCollaboration]);

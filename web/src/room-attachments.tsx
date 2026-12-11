@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CollabRoomMessage } from '../../src/shared/collaboration';
 import { ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_PER_MESSAGE, type RoomAttachment, type RoomAttachmentGrant } from '../../src/shared/room-attachments';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { dateLocale, t } from './i18n';
 import './room-attachments.css';
 
@@ -40,6 +42,7 @@ function sizeLabel(bytes: number) {
 
 function attachmentError(error: unknown) {
   switch (error instanceof Error ? error.message : '') {
+    case 'room_attachment_integrity': return t('文件大小或 SHA-256 校验失败，已阻止下载。请刷新后重试。', 'Size or SHA-256 verification failed. The download was blocked. Refresh and retry.');
     case 'room_attachment_too_large': return t('文件超过 8 MB。', 'The file exceeds 8 MB.');
     case 'room_attachment_project_full': return t('项目附件空间已满。', 'The project attachment limit was reached.');
     case 'room_attachment_name_invalid': return t('文件名无法使用。请重命名后重试。', 'Rename the file and try again.');
@@ -140,6 +143,19 @@ export function RoomAttachmentPicker({ access, files, add, remove, busy, uploadi
   </div>;
 }
 
+// Keep peak memory bounded for large APKs. No object URL or preview is created before validation.
+export async function verifyAttachment(blob: Blob, file: Pick<RoomAttachment, 'size' | 'sha256'>, signal: AbortSignal) {
+  if (blob.size !== file.size) throw Error('room_attachment_integrity');
+  const digest = sha256.create();
+  const chunk = 2 * 1024 * 1024;
+  for (let offset = 0; offset < blob.size; offset += chunk) {
+    signal.throwIfAborted();
+    digest.update(new Uint8Array(await blob.slice(offset, offset + chunk).arrayBuffer()));
+  }
+  signal.throwIfAborted();
+  if (bytesToHex(digest.digest()) !== file.sha256) throw Error('room_attachment_integrity');
+}
+
 function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; access?: AttachmentAccess; source?: ReactNode }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -160,7 +176,7 @@ function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; ac
     try {
       const response = await access('/' + file.id, { signal: controller.signal });
       const blob = await response.blob();
-      controller.signal.throwIfAborted();
+      await verifyAttachment(blob, file, controller.signal);
       if (wantsPreview && imageMime) {
         setPreview({ image: URL.createObjectURL(blob.slice(0, blob.size, 'image/' + imageMime)) });
       } else if (wantsPreview && previewText) {
@@ -184,7 +200,7 @@ function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; ac
       {(imageMime || previewText) && <button type="button" disabled={busy} aria-expanded={!!preview} onClick={() => void open(true)}>
         {preview ? t('收起', 'Hide') : t('预览', 'Preview')}
       </button>}
-      <button type="button" disabled={busy} onClick={() => void open(false)}>{t('下载', 'Download')}</button>
+      <button type="button" disabled={busy} onClick={() => void open(false)}>{busy ? t('读取并校验…', 'Verifying…') : t('下载', 'Download')}</button>
     </>}
     {source}
     {error && <span role="alert" className="collab-error">{error}</span>}

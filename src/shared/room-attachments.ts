@@ -4,6 +4,9 @@ export const ROOM_ATTACHMENT_MAX_FILES = 64;
 export const ROOM_ATTACHMENT_MAX_PER_MESSAGE = 8;
 export const ROOM_ATTACHMENT_MAX_TASK_FILES = 4;
 export const ROOM_ATTACHMENT_MAX_WORKER_FILES = 4;
+// Signed worker grants have separate storage so a build cannot exhaust the normal chat quota.
+export const WORKER_ARTIFACT_MAX_BYTES = 128 * 1024 * 1024;
+export const WORKER_ARTIFACT_PROJECT_BYTES = 512 * 1024 * 1024;
 export const ROOM_ATTACHMENT_MAX_TASK_BYTES = 64 * 1024;
 export const WORKER_EVIDENCE_DIR = '.aianywhere-evidence';
 

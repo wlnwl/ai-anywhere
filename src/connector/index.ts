@@ -1,3 +1,4 @@
+import { directTaskCounts } from '../shared/session-status.js';
 import { WebSocket } from 'ws';
 import { BrowserSessionBroker } from '../browser-control/session-broker.js';
 import { startBrowserEndpoint } from '../browser-control/local-endpoint.js';
@@ -310,6 +311,8 @@ function connect() {
     ...(!token && { rejectUnauthorized: true }),
   });
   socket = current;
+  let readingInbox = false;
+  let lastInbox = -Infinity;
   monitorConnectorSocket(current, {
     onTimeout: () => console.log('Connector relay connection became stale; reconnecting.'),
   });
@@ -383,6 +386,21 @@ function connect() {
           if (!stopped && socket?.readyState === WebSocket.OPEN) socket.close(1011, 'collaboration relay unavailable');
         });
       }
+      return;
+    }
+    if (message.type === 'collab.direct.snapshot') {
+      if (readingInbox || Date.now() - lastInbox < 8_000 || typeof message.requestId !== 'string') return;
+      lastInbox = Date.now();
+      readingInbox = true;
+      try {
+        // Use the same read-only, non-claiming snapshot as the Android task inbox.
+        const response = await handleRequest({ action: 'sessions.list', payload: { paginated: true, includeTaskInbox: true } });
+        const page = response.data as { taskInbox?: Parameters<typeof directTaskCounts>[0]; nextCursor?: unknown } | undefined;
+        if (response.ok && page?.taskInbox && current === socket) {
+          safeSend(current, { type: 'relay.request', action: 'collab.direct.counts', requestId: message.requestId,
+            payload: directTaskCounts(page.taskInbox, !!page.nextCursor) });
+        }
+      } finally { readingInbox = false; }
       return;
     }
     if (message.type === 'relay.response') { collaboration?.accept(message); return; }

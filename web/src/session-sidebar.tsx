@@ -123,6 +123,8 @@ export const SessionSidebar = memo(function SessionSidebar({
       </>}
       {supportsCollaboration && <a href="/workspace" target="_blank" rel="noopener" aria-label={t('协作工作台', 'Team workspace')}
         title={t('协作工作台', 'Team workspace')}><NavIcon name="workspace" /></a>}
+      {supportsCollaboration && <a href="/workspace?center=tasks" target="_blank" rel="noopener" aria-label={t('全局任务指挥中心', 'Task center')}
+        title={t('全局任务指挥中心', 'Task center')}><svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true"><path d="m3 6 2 2 4-5m-6 11 2 2 4-5M13 6h8m-8 8h8M3 21h18" /></svg></a>}
       <div className="chat-nav-rail-bottom">
         {onOpenTeam && <button type="button" aria-haspopup="dialog" onClick={onOpenTeam} aria-label={t('团队账号与设备', 'Team account and devices')}
           title={t('团队账号与设备', 'Team account and devices')}><NavIcon name="account" /></button>}

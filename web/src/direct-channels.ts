@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DirectChannel } from '../../src/shared/direct-chat';
 import { isBotArkProvider } from '../../src/shared/agent-providers';
-import { loadEnvironmentValue, storeEnvironmentValue } from './execution-environments';
+import { loadEnvironmentValue, storeEnvironmentValue, storeSelectedEnvironmentId } from './execution-environments';
 import { t } from './i18n';
 
 export type DirectRequest = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 const selectionKey = 'bridge.directChannel.v1';
+
+export function rememberDirectDevice(accountId: string, deviceId: string) {
+  storeSelectedEnvironmentId(deviceId);
+  if (accountId) storeEnvironmentValue(selectionKey, accountId, '');
+}
 
 export function directChannelSource(channel: DirectChannel) {
   if (channel.nodeName) return channel.nodeName;

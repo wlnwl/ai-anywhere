@@ -44,6 +44,9 @@ final class ResearchRoomUi {
     private final LinkedHashMap<String, JSONObject> catalog = new LinkedHashMap<>();
     private String account = "", origin = "", key = "", requestId = "", action = "";
     private boolean court;
+    private String focusId = "";
+    private int focusRound;
+    private LinearLayout courtActions;
     private String selectedCourtId = "";
     private List<JSONObject> courtRooms = Collections.emptyList();
     private boolean settingUp, dirty, ready, restoring, searchOn;
@@ -123,11 +126,15 @@ final class ResearchRoomUi {
         return key.isEmpty() ? "" : outbox == null ? prefs.getString(key + "draft", "") : outbox.optString("text");
     }
 
-    void open(boolean openCourt) {
+    void open(boolean openCourt) { openThread(openCourt, "", "", 0); }
+
+    void openThread(boolean openCourt, String projectId, String messageId, int round) {
         if (dialog != null) return;
         if (!ready) { activity.notice("请先连接中继并登录团队账号"); return; }
         court = openCourt;
-        selectedCourtId = court ? prefs.getString(accountKey() + "courtProject", "") : "";
+        focusId = messageId;
+        focusRound = round;
+        selectedCourtId = court ? (projectId.isEmpty() ? prefs.getString(accountKey() + "courtProject", "") : projectId) : "";
         // Restore a court draft only after the directory confirms this project's template.
         key = court ? "" : accountKey();
         readRoomSettings();
@@ -185,6 +192,8 @@ final class ResearchRoomUi {
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(-1, -2);
         barLp.bottomMargin = dp(6);
         page.addView(bar, barLp);
+        courtActions = row();
+        page.addView(courtActions);
 
         // Collapsible search pill
         searchBar = row();
@@ -391,7 +400,9 @@ final class ResearchRoomUi {
             requestId = action = "";
             directory = project = null;
             courtRooms = Collections.emptyList();
-            key = selectedCourtId = "";
+            key = selectedCourtId = focusId = "";
+            focusRound = 0;
+            courtActions = null;
             outbox = null;
             targets.clear();
             preview = null;
@@ -427,6 +438,96 @@ final class ResearchRoomUi {
         status.setVisibility(View.VISIBLE);
     }
 
+    private boolean managed() {
+        JSONObject room = project == null ? null : project.optJSONObject("coordinatorRoom");
+        return court && room != null && room.optBoolean("managed");
+    }
+
+    private void drawCourtActions() {
+        courtActions.removeAllViews();
+        if (!focusId.isEmpty()) courtActions.addView(ChatSurfaceUi.pillButton(activity, colors,
+                "全部讨论", false, true, () -> {
+                    focusId = "";
+                    focusRound = 0;
+                    render();
+                    acknowledgeRoomSnapshot();
+                }));
+        if (!court || project == null) return;
+        if (directory.optBoolean("canContinueCourt")) {
+            Button button = ChatSurfaceUi.pillButton(activity, colors, managed() ? "托管已开" : "托管设置",
+                    false, managed(), this::manageCourt);
+            courtActions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        courtActions.addView(ChatSurfaceUi.pillButton(activity, colors, "成果交付", false, false, () -> {
+            dialog.dismiss();
+            activity.taskCenter.open(true);
+        }), new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void manageCourt() {
+        if (project == null || !requestId.isEmpty()) return;
+        JSONObject room = project.optJSONObject("coordinatorRoom");
+        if (room == null || !room.optString("leadBotId").equals(project.optString("coordinatorId"))) {
+            showBanner("请先在网页项目设置里绑定三省六部总指挥。", true);
+            return;
+        }
+        String id = project.optString("id"), lead = room.optString("leadBotId");
+        DialogUi.Sheet sheet = activity.popupUi.create("三省六部", "总指挥托管模式",
+                "管理员不点名发送时自动拟案、分工、执行与验收。只有工部可在独立工作树内改代码，运行中的任务不切换模式。");
+        pickerSheet = sheet;
+        sheet.dialog.setOnDismissListener(v -> { if (pickerSheet == sheet) pickerSheet = null; });
+        android.widget.CheckBox active = new android.widget.CheckBox(activity);
+        active.setText("开启自动托管");
+        active.setTextColor(colors.text);
+        active.setChecked(managed());
+        sheet.content.addView(active);
+        EditText path = activity.popupUi.field("执行电脑上的 Git 仓库绝对路径（可选）", room.optString("managedWorkspace"), false);
+        path.setEnabled(active.isChecked());
+        active.setOnCheckedChangeListener((v, on) -> path.setEnabled(on));
+        sheet.content.addView(path);
+        sheet.content.addView(activity.popupUi.label("留空使用成员工作目录。修改前请确认仓库属于已授权的协作目录。"));
+        sheet.setSecondary("取消", sheet::dismiss);
+        sheet.setPrimary("保存", () -> {
+            if (project == null || !id.equals(project.optString("id")) || !lead.equals(project.optString("coordinatorId")) ||
+                    !requestId.isEmpty()) { sheet.setError("项目已变更或正在刷新，请稍后重试"); return; }
+            try {
+                JSONObject payload = new JSONObject().put("projectId", id).put("coordinatorId", lead).put("managed", active.isChecked());
+                String value = path.getText().toString().trim();
+                if (active.isChecked() && !value.isEmpty()) payload.put("managedWorkspace", value);
+                sheet.dismiss();
+                request("collab.configureCoordinator", payload);
+            } catch (JSONException e) { throw new IllegalStateException(e); }
+        });
+        sheet.show();
+    }
+
+    private void continueThread(String messageId, String dispatchId) {
+        if (!requestId.isEmpty() || project == null) return;
+        String projectId = project.optString("id");
+        DialogUi.Sheet sheet = activity.popupUi.create("继续原帖", managed() ? "总指挥托管" : "三省六部",
+                "补充下一步要求。沿用原帖上下文，回复会显示在原帖下。");
+        pickerSheet = sheet;
+        sheet.dialog.setOnDismissListener(v -> { if (pickerSheet == sheet) pickerSheet = null; });
+        EditText note = activity.popupUi.field("下一步目标与验收条件", "", true);
+        note.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
+        sheet.content.addView(note);
+        sheet.setSecondary("取消", sheet::dismiss);
+        sheet.setPrimary("继续原帖", () -> {
+            if (project == null || !projectId.equals(project.optString("id")) || !requestId.isEmpty()) {
+                sheet.setError("项目已变更或正在刷新，请稍后重试"); return;
+            }
+            String value = note.getText().toString().trim();
+            if (value.isEmpty()) { sheet.setError("请补充下一步要求"); return; }
+            try {
+                JSONObject params = new JSONObject().put("projectId", projectId).put("messageId", messageId)
+                        .put("expectedDispatchId", dispatchId).put("note", value);
+                sheet.dismiss();
+                request("collab.room.continueCourt", params);
+            } catch (JSONException e) { throw new IllegalStateException(e); }
+        });
+        sheet.show();
+    }
+
     private void requestRoomList() {
         JSONObject scope = new JSONObject();
         if (court && !selectedCourtId.isEmpty()) {
@@ -454,6 +555,8 @@ final class ResearchRoomUi {
 
     private void selectCourt(String id) {
         if (!requestId.isEmpty()) return;
+        focusId = "";
+        focusRound = 0;
         selectedCourtId = id;
         prefs.edit().putString(accountKey() + "courtProject", id).apply();
         project = null;
@@ -494,7 +597,7 @@ final class ResearchRoomUi {
     }
 
     private void acknowledgeRoomSnapshot() {
-        if (!activity.foreground || dialog == null || !dialog.isShowing() || project == null || !ready || !receivingRequest.isEmpty()) return;
+        if (!focusId.isEmpty() || !activity.foreground || dialog == null || !dialog.isShowing() || project == null || !ready || !receivingRequest.isEmpty()) return;
         JSONArray ids = new JSONArray();
         for (JSONObject message : rows(project, "roomMessages")) {
             JSONArray targets = message.optJSONArray("targetDeviceIds");
@@ -541,7 +644,10 @@ final class ResearchRoomUi {
                 return;
             }
             settingUp = false;
-            if (op.equals("collab.room.send") && "room_delivery_unknown".equals(error)) {
+            if (op.equals("collab.room.continueCourt") || op.equals("collab.configureCoordinator")) {
+                Toast.makeText(activity, "状态待核对，正在刷新 · " + ChatSurfaceUi.friendlyError(error), Toast.LENGTH_LONG).show();
+                schedule();
+            } else if (op.equals("collab.room.send") && "room_delivery_unknown".equals(error)) {
                 showBanner("发送结果待确认，正在自动核对原消息…", false);
                 schedule();
             } else {
@@ -591,7 +697,10 @@ final class ResearchRoomUi {
         } else if (op.equals("collab.room.send")) {
             forgetOutbox(true);
             requestRoomList();
-        } else if (op.equals("collab.decideApproval")) {
+        } else if (op.equals("collab.room.continueCourt")) {
+            focusRound = 0;
+            requestRoomList();
+        } else if (op.equals("collab.decideApproval") || op.equals("collab.configureCoordinator")) {
             requestRoomList();
         }
         if (dirty && requestId.isEmpty()) schedule();
@@ -672,7 +781,8 @@ final class ResearchRoomUi {
         } else {
             setupCard.setVisibility(View.GONE);
         }
-        composer.setVisibility(project == null ? View.GONE : View.VISIBLE);
+        composer.setVisibility(project == null || !focusId.isEmpty() ? View.GONE : View.VISIBLE);
+        drawCourtActions();
 
         if (project == null && court) {
             transcript.removeAllViews();
@@ -719,7 +829,8 @@ final class ResearchRoomUi {
         if (!bindingErrors.isEmpty()) notices.add("加入失败：" + TextUtils.join("、", bindingErrors));
 
         List<JSONObject> messages = rows(project, "roomMessages");
-        messages.removeIf(message -> !message.optString("workspaceId").isEmpty());
+        messages.removeIf(message -> !message.optString("workspaceId").isEmpty() ||
+                !focusId.isEmpty() && !focusId.equals(message.optString("id")));
         Set<String> roomMessageIds = new HashSet<>();
         for (JSONObject message : messages) roomMessageIds.add(message.optString("id"));
         if (outbox != null) {
@@ -934,13 +1045,27 @@ final class ResearchRoomUi {
         post.setMarginEnd(own ? 0 : inset);
         threadView.addView(card, post);
 
+        int newestRound = 1;
+        if (thread != null) for (JSONObject task : thread) newestRound = Math.max(newestRound, task.optInt("roomCourtRun", 1));
         if (thread != null) for (JSONObject task : thread) {
+            if (focusRound > 0 && task.optInt("roomCourtRun", 1) != focusRound) continue;
             int slot = replySlots.getOrDefault(replyAgentId(task), 0);
             View reply = buildReplyBlock(task, slot);
             LinearLayout.LayoutParams replyLayout = (LinearLayout.LayoutParams) reply.getLayoutParams();
             replyLayout.gravity = Gravity.START;
             replyLayout.setMarginEnd(inset);
             threadView.addView(reply, replyLayout);
+        }
+        if (court && directory.optBoolean("canContinueCourt") && !message.has("publicationId") &&
+                (focusRound == 0 || focusRound == newestRound)) {
+            JSONObject dispatch = CommandLedger.continuable(thread);
+            if (dispatch != null) {
+                Button more = ChatSurfaceUi.pillButton(activity, colors, "继续原帖", false, true, () ->
+                        continueThread(message.optString("id"), dispatch.optString("id")));
+                LinearLayout.LayoutParams next = new LinearLayout.LayoutParams(-2, -2);
+                next.topMargin = dp(8);
+                threadView.addView(more, next);
+            }
         }
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -1015,6 +1140,19 @@ final class ResearchRoomUi {
                 statusFill, statusInk, Color.TRANSPARENT));
         content.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
+        JSONObject managed = task.optJSONObject("roomManaged");
+        if (managed != null) {
+            String label = "第 " + task.optInt("roomCourtRun", 1) + " 轮 · " + CommandLedger.phase(task);
+            String verdict = CommandLedger.verdict(task);
+            if (!verdict.isEmpty()) label += " · " + verdict;
+            String reason = managed.optString("reason");
+            if (!reason.isEmpty() && !"passed".equals(managed.optString("verdict"))) label += "\n" + reason;
+            TextView stage = bodyText();
+            stage.setText(label);
+            stage.setTextSize(13);
+            stage.setTextColor(ReplyColors.readable(colors.accent, fill));
+            content.addView(stage);
+        }
         String result = task.optString("result");
         if (waitingForTool) {
             addToolApproval(content, task, approval, fill);
@@ -1244,6 +1382,10 @@ final class ResearchRoomUi {
                 ? "部分成员不支持联网，可更换渠道" : "联网需指定支持搜索的成员";
         String summary = preview == null ? "读取接收者中…" : preview.optBoolean("unavailable") ? "接收者以中继解析为准"
                 : names.isEmpty() ? "仅发布到聊天室" : (preview.optBoolean("explicit") ? "发给 " : "默认发给 ") + TextUtils.join("、", names);
+        if (managed() && preview != null && !preview.optBoolean("explicit") && !hasTargets) {
+            summary = directory.optBoolean("canContinueCourt") ? "总指挥托管 · 自动派工与验收" : "仅聊天 · 管理员可派工";
+            searchHint = "";
+        }
         if (preview != null && preview.optBoolean("api")) summary += "\n本条消息和近期讨论将发给所选模型 API。";
         if (!searchHint.isEmpty() && preview != null) summary += "\n" + searchHint;
         targetSummary.setText(problem.isEmpty() ? summary : problem);

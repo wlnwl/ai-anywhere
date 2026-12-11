@@ -1,22 +1,32 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
 import type { CollabAssignment } from '../src/shared/collaboration.js';
 
-function setup() {
+function setup(file: string | null = null) {
   const agents = Array.from({ length: 9 }, (_, n) => ({ id: 'pc-' + n, name: 'node-' + n, aliases: [], online: true, runtime: 'codex' }));
   const identity = (id: string) => 'identity:' + id;
-  const board = new CollaborationBoard(null, () => [], { agents: () => agents, identityForRoute: identity });
+  const makeBoard = () => new CollaborationBoard(file, () => [], {
+    agents: () => agents, identityForRoute: identity,
+    taskArtifacts(projectId, ids, worker) {
+      assert.ok(Array.isArray(ids));
+      return ids.map(id => ({ id, name: 'test.log', sha256: 'f'.repeat(64), projectId, size: 123, createdAt: 1, worker }));
+    },
+  });
+  let board = makeBoard();
   const { project } = board.edit('collab.createProject', { name: '托管', roomTemplate: 'three-provinces',
     coordinatorRouteId: agents[0].id, workerRouteIds: agents.slice(1).map(a => a.id),
     workspacesByRoute: Object.fromEntries(agents.map(a => [a.id, '/source'])) }, identity, agents);
   const projectId = project.id;
   const configure = (managed: boolean, managedWorkspace?: string) => board.edit('collab.configureCoordinator',
     { projectId, coordinatorId: project.coordinatorId, managed, managedWorkspace }, identity, agents).project;
-  const send = (isOwner = true, to: string[] = []) => board.sendRoomMessage({ projectId, text: 'Android 新增回归测试',
+  const send = (isOwner = true, to: string[] = [], text = 'Android 新增回归测试') => board.sendRoomMessage({ projectId, text,
     messageId: randomUUID(), targetDeviceIds: to, managed: true }, { id: 'user', name: 'User', isOwner }, agents, identity).project;
-  const take = (n: number) => board.claim(agents[n].id, identity(agents[n].id), true, { managedResume: true, publicationWrite: true }).assignment;
+  const take = (n: number) => board.claim(agents[n].id, identity(agents[n].id), true, { managedResume: true, publicationWrite: true, workerArtifacts: true }).assignment;
   const claim = (n: number) => {
     const a = take(n);
     assert.ok(a, 'expected work for ' + n);
@@ -27,12 +37,12 @@ function setup() {
     const id = a.task.targetDeviceId!;
     board.finish(id, identity(id), { ...receipt(a), status: 'completed', result, ...extras });
   };
-  const change = (a: CollabAssignment, exitCode: number) => {
+  const change = (a: CollabAssignment, exitCode: number, command = 'node --test', replacement = 'b', extras = {}) => {
     const id = a.task.targetDeviceId!;
     board.recordWorktree(id, identity(id), { ...receipt(a), path: '/trees/' + a.task.id, base: 'e'.repeat(40), branch: 'worker' });
-    const worktreePatch = 'diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-a\n+b\n';
+    const worktreePatch = 'diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-a\n+' + replacement + '\n';
     finish(a, '改动', { worktreePatch, worktreePatchHash: createHash('sha256').update(worktreePatch).digest('hex'),
-      publicationTests: [{ command: 'node --test', exitCode }, { command: 'node --test', exitCode: 0 }] });
+      publicationTests: [{ command, exitCode }, { command, exitCode: 0 }], ...extras });
   };
   const dispatch = (output = '@工部 【改动】编写测试') => {
     finish(claim(1), '检查范围和测试');
@@ -41,7 +51,8 @@ function setup() {
     finish(a, output);
     return a;
   };
-  return { board, agents, identity, projectId, project, configure, send, claim, take, finish, change, dispatch,
+  return { get board() { return board; }, restart() { board = makeBoard(); },
+    agents, identity, projectId, project, configure, send, claim, take, receipt, finish, change, dispatch,
     tasks: () => board.list().projects[0].tasks };
 }
 
@@ -95,10 +106,18 @@ test('managed owner continuation uses one original post, checks a real patch and
   assert.equal(revised.task.roomManaged?.attempt, 2);
   assert.equal(revised.patches?.[0].taskId, first.task.id);
   assert.equal(revised.patches?.length, 1);
+  assert.equal(revised.task.roomManaged?.failureKind, 'tests');
+  assert.equal(revised.task.roomManaged?.recovery, 'repair');
   c.change(revised, 0);
-  c.finish(c.claim(6), '交付复查清单');
-  c.finish(c.claim(2), '验收通过\n测试成功并有补丁');
+  assert.equal(c.take(6), null);
+  const verified = c.claim(2);
+  assert.deepEqual(verified.task.roomManaged?.retainedWorkIds, [read.task.id]);
+  assert.ok(verified.previousResults.some(row => row.includes('交付检查清单')));
+  c.finish(verified, '验收通过\n测试成功并有补丁');
   const final = c.claim(0);
+  assert.deepEqual(final.task.roomManaged?.retainedWorkIds, [read.task.id]);
+  assert.ok(final.previousResults.some(row => row.includes('交付检查清单')));
+  assert.equal(final.task.roomManaged?.failureKind, undefined);
   assert.equal(final.task.roomManaged?.verdict, 'passed');
   assert.equal(final.task.roomReturnForTaskId, dispatch.task.id);
   c.finish(final, '汇总');
@@ -186,7 +205,9 @@ test('a malformed agy summary retries only the summary once and never reopens wo
   assert.equal(c.take(0), null);
   c.board.continueCourt({ projectId: c.projectId, messageId, expectedDispatchId: dispatch.task.id, note: '按原帖补验' },
     c.agents, c.identity);
-  assert.equal(c.claim(1).task.roomCourtRun, 2);
+  const draft = c.claim(1);
+  assert.equal(draft.task.roomCourtRun, 2);
+  assert.ok(draft.previousResults.some(row => row.includes('previousCheckpoint') && row.includes('已核对样本')));
   assert.equal(c.take(0), null);
 });
 
@@ -246,5 +267,224 @@ test('dispatch recovery stops on rejection, disabled mode, a changed workspace, 
     if (policy === 'exhausted') fail();
     assert.equal(c.take(0), null);
     assert.equal(c.tasks().length, 3);
+  }
+});
+
+test('named test proof is collected on the previous patch after restart, without rerunning successful peers', t => {
+  const root = mkdtempSync(join(tmpdir(), 'aia-managed-checkpoint-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const c = setup(join(root, 'board.json'));
+  const command = 'node --test test/validate-preview-receipts.test.cjs';
+  c.configure(true, '/managed');
+  c.send(true, [], '【改动】复验\n' + command);
+  c.dispatch('@工部 【改动】补验\n@兵部 核对范围');
+  const first = c.claim(8);
+  c.change(first, 0); // A redacted command alone is not proof of the owner's requested target.
+  const peer = c.claim(6);
+  c.finish(peer, '范围已核对');
+  c.finish(c.claim(2), '验收通过\n工部称已完成');
+  c.restart();
+  assert.equal(c.take(6), null);
+  const evidence = c.claim(8);
+  assert.equal(evidence.task.roomManaged?.failureKind, 'evidence');
+  assert.equal(evidence.task.roomManaged?.recovery, 'verify');
+  assert.match(evidence.task.instructions, /保持代码与补丁不变/);
+  assert.equal(evidence.patches?.[0].taskId, first.task.id);
+  assert.deepEqual(evidence.requestedChecks, [command]);
+  const route = evidence.task.targetDeviceId!;
+  assert.ok(c.board.holdManagedClaim(evidence.claimId));
+  c.restart();
+  assert.equal(c.take(8), null);
+  assert.equal(c.take(2), null);
+  assert.deepEqual(c.board.runningManagedClaims(), [evidence.claimId]);
+  assert.throws(() => c.board.resumeManagedClaim(route, 'another-device', c.receipt(evidence)), /claim_mismatch/);
+  assert.equal(c.board.resumeManagedClaim(route, c.identity(route), c.receipt(evidence)), 'running');
+  c.change(evidence, 0, command);
+  c.restart();
+  assert.equal(c.board.resumeManagedClaim(route, c.identity(route), c.receipt(evidence)), 'finished');
+  assert.equal(c.take(8), null);
+  const review = c.claim(2);
+  assert.ok(review.previousResults.some(row => row.includes(command)));
+  assert.ok(review.previousResults.some(row => row.includes('范围已核对')));
+  c.finish(review, '验收通过\n测试文件及补丁已核对');
+  c.restart();
+  const summary = c.claim(0);
+  assert.equal(summary.task.roomManaged?.verdict, 'passed');
+  assert.deepEqual(summary.task.roomManaged?.retainedWorkIds, [peer.task.id]);
+  assert.equal(c.tasks().filter(row => row.roomBotId === peer.task.roomBotId).length, 1);
+});
+
+test('unchanged patch and redacted tests stop repeat evidence loops, even when reviews claim success', () => {
+  const c = setup();
+  c.configure(true, '/managed');
+  c.send(true, [], '【改动】复验\nnode --test test/file.test.js');
+  c.dispatch();
+  for (const attempt of [1, 2]) {
+    const a = c.claim(8);
+    assert.equal(a.task.roomManaged?.attempt, attempt);
+    c.change(a, 0);
+    c.finish(c.claim(2), '验收通过\n工部报告通过');
+  }
+  assert.equal(c.take(8), null);
+  const summary = c.claim(0);
+  assert.equal(summary.task.roomManaged?.verdict, 'blocked');
+  assert.equal(summary.task.roomManaged?.failureKind, 'stalled');
+  assert.equal(summary.task.roomManaged?.recovery, 'manual');
+  assert.match(summary.task.roomManaged!.reason!, /停止重复返工/);
+});
+
+test('evidence-only rework cannot silently replace the patch, and a failed write is never replayed', () => {
+  for (const failure of ['changed', 'disconnected']) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send();
+    c.dispatch();
+    c.change(c.claim(8), 0);
+    c.finish(c.claim(2), '退回返工\n补证：工部\n请补测试记录');
+    const evidence = c.claim(8);
+    assert.equal(evidence.task.roomManaged?.recovery, 'verify');
+    if (failure === 'changed') c.change(evidence, 0, 'node --test', 'changed');
+    else {
+      const { targetDeviceId: route, id } = evidence.task;
+      c.board.recordWorktree(route!, c.identity(route!), { projectId: c.projectId, taskId: id, claimId: evidence.claimId,
+        path: '/tree', base: 'e'.repeat(40), branch: 'feature' });
+      c.board.disconnected(evidence.claimId);
+    }
+    c.finish(c.claim(2), '验收通过\n错误结论');
+    assert.equal(c.take(8), null);
+    const summary = c.claim(0);
+    assert.equal(summary.task.roomManaged?.verdict, 'blocked');
+    assert.equal(summary.task.roomManaged?.failureKind, failure === 'changed' ? 'implementation' : 'execution');
+  }
+});
+
+test('returning only a named read-only ministry preserves successful Works receipts and its diff', () => {
+  const c = setup();
+  c.configure(true, '/managed');
+  c.send();
+  c.dispatch('@工部 【改动】修复\n@兵部 复核范围');
+  const work = c.claim(8);
+  c.change(work, 0);
+  c.finish(c.claim(6), '仅检查环境');
+  c.finish(c.claim(2), '退回返工\n返工：兵部\n核对覆盖范围');
+  assert.equal(c.take(8), null);
+  const retry = c.claim(6);
+  assert.equal(retry.task.workspaceEdits, false);
+  c.finish(retry, '已覆盖');
+  const review = c.claim(2);
+  assert.deepEqual(review.task.roomManaged?.retainedWorkIds, [work.task.id]);
+  assert.ok(review.previousResults.some(row => row.includes('diff --git')));
+  c.finish(review, '验收通过\n范围与补丁已核对');
+  const summary = c.claim(0);
+  assert.equal(summary.task.roomManaged?.verdict, 'passed');
+  assert.ok(summary.previousResults.some(row => row.includes('patchHash')));
+});
+
+test('a failed upload needs a new file receipt even when a later worker and review claim success', () => {
+  for (const upload of [true, false]) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send();
+    c.dispatch();
+    const first = c.claim(8);
+    assert.equal(first.workerArtifacts, true);
+    c.change(first, 0, 'node --test', 'b', { artifactIssue: 'upload_failed' });
+    const check = c.claim(2);
+    assert.ok(check.previousResults.some(row => row.includes('upload_failed')));
+    c.finish(check, '验收通过\n声称交付成功');
+    const next = c.claim(8);
+    assert.equal(next.task.roomManaged?.failureKind, 'evidence');
+    assert.equal(next.task.roomManaged?.recovery, 'verify');
+    const fileId = randomUUID();
+    c.change(next, 0, 'node --test', 'b', upload ? { artifactIds: [fileId] } : {});
+    const review = c.claim(2);
+    if (upload) assert.ok(review.previousResults.some(row => row.includes('test.log')));
+    c.finish(review, '验收通过\n测试通过');
+    const summary = c.claim(0);
+    assert.equal(summary.task.roomManaged?.verdict, upload ? 'passed' : 'blocked');
+    if (upload) {
+      assert.ok(summary.previousResults.some(row => row.includes('test.log')));
+      assert.equal(c.tasks().find(t => t.id === next.task.id)?.publicationArtifacts?.[0].id, fileId);
+    } else assert.equal(summary.task.roomManaged?.failureKind, 'stalled');
+    assert.equal(c.take(8), null);
+  }
+});
+
+test('a reviewer cannot add a new department, and changed project scope halts rework', () => {
+  for (const scope of ['new department', 'workspace']) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send();
+    c.dispatch();
+    c.change(c.claim(8), 0);
+    const review = c.claim(2);
+    if (scope === 'workspace') c.configure(true, '/changed');
+    c.finish(review, '退回返工\n返工：' + (scope === 'workspace' ? '工部' : '兵部') + '\n再检查');
+    assert.equal(c.take(6), null);
+    assert.equal(c.take(8), null);
+    assert.equal(c.claim(0).task.roomManaged?.verdict, 'blocked');
+  }
+});
+
+test('a saved handoff from the original managed schema is available after restart, scoped to the original workspace', t => {
+  for (const changed of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), 'aia-managed-handoff-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const c = setup(join(root, 'board.json'));
+    c.configure(true, '/managed');
+    const messageId = c.send().roomMessages![0].id;
+    const dispatch = c.dispatch();
+    const work = c.claim(8);
+    c.change(work, 0);
+    c.finish(c.claim(2), '验收通过\n已核对');
+    c.finish(c.claim(0), '总指挥已汇总');
+    const patch = c.tasks().find(task => task.id === work.task.id)!.worktreePatchHash!;
+    c.restart();
+    if (changed) c.configure(true, '/other');
+    c.board.continueCourt({ projectId: c.projectId, messageId, expectedDispatchId: dispatch.task.id, note: '检查下一阶段' },
+      c.agents, c.identity);
+    const draft = c.claim(1);
+    const checkpoint = draft.previousResults.find(row => row.includes('previousCheckpoint'));
+    if (changed) assert.equal(checkpoint, undefined);
+    else {
+      assert.ok(checkpoint);
+      const saved = JSON.parse(checkpoint).previousCheckpoint;
+      assert.equal(saved.verdict, 'passed');
+      assert.equal(saved.workers[0].patchHash, patch);
+      assert.equal(saved.workers[0].tests[0].exitCode, 0);
+      assert.equal(saved.workers[0].worktree.path, '/trees/' + work.task.id);
+    }
+    assert.equal(draft.patches, undefined);
+    assert.equal(c.take(8), null);
+  }
+});
+
+test('permanent environment failures stop once, while a transient read-only failure retries just that worker', () => {
+  for (const result of ['collab_git_committed_base_required', 'collab_bot_model_unavailable', 'transient']) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send();
+    c.dispatch('@工部 【改动】修复\n@兵部 复核');
+    const write = c.claim(8);
+    const peer = c.claim(6);
+    if (result === 'transient') {
+      c.change(write, 0);
+      c.finish(peer, result, { status: 'failed' });
+    } else {
+      c.finish(write, result, { status: 'failed' });
+      c.finish(peer, '复核已完成');
+    }
+    c.finish(c.claim(2), '退回返工\n请处理执行异常');
+    assert.equal(c.take(8), null);
+    if (result === 'transient') {
+      const retry = c.claim(6);
+      assert.equal(retry.task.roomManaged?.recovery, 'retry');
+      assert.equal(retry.task.workspaceEdits, false);
+    } else {
+      assert.equal(c.take(6), null);
+      const summary = c.claim(0);
+      assert.equal(summary.task.roomManaged?.verdict, 'blocked');
+      assert.equal(summary.task.roomManaged?.failureKind, 'external');
+    }
   }
 });

@@ -113,6 +113,9 @@ export type CollabTask = {
     priorWorkId?: string;
     summaryRetry?: true;
     dispatchRetry?: true;
+    failureKind?: 'evidence' | 'tests' | 'implementation' | 'execution' | 'review' | 'external' | 'stalled';
+    recovery?: 'verify' | 'repair' | 'retry' | 'manual';
+    retainedWorkIds?: string[];
   };
   roomCourtPreviousDispatchId?: string;
   roomAndroidDiagnostics?: true;
@@ -135,6 +138,7 @@ export type CollabTask = {
   publicationAttachmentIds?: string[];
   publicationAttachmentHashes?: Record<string, string>;
   publicationArtifacts?: RoomAttachment[];
+  artifactIssue?: string;
   workerAttempt?: number;
   workerEvents?: PublicationWorkerEvent[];
   workerHistory?: {
@@ -227,4 +231,8 @@ export function courtContinuation(thread: readonly CollabTask[], dispatch: Colla
   const failedManagedSummary = summary?.roomManaged?.phase === 'summary' && summary.status === 'failed';
   if (thread.some(task => task.roomParentTaskId === dispatch.id) && summary?.status !== 'completed' && !failedManagedSummary) return;
   return { dispatch, summary };
+}
+
+export function isNamedNodeCheck(command: string) {
+  return command.length <= 512 && /^node --test (?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]s$/.test(command);
 }

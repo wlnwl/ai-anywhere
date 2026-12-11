@@ -106,7 +106,8 @@ function isRelayReady() {
 type ChatArea = 'direct' | 'research' | 'phoneAgent';
 const chatActions = {
   direct: ['direct.channels', 'direct.history', 'direct.send'],
-  research: ['collab.list', 'collab.room.send', 'collab.room.received', 'collab.createProject', 'collab.configureMember', 'collab.decideApproval'],
+  research: ['collab.list', 'collab.room.send', 'collab.room.received', 'collab.createProject', 'collab.configureMember', 'collab.decideApproval',
+    'collab.room.continueCourt', 'collab.configureCoordinator', 'collab.roomAttachmentGrant', 'collab.taskPatch'],
   phoneAgent: ['phoneAgent.models', 'phoneAgent.complete'],
 };
 
@@ -158,7 +159,7 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
     chatResponses.delete(wireId);
     // Refresh server state before retrying an operation whose acknowledgement was lost.
     const uncertain = action === 'direct.send' ? 'direct_delivery_unknown'
-      : action === 'collab.room.send' ? 'room_delivery_unknown'
+      : action === 'collab.room.send' || action === 'collab.room.continueCourt' ? 'room_delivery_unknown'
       : action === 'collab.createProject' ? 'project_create_unknown' : 'relay_request_interrupted';
     const sameAccount = action === 'direct.channels' || action === 'phoneAgent.models' ? frame?.data?.accountId === accountId
       : action !== 'collab.list' || frame?.data?.viewerId === accountId;

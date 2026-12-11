@@ -9,11 +9,12 @@ import { dateLocale, t } from './i18n';
 
 type Commit = (action: string, payload: Record<string, unknown>) => Promise<CollabProject | undefined>;
 
-export function PublicationForm({ projectId, busy, commit, close, runOptions }: {
+export function PublicationForm({ projectId, busy, commit, close, runOptions, initialGoal = '' }: {
+  initialGoal?: string;
   projectId: string; busy: boolean; commit: Commit; close(published: boolean, id?: string): void;
   runOptions?: { coordinatorId?: string; coordinatorName?: string; agents?: CoordinatorRoute[]; bots?: ProjectBot[] };
 }) {
-  const [goal, setGoal] = useState('');
+  const [goal, setGoal] = useState(initialGoal);
   const [constraints, setConstraints] = useState('');
   const [acceptance, setAcceptance] = useState('');
   const [manual, setManual] = useState(false);

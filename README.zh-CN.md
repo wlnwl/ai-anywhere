@@ -4,7 +4,7 @@
 
 **在手机或浏览器上继续你的 AI 编程会话。** AI Anywhere 让团队远程使用电脑和服务器上的 Codex、Antigravity、Claude Code、BotArk 助手和模型 API。中继由你自己部署，开发电脑通过出站连接接入。中继与协议基线为 [v0.4.5](docs/release-0.4.5.zh-CN.md)。
 
-[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.57 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.57) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
+[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.58 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.58) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
 
 ## 连接已有服务
 
@@ -24,6 +24,14 @@
 - **发文件、看结果。** 网页直聊支持每个文件最多 100 MiB 的上传，可粘贴截图，也可查看代码 Diff、源码、Markdown 和图片预览。
 - **把网页选文收进资料聊天室。** 在 Chrome 安装扩展后，选中文字并右键选择「引用到资料聊天室」，选文和来源网址会进入草稿。扩展也支持网页快照和经授权的浏览器操作。[扩展说明](extension/README.zh-CN.md)
 - **切换主题。** 网页和 Android 都提供浅色、深色及 GitHub 主题预设，也可以导入兼容主题。Android 从 0.8.11 起支持 GitHub 主题。
+
+### 总指挥托管、任务指挥与成果交付
+
+在工作台的「任务指挥中心」跨项目检查待处理、执行中及受阻的任务。直接访问 `/workspace?center=tasks` 也能进入。管理员可按设备查看已上报的直聊数量，聊天正文和会话标题不会跟随统计上报。通过「成果交付」或 `/workspace?center=deliveries` 查看历次文件、补丁、测试和报告。安卓 App 的「更多操作」也有这两个入口。
+
+三省六部项目启用总指挥托管并选定 Git 工作目录后，管理员在群里直接发需求，或在已有消息下「继续原帖」。在开头写 `【改动】` 可以明确要求代码交付。只缺测试证据时就补跑测试，补证不能改原补丁。已有合格回执会沿用。重复交付同一失败结果会停止，避免重复改代码。对执行结果不明的中断，先检查保留的工作树再决定下一步。
+
+需要可下载文件时，请工部将本轮可共享的成果放在工作树的 `.aianywhere-evidence/` 顶层。连接器自动上传最多 4 个普通文件，每个不超过 128 MiB，每个项目的工作成果限 512 MiB、64 个文件。目录中的文件对项目成员可见，请勿放入敏感信息。普通聊天附件仍为每个 8 MiB。反向代理需对 `/api/room-attachments/` 单独允许 128 MiB 的请求体并关闭请求缓冲。仅升级网页无法让旧连接器上传以前的构建文件。
 
 ## 界面截图
 

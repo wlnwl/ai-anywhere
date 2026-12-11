@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.57 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.57) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.58 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.58) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -24,6 +24,14 @@ English | [简体中文](README.zh-CN.md)
 - **Send and review files.** Web direct chat supports uploads up to 100 MiB per file, pasted screenshots, code diffs, and source, Markdown, and image previews.
 - **Save a quote while researching.** With the optional Chrome extension installed, select text on a web page and right-click to append the quote and source URL to the research room draft. The extension also supports page snapshots and authorized browser control. [Extension guide](extension/README.md)
 - **Set your appearance.** Use built-in light and dark themes or choose from GitHub theme presets on web and Android (0.8.11+). Both clients support importing compatible themes.
+
+### Managed tasks and deliveries
+
+Open the task center at `/workspace?center=tasks` to see what needs attention across projects. The delivery center at `/workspace?center=deliveries` keeps files, patches, test results and reports from each round. Both views are also available under More actions on Android. Team admins can see reported direct-chat activity counts by device. Those counts carry no conversation titles or message text.
+
+In a managed Three Departments and Six Ministries room with a Git workspace, an admin can post a request or continue the original thread. Start a message with `【改动】` to request a code change. If only test evidence is missing, the worker reruns checks against the same patch. Previously accepted work is retained. Repeated identical failures stop the loop. Inspect the retained worktree when the outcome of an interrupted write is unknown.
+
+To deliver a build, ask the worker to place shareable files directly in `.aianywhere-evidence/` in its worktree. An updated connector uploads up to four regular files per delivery, each up to 128 MiB, with a project limit of 64 files and 512 MiB. Project members can access these files. Keep secrets out of this directory. Normal chat attachments retain their 8 MiB limit. Allow request bodies up to 128 MiB and disable request buffering specifically for `/api/room-attachments/` on your reverse proxy. Old local builds are not uploaded retroactively.
 
 ## Screenshots
 

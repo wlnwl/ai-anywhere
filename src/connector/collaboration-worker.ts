@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,7 +17,7 @@ import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
 import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
 import { deliverPublication, recoverPublicationDelivery, refreshPublicationDelivery } from './publication-delivery.js';
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
-import { WORKER_EVIDENCE_DIR, type RoomAttachmentGrant } from '../shared/room-attachments.js';
+import { WORKER_EVIDENCE_DIR, ROOM_ATTACHMENT_MAX_WORKER_FILES, type RoomAttachmentGrant } from '../shared/room-attachments.js';
 import { uploadPublicationArtifacts } from './publication-artifacts.js';
 import { readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
 
@@ -50,7 +50,9 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
   if (task.roomMessageId) return [
     ...search,
     task.roomManaged && task.workspaceEdits && worktree
-      ? '这是正式托管执行任务。直接在当前独立 Git 工作树实现本次指令并运行相关测试，汇报修改、命令、退出状态和未验证项。不要只提方案。不得提交、合并、发布、提权或操作外部设备。'
+      ? task.roomManaged.recovery === 'verify'
+        ? '这是补证任务。只补跑测试和交付所需的证据文件，保持已有代码补丁不变。不得提交、合并、发布、提权或操作外部设备。'
+        : '这是正式托管执行任务。直接在当前独立 Git 工作树实现本次指令并运行相关测试，汇报修改、命令、退出状态和未验证项。不要只提方案。不得提交、合并、发布、提权或操作外部设备。'
       : 'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
     ...(roomToolApprovals ? ['If a tool is unavailable or a request is denied, write a final reply from the available context and explain what could not be verified.'] : []),
     ...(androidEnvironment ? [
@@ -322,6 +324,7 @@ export class CollaborationWorker {
           let deliveryReceipt: PublicationDeliveryReceipt | undefined;
           let recoveredDelivery = false;
           let artifactIds: string[] | undefined;
+          let artifactIssue: string | undefined;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const managed = assignment.task.roomManaged;
@@ -439,6 +442,10 @@ export class CollaborationWorker {
                 const artifactPrompt = tree?.evidence ? '\nSave any generated evidence files inside ' + WORKER_EVIDENCE_DIR + '/. The optional "artifacts" array in worker_done lists up to four paths relative to that evidence directory, such as "tests.log". Include actual output produced for this task. Evidence is delivered separately from the Git patch.' : '';
                 const replyInstructions = workerReplyPrompt + artifactPrompt;
                 let prompt = workerReplies ? originalPrompt + '\n\n' + replyInstructions : originalPrompt;
+                if (managed && tree?.evidence) {
+                  prompt += '\n交付文件：如需向本项目交付 APK、压缩包、文档、报告或截图，请将本轮实际产出复制到当前工作树的 ' +
+                    WORKER_EVIDENCE_DIR + '/ 顶层，最多 4 个普通文件，每个不超过 128 MiB。此目录会自动上传至项目成果交付中心，不参与代码补丁。禁止放入密钥、配置、私人数据、链接或与本轮无关的文件。';
+                }
                 const answers: { event: string; message: string; reply: string }[] = [];
                 for (;;) {
                   result = await run(prompt);
@@ -474,6 +481,32 @@ export class CollaborationWorker {
                     JSON.stringify(answers);
                 }
               }
+              if (managed && tree?.evidence && this.options.relayUrl) {
+                const dir = join(tree.path, WORKER_EVIDENCE_DIR);
+                // Only this connector-created directory is eligible. A task cannot nominate arbitrary host paths.
+                try {
+                  if (!(await lstat(dir)).isDirectory()) throw new Error('collab_publication_artifact_path_invalid');
+                  const outputs = await readdir(dir, { withFileTypes: true });
+                  if (outputs.length > ROOM_ATTACHMENT_MAX_WORKER_FILES || outputs.some(e => !e.isFile() ||
+                      e.name.startsWith('.') || /\.(?:pem|key|p12|pfx|jks|keystore|env|kdbx|ovpn)$/i.test(e.name))) {
+                    throw new Error('collab_publication_artifact_selection_invalid');
+                  }
+                  if (outputs.length) {
+                    const grant = await this.request('collab.workerArtifactGrant', { projectId: assignment.projectId,
+                      taskId: assignment.task.id, claimId: assignment.claimId }) as RoomAttachmentGrant;
+                    const files = await uploadPublicationArtifacts(this.options.relayUrl, tree.path,
+                      outputs.map(file => WORKER_EVIDENCE_DIR + '/' + file.name), grant, taskSignal,
+                      { projectId: assignment.projectId, claimId: assignment.claimId });
+                    artifactIds = files.map(file => file.id);
+                  }
+                } catch (error) {
+                  taskSignal.throwIfAborted();
+                  const message = error instanceof Error ? error.message : '';
+                  artifactIssue = message.endsWith('_too_large') ? 'too_large' : message.endsWith('_storage_full') ? 'storage_full'
+                    : /_invalid$|^ENOENT/.test(message) ? 'invalid_files' : 'upload_failed';
+                  // Deliver the patch and observed checks even if files need another transfer.
+                }
+              }
               if (tree && !deliveryReceipt) {
                 const handoff = await worktreeHandoff(tree, result, taskSignal, publication === 'write' ? assignment.task.allowedPaths : undefined, !!managed);
                 result = handoff.result;
@@ -500,7 +533,7 @@ export class CollaborationWorker {
             projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId,
             status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
             ...(publicationTests && { publicationTests }),
-            ...(artifactIds?.length && { artifactIds }),
+            ...(artifactIds?.length && { artifactIds }), ...(artifactIssue && { artifactIssue }),
             ...(deliveryReceipt && { deliveryReceipt }),
             ...(recoveredDelivery && { recoveredDelivery: true }),
             ...(worktreePatchHash ? { worktreePatchHash } : {}),

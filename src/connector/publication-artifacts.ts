@@ -6,7 +6,7 @@ import { safeUploadName } from '../shared/file-upload.js';
 import { normalizeBridgeUrl } from '../shared/protocol.js';
 import { publicationPath } from '../shared/publication-plan.js';
 import {
-  ROOM_ATTACHMENT_MAX_BYTES, ROOM_ATTACHMENT_MAX_TASK_FILES, type RoomAttachment, type RoomAttachmentGrant,
+  WORKER_ARTIFACT_MAX_BYTES, ROOM_ATTACHMENT_MAX_WORKER_FILES, type RoomAttachment, type RoomAttachmentGrant,
 } from '../shared/room-attachments.js';
 import { fileSnapshot, readBoundedFile, sameFileSnapshot } from './bounded-file.js';
 
@@ -14,7 +14,7 @@ type ArtifactScope = { projectId: string; claimId: string };
 
 export async function uploadPublicationArtifacts(relayUrl: string, worktree: string, paths: readonly string[],
   grant: RoomAttachmentGrant, signal: AbortSignal, scope: ArtifactScope): Promise<RoomAttachment[]> {
-  if (paths.length > ROOM_ATTACHMENT_MAX_TASK_FILES || new Set(paths).size !== paths.length) {
+  if (paths.length > ROOM_ATTACHMENT_MAX_WORKER_FILES || new Set(paths).size !== paths.length) {
     throw new Error('collab_publication_artifact_selection_invalid');
   }
   const requested = paths.map(publicationPath);
@@ -41,7 +41,7 @@ export async function uploadPublicationArtifacts(relayUrl: string, worktree: str
     try {
       const opened = await handle.stat();
       if (!sameFileSnapshot(fileSnapshot(original), fileSnapshot(opened))) throw new Error('collab_publication_artifact_file_changed');
-      bytes = await readBoundedFile(handle, ROOM_ATTACHMENT_MAX_BYTES, 'collab_publication_artifact', opened);
+      bytes = await readBoundedFile(handle, WORKER_ARTIFACT_MAX_BYTES, 'collab_publication_artifact', opened);
     } finally { await handle.close(); }
 
     const name = safeUploadName(basename(path));
@@ -59,6 +59,8 @@ export async function uploadPublicationArtifacts(relayUrl: string, worktree: str
     });
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 413) throw new Error('collab_publication_artifact_too_large');
+      if (response.status === 409) throw new Error('collab_publication_artifact_storage_full');
       throw new Error('collab_publication_artifact_upload_failed');
     }
     const payload = await response.json().catch(() => null) as { attachment?: Partial<RoomAttachment> } | null;

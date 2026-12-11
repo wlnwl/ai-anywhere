@@ -1,6 +1,14 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.57 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.57)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.8.58 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.58)
+
+## 任务指挥与成果交付
+
+登录团队账号后，从直聊顶部的「指挥中心」或「更多操作」打开任务指挥中心。按项目、任务、Agent 或文件名查找，切换到待处理、进行中、受阻或已完成。项目任务按原帖显示最新一轮，成果保留各轮的历史记录。管理员可以查看各在线电脑已上报的直聊运行和审批数量。部分统计带有加号，未上报时不会当成零条。
+
+打开三省六部的任务可以跳回原帖。管理员在「继续原帖」里补充要求。托管会分清补证、修复和执行失败，保留已经通过的部门结果。要求执行指定 Node 测试文件时，将类似 `node --test test/example.test.cjs` 的命令单独写一行。
+
+「成果交付」可查看交付文件、代码补丁、测试及报告。选择文件后使用系统文件选择器保存。请保持已登录且在线。仅在本机工作树中存在的旧文件不会自动上传。需要电脑连接器和中继均升级后才能收到新的托管文件。
 
 ## 手机上直接用 Agent
 

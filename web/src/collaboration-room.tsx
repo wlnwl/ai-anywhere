@@ -608,6 +608,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                   : reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {roomReplyError(reply.result, agent?.runtime)}</p>
                   : null}
+                {!!reply.publicationArtifacts?.length && <RoomAttachmentList files={reply.publicationArtifacts} access={attachmentAccess} />}
+                {reply.artifactIssue && <p className="collab-error">{t('成果文件未完整送达', 'Incomplete delivery')} · {reply.artifactIssue}</p>}
                 {reply.roomManaged?.phase === 'office' && reply.roomManaged.verdict === 'blocked' && !reply.roomDispatchIssue &&
                   <p className="collab-error">{t('托管受阻', 'Blocked')} · {reply.roomManaged.reason}</p>}
                 {reply.roomDispatchIssue && <p className="collab-error">{{
@@ -638,7 +640,22 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
         </article>;
         })}
       </div>
-      {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit}
+      {courtWorkflow && !browsingFiles && !publishing && <div className="court-work-modes" role="group" aria-label={t('工作方式', 'Work mode')}>
+        {canContinueCourt && <button type="button" aria-pressed={managed && !invited.length && !problem && !filesOnly}
+          disabled={busy || sending || (managed && (!!mentions.length || !!problem))}
+          title={managed ? t('直接发言即可托管，请先移除文中的 @ 点名。', 'Send without mentions to delegate automatically.') : t('在项目设置中开启总指挥托管', 'Enable managed mode in project settings')}
+          onClick={() => {
+            if (!managed) { configure?.(); return; }
+            setSelected([]); setDraft(null); setShowShortcuts(false); input.current?.focus();
+          }}>{t('自主托管', 'Autonomous')}{!managed && ' ↗'}</button>}
+        <button type="button" ref={publishButton} disabled={busy || sending || uploading || !!attachments.length}
+          title={attachments.length ? t('请先处理草稿附件', 'Resolve draft attachments first') : t('发布任务，确认方案后执行', 'Publish and confirm the plan before running')}
+          onClick={() => setPublishing(true)}>{t('协作确认', 'Review plan')}</button>
+        <button type="button" aria-pressed={!!invited.length} disabled={busy || sending || !agents.length} onClick={openPicker}>
+          {t('@ 人工点名', '@ Choose agents')}
+        </button>
+      </div>}
+      {publishing ? <PublicationForm projectId={project.id} busy={busy} commit={commit} initialGoal={courtWorkflow ? text : undefined}
         runOptions={coordinatorId || agents.some(agent => agent.publicationRead) ? { coordinatorId, agents: agents.filter(agent => !agent.bot), bots: project.bots,
           ...(coordinatorId && { coordinatorName: memberName?.(coordinatorId) || agents.find(agent => agent.id === coordinatorId)?.name || coordinatorId }) } : undefined}
         close={(published, id) => {

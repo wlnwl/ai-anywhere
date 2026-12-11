@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { CollabTask } from '../shared/collaboration.js';
+import { isNamedNodeCheck, type CollabTask } from '../shared/collaboration.js';
 import { gitCommit, publicationPath } from '../shared/publication-plan.js';
 import { resolveAntigravityExecutable } from './antigravity-executable.js';
 import { registeredGitBase } from './git-worktree.js';
@@ -60,8 +60,7 @@ export function observedCheckCommand(raw: unknown, requestedChecks?: readonly st
   const command = (wrapper.exec(raw)?.[2] ?? raw).trim();
   // A managed owner can name a test file on its own line. Only echo an exact match
   // already visible in the room, never arbitrary CLI arguments, paths or flags.
-  if (requestedChecks?.includes(command) && command.length <= 512 &&
-      /^node --test (?:\.\/)?(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]s$/.test(command)) return command;
+  if (requestedChecks?.includes(command) && isNamedNodeCheck(command)) return command;
   const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:--(?:offline|no-daemon|max-workers=\d+|console=plain) )*(?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)(?: --tests [\w.$]+)?$/.exec(command);
   if (gradle) return 'gradlew ' + gradle[1];
   const safe = /^(npm(?:\.cmd)? (?:test|run (?:test|typecheck|check)(?::(?:unit|integration|e2e|web|node|extension|test|docs))?)|(?:pnpm|yarn) (?:test|typecheck|check)|node --test|pytest|python(?:3)? -m pytest|go test|cargo test|dotnet test)(?: --)?(?: [\w./][\w./@:-]*)*$/i.exec(command);

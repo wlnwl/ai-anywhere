@@ -1,3 +1,4 @@
+import { DirectActivity } from './direct-activity.js';
 import { workspacePreviewOrigins } from './http.js';
 import { pairBotArk, refreshBotArk, type BotArkPairing } from './botark-pairing.js';
 import { botArkMode, botArkNodes, botArkTurnTimeout, requestedBotArkNode } from './botark-native.js';
@@ -174,6 +175,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const deviceActivity = new DeviceActivity(deviceActivityPath(deviceRegistry.filePath), () => deviceRegistry.listApproved(), options.clock);
   let activityTimer: ReturnType<typeof setInterval> | undefined;
   const connectors = new Map<string, AliveWebSocket>();
+  const directActivity = new DirectActivity<AliveWebSocket>();
   const workerSettings = new WeakMap<AliveWebSocket, WorkerSettings>();
   const clients = new Map<string, AliveWebSocket>();
   const socketMeta = new WeakMap<AliveWebSocket, SocketMeta>();
@@ -478,7 +480,16 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             let changed = false;
             if (meta.role === 'connector') {
               if (connectors.get(meta.deviceId) !== socket) throw new Error('connector_replaced');
-              if (action === 'collab.hostWorkspace') {
+              if (action === 'collab.direct.counts') {
+                if (directActivity.record(socket, requestId, payload)) {
+                  for (const client of clients.values()) {
+                    const viewer = socketMeta.get(client);
+                    if (viewer?.role === 'client' && (!accounts || viewer.account?.role === 'owner') && clientAuthorized(client))
+                      safeSend(client, { type: 'collab.changed' });
+                  }
+                }
+                data = { ok: true };
+              } else if (action === 'collab.hostWorkspace') {
                 const client = clients.get(payload.clientId);
                 const browser = client && socketMeta.get(client);
                 if (!client || !clientAuthorized(client) || browser?.role !== 'client' ||
@@ -679,7 +690,17 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 if (eligibleTask) nativeWorkspace = { ...scope, taskId: eligibleTask.id };
                 else if (projectOrcaTarget(project, scope.workspaceId)) nativeWorkspace = scope;
               }
-              data = { ...directory, nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              const directDevices = canApproveRoomTools && payload.includeDirectDevices === true
+                ? deviceRegistry.listApproved().flatMap(device => {
+                    if (device.role !== 'connector' || !device.routeDeviceId) return [];
+                    const deviceId = device.routeDeviceId;
+                    const connected = connectors.get(deviceId);
+                    const online = !!connected && connectorApproved(connected);
+                    const counts = online ? directActivity.read(connected,
+                      requestId => safeSend(connected, { type: 'collab.direct.snapshot', requestId })) : undefined;
+                    return [{ deviceId, name: device.label || deviceId, online, ...counts }];
+                  }) : undefined;
+              data = { ...directory, ...(directDevices && { directDevices }), nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');

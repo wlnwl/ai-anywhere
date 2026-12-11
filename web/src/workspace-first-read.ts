@@ -8,9 +8,10 @@ type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<
 
 export function startWorkspaceList(request: Request, search: string, embedded: boolean) {
   const { projectId, workspaceId } = initialWorkspaceSelection(search, embedded);
-  const result = request('collab.list', { projectId, ...(workspaceId && { workspaceId }) });
+  const includeDirectDevices = !embedded && new URLSearchParams(search).get('center') === 'tasks';
+  const result = request('collab.list', { projectId, ...(workspaceId && { workspaceId }), ...(includeDirectDevices && { includeDirectDevices }) });
   // The request can settle before the workbench JS has finished loading. Its
   // normal error UI handles the original promise when the component mounts.
   void result.catch(() => {});
-  return { projectId, workspaceId, result };
+  return { projectId, workspaceId, includeDirectDevices, result };
 }
