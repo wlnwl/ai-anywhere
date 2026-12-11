@@ -1145,6 +1145,15 @@ final class ResearchRoomUi {
             String label = "第 " + task.optInt("roomCourtRun", 1) + " 轮 · " + CommandLedger.phase(task);
             String verdict = CommandLedger.verdict(task);
             if (!verdict.isEmpty()) label += " · " + verdict;
+            JSONObject transfer = task.optJSONObject("handover");
+            if (transfer != null) label += "\n故障接管 · " + channelName(transfer.optString("from")) +
+                    " → " + channelName(transfer.optString("to")) + " · " + transfer.optString("reason");
+            if ("summary".equals(managed.optString("phase")) && managed.optJSONArray("checklist") != null) {
+                for (JSONObject item : rows(managed, "checklist")) {
+                    String mark = item.optString("status");
+                    label += "\n" + ("passed".equals(mark) ? "通过" : "missing".equals(mark) ? "缺失" : "待验") + " · " + item.optString("label");
+                }
+            }
             String reason = managed.optString("reason");
             if (!reason.isEmpty() && !"passed".equals(managed.optString("verdict"))) label += "\n" + reason;
             TextView stage = bodyText();

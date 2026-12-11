@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.58 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.58) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.59 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.59) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -32,6 +32,16 @@ Open the task center at `/workspace?center=tasks` to see what needs attention ac
 In a managed Three Departments and Six Ministries room with a Git workspace, an admin can post a request or continue the original thread. Start a message with `【改动】` to request a code change. If only test evidence is missing, the worker reruns checks against the same patch. Previously accepted work is retained. Repeated identical failures stop the loop. Inspect the retained worktree when the outcome of an interrupted write is unknown.
 
 To deliver a build, ask the worker to place shareable files directly in `.aianywhere-evidence/` in its worktree. An updated connector uploads up to four regular files per delivery, each up to 128 MiB, with a project limit of 64 files and 512 MiB. Project members can access these files. Keep secrets out of this directory. Normal chat attachments retain their 8 MiB limit. Allow request bodies up to 128 MiB and disable request buffering specifically for `/api/room-attachments/` on your reverse proxy. Old local builds are not uploaded retroactively.
+
+### Acceptance, handover and project memory
+
+In a managed room, explicitly name the required files, device and screenshots. The acceptance list checks patch and test receipts, uploaded files and supported file formats. A device check requires the same single matching Android device before and after a successful Gradle `connected…AndroidTest` run. A screenshot alone cannot prove that an interaction works.
+
+In Project settings, an owner can save up to 32 shared rules, facts or lessons of 1,200 characters each. Review excerpts before saving them and keep credentials out. Managed read-only steps can use up to four authorized backup Codex or agy connectors, in order, using the backup’s default model. No backup is selected by default. Worktree writes stay with the original executor.
+
+Pending plans appear in the task center before the first worker starts. Use Task notifications there for browser push and recent project events. Web Push carries no chat content. On Android, enable notifications for scheduled catch-up and optionally enable the persistent live service. Direct messages keep their existing encrypted notification path.
+
+The delivery center separates current and replaced attempts. Keep the web view open when resuming a download. On Android you can request system installation after the APK passes integrity checks.
 
 ## Screenshots
 

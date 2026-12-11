@@ -5224,7 +5224,12 @@ ${visibleText}` };
       "collab.room.continueCourt",
       "collab.configureCoordinator",
       "collab.roomAttachmentGrant",
-      "collab.taskPatch"
+      "collab.taskPatch",
+      "collab.saveMemory",
+      "collab.deleteMemory",
+      "collab.setFailover",
+      "collab.alertRegister",
+      "collab.alertDisable"
     ],
     phoneAgent: ["phoneAgent.models", "phoneAgent.complete"]
   };

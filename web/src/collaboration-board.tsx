@@ -28,6 +28,7 @@ import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
 import { CreateProjectForm } from './create-project-form';
+import { ProjectMemory, ProjectFailover } from './project-memory';
 import { CoordinatorOptions } from './coordinator-options';
 import type { DirectDraft } from './direct-chat';
 const WorkCenter = lazy(() => import('./work-center-panel'));
@@ -94,6 +95,9 @@ function errorLabel(err: unknown) {
   if (code === 'collab_approval_expired') return t('这次审批请求已失效，请查看任务的最新状态。', 'This approval request expired. Check the latest task status.');
   if (code === 'collab_approval_decided') return t('其他设备已经处理了这次审批。', 'Another device already decided this request.');
   if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候重试。', 'Several replies are still pending. Retry in a moment.');
+  if (code === 'collab_memory_conflict') return t('项目记忆已更新，请刷新后重新编辑。', 'This entry changed. Refresh and edit it again.');
+  if (code === 'collab_memory_invalid') return t('每条记忆需填写 1 至 1200 字，每个项目最多 32 条。', 'Use 1–1,200 characters per entry and up to 32 entries per project.');
+  if (code === 'collab_failover_invalid') return t('候补节点不可用，请重新选择项目中已启用的 Codex 或 agy。', 'Choose an enabled Codex or agy worker in this project.');
   if (code === 'collab_managed_unavailable') return t('无法启用托管。请检查尚书省是否为总指挥，以及执行节点和 Git 仓库配置。', 'Managed mode is unavailable. Check the default coordinator, workers and Git repository.');
   if (code === 'collab_court_offices_unavailable') return t('请在项目设置中检查中书省、门下省是否已启用，并确认它们的 Agent 通道在线后再发送。', 'Check that the Secretariat and Chancellery are enabled in project settings and that their agent channels are online, then send again.');
   if (code === 'collab_room_invalid_targets' || code === 'collab_unknown_target') return t('邀请的 Agent 已变更，请重新选择。', 'Invited agents have changed. Select their names again.');
@@ -367,7 +371,7 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
       </>}
     </div>
     {!researchPanel && center && projects && <Suspense fallback={<p role="status">{t('加载中…', 'Loading…')}</p>}>
-      <WorkCenter key={viewerId} view={center} changeView={changeCenter} projects={projects} devices={directDevices} viewerId={viewerId}
+      <WorkCenter key={viewerId} policy={{ canManage: canManageChannels, busy, commit }} view={center} changeView={changeCenter} projects={projects} devices={directDevices} viewerId={viewerId}
         request={request} online={relayOnline} error={readError} refresh={() => setRefresh(value => value + 1)}
         name={id => directDevices.find(item => item.deviceId === id)?.name ?? catalog.find(item => item.id === id)?.name ?? environmentDisplayName(id, labels)}
         openThread={(projectId, workspaceId, messageId) => { changeCenter(); openWorkspace(projectId, workspaceId, messageId); }} />
@@ -385,9 +389,10 @@ function ManagedCourtSettings({ project, busy, canManage, commit }: {
   const changed = managed !== !!room.managed || (managed && directory.trim() !== (room.managedWorkspace ?? ''));
   const title = t('总指挥托管模式', 'Managed coordinator mode');
   return <section className="collab-section" aria-label={title}>
-    <h3>{title} 2.0 · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
+    <h3>{title} 3.0 · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
     <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收，最多返工两次。凭据不足时只补验，代码有误时定向修复，已合格部门的回执可沿用。常规操作无需逐次确认。', 'Only new tasks and thread continuations from the team owner can run automatically. The coordinator delegates and the Chancellery checks the results, with up to two rounds of rework. Missing evidence triggers verification, while defects trigger focused repairs. Approved reports can be reused. Routine steps need no confirmation.')}</p>
     <p className="collab-help">{t('只有工部可改代码，须绑定电脑上的 Codex。工部在连接器已授权的 Git 仓库中使用独立工作树，并回传测试记录。不会自动合并或发布。', 'Only the Ministry of Works can edit code. Bind it to Codex on a computer. It reports test evidence from an isolated worktree in a connector-authorized Git repository. No automatic merges or deployments.')}</p>
+    <p className="collab-help">{t('把需要的安装包、设备和截图写进任务要求。原帖和任务中心会显示验收清单及尚缺的证据。', 'Specify required builds, devices and screenshots in the request. The thread and task center show a checklist and missing evidence.')}</p>
     {canManage && <div className="collab-fields">
       <label className="collab-check"><input name="managed" type="checkbox" checked={managed}
         disabled={busy || (!ready && !managed)} onChange={event => setManaged(event.target.checked)} />
@@ -847,6 +852,10 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     {project.coordinatorRoom?.template === 'three-provinces' &&
       <ManagedCourtSettings key={JSON.stringify([project.coordinatorId, project.coordinatorRoom.managed, project.coordinatorRoom.managedWorkspace])}
         project={project} busy={busy} canManage={flowOwner && canManageChannels} commit={commit} />}
+    {project.coordinatorRoom?.template === 'three-provinces' &&
+      <ProjectFailover key={JSON.stringify([project.id, project.failoverRoutes])} project={project} agents={projectAgents} name={name}
+        busy={busy} canManage={canManageChannels} commit={commit} />}
+    <ProjectMemory key={project.id} project={project} busy={busy} canManage={canManageChannels} commit={commit} />
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}
     <RoomResponderSettings key={JSON.stringify(project.roomResponderIds)} project={project} agents={roomAgents}
       busy={busy} canManage={canManageChannels} commit={commit} />

@@ -44,5 +44,8 @@ async function removeObsoleteWorkers() {
   try { localStorage.removeItem('codex-anywhere.notifications.enabled'); } catch { /* blocked storage */ }
   if (!('serviceWorker' in navigator)) return;
   const registrations = await navigator.serviceWorker.getRegistrations();
-  await Promise.all(registrations.map((registration) => registration.unregister()));
+  await Promise.all(registrations.filter(registration =>
+    ![registration.installing, registration.waiting, registration.active].some(worker =>
+      worker && new URL(worker.scriptURL).pathname === '/ai-task-push.js')
+  ).map(registration => registration.unregister()));
 }

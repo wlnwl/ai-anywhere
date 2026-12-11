@@ -156,9 +156,76 @@ export async function verifyAttachment(blob: Blob, file: Pick<RoomAttachment, 's
   if (bytesToHex(digest.digest()) !== file.sha256) throw Error('room_attachment_integrity');
 }
 
+// Keep only in-memory chunks for the active attachment. Closing the view or
+// changing account discards them. Every resume still needs a live project grant.
+export type DownloadProgress = { chunks: Blob[]; size: number };
+
+function resetDownload(progress: DownloadProgress) {
+  progress.chunks = [];
+  progress.size = 0;
+}
+
+export async function readAttachment(access: AttachmentAccess, file: RoomAttachment, progress: DownloadProgress,
+  signal: AbortSignal, update: (bytes: number) => void) {
+  const offset = progress.size;
+  const response = await access('/' + file.id, { signal, headers: offset ? { Range: 'bytes=' + offset + '-', 'If-Range': '"' + file.sha256 + '"' } : {} });
+  if (response.status === 200) {
+    // Older relays ignore Range. Never append a full response to the existing prefix.
+    resetDownload(progress);
+  } else if (response.status !== 206 || !offset ||
+      response.headers.get('Content-Range') !== 'bytes ' + offset + '-' + (file.size - 1) + '/' + file.size) {
+    resetDownload(progress);
+    await response.body?.cancel();
+    throw Error('room_attachment_integrity');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw Error('room_attachment_unavailable');
+  let last = progress.size;
+  let pending: Uint8Array<ArrayBuffer>[] = [];
+  function flush() {
+    if (pending.length) {
+      progress.chunks.push(new Blob(pending));
+      pending = [];
+    }
+  }
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (progress.size + value.byteLength > file.size) {
+        pending = [];
+        resetDownload(progress);
+        await reader.cancel();
+        throw Error('room_attachment_integrity');
+      }
+      pending.push(value);
+      progress.size += value.byteLength;
+      if (progress.size - last >= 512 * 1024) {
+        flush();
+        last = progress.size;
+        update(last);
+      }
+    }
+  } finally {
+    flush();
+    reader.releaseLock();
+    update(progress.size);
+  }
+  if (progress.size !== file.size) throw Error('room_attachment_unavailable');
+  const blob = new Blob(progress.chunks, { type: /\.apk$/i.test(file.name) ?
+    'application/vnd.android.package-archive' : 'application/octet-stream' });
+  resetDownload(progress);
+  await verifyAttachment(blob, file, signal);
+  return blob;
+}
+
 function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; access?: AttachmentAccess; source?: ReactNode }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [bytes, setBytes] = useState(0);
+  const [downloaded, setDownloaded] = useState(false);
+  const progress = useRef<DownloadProgress>({ chunks: [], size: 0 });
   const [preview, setPreview] = useState<{ image: string } | { text: string }>();
   const transfer = useRef<AbortController | null>(null);
   const imageMime = /\.(png|jpe?g|gif|webp)$/i.exec(file.name)?.[1].replace(/^jpg$/i, 'jpeg').toLowerCase();
@@ -173,10 +240,9 @@ function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; ac
     transfer.current = controller;
     setBusy(true);
     setError('');
+    setDownloaded(false);
     try {
-      const response = await access('/' + file.id, { signal: controller.signal });
-      const blob = await response.blob();
-      await verifyAttachment(blob, file, controller.signal);
+      const blob = await readAttachment(access, file, progress.current, controller.signal, setBytes);
       if (wantsPreview && imageMime) {
         setPreview({ image: URL.createObjectURL(blob.slice(0, blob.size, 'image/' + imageMime)) });
       } else if (wantsPreview && previewText) {
@@ -188,20 +254,28 @@ function RoomAttachmentItem({ file, access, source }: { file: RoomAttachment; ac
         link.download = file.name;
         document.body.append(link);
         link.click();
+        setDownloaded(true);
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (reason) { if (!controller.signal.aborted) setError(attachmentError(reason)); }
-    finally { transfer.current = null; setBusy(false); }
+    finally { transfer.current = null; setBusy(false); setBytes(progress.current.size); }
   }
 
   return <li className="room-attachment-item"><span title={file.name}>{file.name}</span><small>{sizeLabel(file.size)}</small>
-    {access && <>
-      {(imageMime || previewText) && <button type="button" disabled={busy} aria-expanded={!!preview} onClick={() => void open(true)}>
+    {busy ? <>
+      <small>{bytes === file.size ? t('校验中…', 'Verifying…') : Math.floor(100 * bytes / file.size) + '%'}</small>
+      <button type="button" onClick={() => transfer.current?.abort()}>{t('暂停', 'Pause')}</button>
+    </> : access && <>
+      {(imageMime || previewText) && <button type="button" aria-expanded={!!preview} onClick={() => void open(true)}>
         {preview ? t('收起', 'Hide') : t('预览', 'Preview')}
       </button>}
-      <button type="button" disabled={busy} onClick={() => void open(false)}>{busy ? t('读取并校验…', 'Verifying…') : t('下载', 'Download')}</button>
+      <button type="button" onClick={() => void open(false)}>{bytes > 0
+        ? t('续传', 'Resume') + ' · ' + Math.floor(100 * bytes / file.size) + '%' : t('下载', 'Download')}</button>
     </>}
+    {downloaded && <span className="room-download-status" role="status">{/\.apk$/i.test(file.name) && /Android/i.test(navigator.userAgent)
+      ? t('校验通过。下载完成后，在浏览器下载列表中点开 APK，按系统提示安装。', 'Verified. When the download completes, open this APK in Downloads to install it.')
+      : t('SHA-256 校验通过，已提交浏览器下载。', 'SHA-256 verified. Download sent to your browser.')}</span>}
     {source}
     {error && <span role="alert" className="collab-error">{error}</span>}
     {preview && ('image' in preview ? <img src={preview.image} alt={file.name} /> : <pre>{preview.text}</pre>)}

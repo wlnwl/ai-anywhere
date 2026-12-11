@@ -92,8 +92,8 @@ type AdbInventory =
   | { status: 'unavailable' };
 
 /** Read only the already-running local ADB server. The request never starts a daemon or selects a device. */
-export async function readLocalAdbInventory(signal?: AbortSignal, port = 5037): Promise<AdbInventory> {
-  if (signal?.aborted) return { status: 'unavailable' };
+async function localAdbDevices(signal?: AbortSignal, port = 5037) {
+  if (signal?.aborted) return;
   const payload = await new Promise<string | undefined>(resolve => {
     const socket = createConnection({ host: '127.0.0.1', port });
     let received = Buffer.alloc(0);
@@ -120,8 +120,24 @@ export async function readLocalAdbInventory(signal?: AbortSignal, port = 5037): 
       if (received.length >= bytes + 8) close(received.toString('utf8', 8, bytes + 8));
     });
   });
-  if (payload === undefined) return { status: 'unavailable' };
-  const devices = parseAndroidDevices(payload);
+  if (payload !== undefined) return parseAndroidDevices(payload);
+}
+
+// Correlate a connected test with one unambiguous local ADB target. This never
+// selects a phone, starts a daemon or sends its private serial to the relay.
+export async function localTestDevice(target: string, signal?: AbortSignal, port = 5037) {
+  const online = (await localAdbDevices(signal, port))?.filter(device => device.state === 'device');
+  if (online?.length !== 1) return;
+  const { serial, model } = online[0];
+  if (!model || /^(?:emulator-|localhost:|127\.|0\.0\.0\.0:)/i.test(serial) || /emulator|sdk[_ ]|simulator|virtual|mumu/i.test(model)) return;
+  const canonical = (s: string) => s.toLowerCase().replace(/[\s_-]/g, '').replace(/^(小米|xiaomi)/, 'mi').replace(/^红米/, 'redmi');
+  if (target !== 'Android 真机' && canonical(target) !== canonical(model)) return;
+  return serial;
+}
+
+export async function readLocalAdbInventory(signal?: AbortSignal, port = 5037): Promise<AdbInventory> {
+  const devices = await localAdbDevices(signal, port);
+  if (devices === undefined) return { status: 'unavailable' };
   const states: Record<string, number> = {};
   for (const device of devices) states[device.state] = (states[device.state] ?? 0) + 1;
   return { status: 'available', devices: devices.length, states };

@@ -1,3 +1,4 @@
+import { updateMemory, setBackups, backupFor, claimHandover, projectContext } from './project-continuity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
@@ -13,6 +14,7 @@ import type { RoomAttachment, WorkerAttachmentScope } from '../shared/room-attac
 import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAgentCalls, type AgentMentionTarget } from '../shared/agent-mentions.js';
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
+import { connectedDeviceTest } from '../shared/managed-checks.js';
 import { managedAcceptance, managedCheckpoint, managedDecision, managedInstructions, managedRework, managedWorker, namedManagedChecks, retryManagedLead, startManagedCourt } from './managed-court.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
@@ -690,6 +692,8 @@ export class CollaborationBoard {
     return next;
   }
 
+  projectActivity(): readonly CollabProject[] { return this.state.projects; }
+
   list() {
     return {
       projects: this.state.projects.map((project) => {
@@ -988,6 +992,12 @@ export class CollaborationBoard {
     return { content };
   }
 
+  private withBackups(state: BoardState, project: CollabProject, members: ReturnType<typeof roomTargets>) {
+    if (!project.failoverRoutes?.length || !project.coordinatorRoom?.managed) return members;
+    return members.map(m => m.bot && m.online === false && backupFor(project, state.bindings[project.id], this.roomDirectory, m.bot.routeId)
+      ? { ...m, online: true } : m);
+  }
+
   private roomPeers(state: BoardState, project: CollabProject, source: CollabTask) {
     if (!this.roomDirectory || !source.roomMessageId || source.roomReturnForTaskId || source.botBindingRevoked) return;
     if (source.roomManaged && source.roomCourtStage !== 'dispatch') return;
@@ -1002,7 +1012,8 @@ export class CollaborationBoard {
       ? turns.filter(task => task.roomCourtStage === 'draft' || task.roomCourtStage === 'review').length : 0;
     const remaining = COLLAB_ROOM_MAX_TURNS + offices - turns.length;
     if (remaining <= 0) return;
-    const members = roomTargets(project, state.bindings[project.id], this.roomDirectory.agents(), this.roomDirectory.identityForRoute);
+    const roster = roomTargets(project, state.bindings[project.id], this.roomDirectory.agents(), this.roomDirectory.identityForRoute);
+    const members = source.roomManaged ? this.withBackups(state, project, roster) : roster;
     if (source.roomBotId && !members.some(agent => agent.id === source.targetDeviceId)) return;
     if (!members.some(agent => agent.id === (source.roomBotId ?? source.deviceId))) return;
     const participants = new Set(turns.map(task => task.roomBotId ?? task.targetDeviceId));
@@ -1128,7 +1139,7 @@ export class CollaborationBoard {
         const room = project.coordinatorRoom!;
         if (room.template === 'three-provinces' && agent.id === room.leadBotId) {
           if (author.isOwner) startManagedCourt(task, room);
-          project.tasks.push(...prepareCourtOffices(task, room, members, author.name));
+          project.tasks.push(...prepareCourtOffices(task, room, task.roomManaged ? this.withBackups(state, project, members) : members, author.name));
         }
       }
       project.tasks.push(task);
@@ -1161,7 +1172,7 @@ export class CollaborationBoard {
     if (continuation.summary && !note) throw new Error('collab_room_next_stage_required');
     if (payload.androidDiagnostics !== undefined && typeof payload.androidDiagnostics !== 'boolean')
       throw new Error('collab_room_continue_unavailable');
-    const members = roomTargets(project, state.bindings[project.id], agents, identityForRoute);
+    const members = this.withBackups(state, project, roomTargets(project, state.bindings[project.id], agents, identityForRoute));
     const lead = members.find(agent => agent.id === team.leadId && agent.online !== false);
     if (!lead) throw new Error('collab_court_offices_unavailable');
     const instructions = [message.text, '继续此原帖。保留已确认条件和原先范围。先安排在现有权限内能完成的部分，将未完成的依赖作为回报，只有阻塞全部可开展工作时才带回用户决定。',
@@ -1321,6 +1332,13 @@ export class CollaborationBoard {
       return { project };
     }
     const project = getProject(state, payload.projectId);
+    if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover') {
+      if (!canApproveRoomTools || !authenticatedActorId) throw new Error('account_forbidden');
+      if (action === 'collab.setFailover') setBackups(project, state.bindings[project.id], this.roomDirectory, payload.routes);
+      else updateMemory(project, payload, action === 'collab.deleteMemory', authenticatedActorId);
+      this.commit(state);
+      return { project };
+    }
     if (action === 'collab.createWorkspace') {
       const id = payload.createId;
       if (typeof id !== 'string' || !/^workspace:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
@@ -1484,6 +1502,9 @@ export class CollaborationBoard {
       if (deviceId === coordinatorRoute && (!payload.enabled || state.bindings[project.id]['route:' + deviceId] !== identity)) {
         delete project.coordinatorId;
         syncCoordinatorRoomLead(project);
+      }
+      if (!payload.enabled || remove || state.bindings[project.id]['route:' + deviceId] !== identity) {
+        if (project.failoverRoutes?.includes(deviceId)) project.failoverRoutes = project.failoverRoutes.filter(id => id !== deviceId);
       }
       if (remove || state.bindings[project.id]['route:' + deviceId] !== identity) {
         if (project.bots?.some(bot => bot.routeId === deviceId)) {
@@ -1681,7 +1702,7 @@ export class CollaborationBoard {
   claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { managedResume?: boolean; botModels?: BotModelOption[]; botModelsPending?: boolean; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
     const refreshed = this.refreshPublications();
     const { taskReview: canReview, largePatches: supportsLargePatches = true, resumeWorktree: supportsResume = true } = capabilities;
-    let selected: { project: CollabProject; task: CollabTask; workspace: string } | undefined;
+    let selected: { project: CollabProject; task: CollabTask; workspace: string; handover?: CollabTask['handover'] } | undefined;
     for (const project of this.state.projects) {
       if (project.tasks.some(task => task.status === 'running' && task.deviceId === deviceId)) return { assignment: null, ...(refreshed && { changed:true }) };
       if (this.state.bindings[project.id]['route:' + deviceId] !== deviceIdentity) continue;
@@ -1691,21 +1712,29 @@ export class CollaborationBoard {
       for (const task of project.tasks) {
         if (task.status !== 'queued' && !(task.status === 'failed' && task.roomManaged &&
             retryManagedLead(project, task, task.roomCourtStage === 'dispatch' && courtApproved(project, task)))) continue;
+        const handover = project.failoverRoutes?.length
+          ? claimHandover(project, this.state.bindings[project.id], this.roomDirectory, task) : undefined;
         if (task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
-            (task.targetDeviceId && task.targetDeviceId !== deviceId)) continue;
+            (task.targetDeviceId && (handover?.to ?? task.targetDeviceId) !== deviceId)) continue;
         if (task.roomManaged && !deviceId.startsWith('api:') && !capabilities.managedResume) continue;
         if (task.publicationRole === 'delivery' && !capabilities.publicationDelivery) continue;
         if (task.publicationRole === 'delivery' && task.workspaceEdits && task.deliveryTarget && this.state.projects.some(entry =>
           entry.tasks.some(other => other.status === 'running' && other.publicationRole === 'delivery' && other.workspaceEdits &&
             other.deliveryTarget?.repo === task.deliveryTarget!.repo && other.deliveryTarget?.base === task.deliveryTarget!.base))) continue;
-        if (task.roomReturnForTaskId && this.state.claims[task.roomReturnForTaskId]?.deviceIdentity !== deviceIdentity) continue;
+        if (task.roomReturnForTaskId && this.state.claims[task.roomReturnForTaskId]?.deviceIdentity !== deviceIdentity) {
+          const parent = getTask(project, task.roomReturnForTaskId);
+          if (!task.roomManaged || task.roomManaged.phase !== 'summary' || !parent.roomManaged ||
+              (!handover && !parent.handover) || parent.roomBotId !== task.roomBotId ||
+              parent.targetDeviceId !== task.targetDeviceId || parent.botBindingRevoked ||
+              this.state.bindings[project.id]['route:' + parent.deviceId] !== this.state.claims[parent.id]?.deviceIdentity) continue;
+        }
         // A failed worker is a reportable outcome, so normal success-only dependencies do not apply.
         if (task.roomSummaryTaskIds?.some(id => {
           const status = getTask(project, id).status;
           return status === 'queued' || status === 'running';
         })) continue;
         if (task.webSearch && !capabilities.webSearch) continue;
-        if ((task.botModel || task.botReasoningEffort) && capabilities.botModelsPending) continue;
+        if (!handover && (task.botModel || task.botReasoningEffort) && capabilities.botModelsPending) continue;
         if (task.publicationId) {
           const publication = project.publications?.find(item => item.id === task.publicationId);
           if (!publication || publication.archivedAt || (task.publicationRole === 'work' && (publication.selectedCandidateId ||
@@ -1724,7 +1753,7 @@ export class CollaborationBoard {
         if (taskPrerequisites(task).some(id => !project.tasks.some(item => item.id === id && item.status === 'completed'))) continue;
         if (!supportsLargePatches && (task.worktreeMode === 'auto' || task.worktreeMode === 'required') &&
             prerequisitePatchTasks(project, task).some(t => t.storedWorktreePatch)) continue;
-        if (!selected || task.createdAt < selected.task.createdAt) selected = { project, task, workspace: task.roomManaged?.workspace ?? member.workspace };
+        if (!selected || task.createdAt < selected.task.createdAt) selected = { project, task, handover, workspace: task.roomManaged?.workspace ?? member.workspace };
       }
     }
     if (!selected) return { assignment: null, ...(refreshed && { changed:true }) };
@@ -1749,7 +1778,9 @@ export class CollaborationBoard {
         delete task.roomManaged.recovery;
       } else task.roomManaged.summaryRetry = true;
     }
-    if (task.botModel || task.botReasoningEffort) {
+    if (selected.handover) task.handover = selected.handover;
+    else delete task.handover;
+    if (!task.handover && (task.botModel || task.botReasoningEffort)) {
       const issue = botSelectionIssue(capabilities.botModels, task.botModel, task.botReasoningEffort);
       if (issue) {
         failTask(task, issue);
@@ -1958,6 +1989,12 @@ export class CollaborationBoard {
       : '本轮初审格式适用于当前工作台。审议中书省的实际拟案。首行单独写「准行」「退回修订」或「退回」，其余行说明依据。方案能在现有资料和权限内补齐时，用「退回修订」给出具体修订意见，工作台会内部修订一次。只有缺少关键材料、需要新授权、拟案缺失或失败时用「退回」。可逆实现细节和可独立完成的工作不阻塞准行。') : undefined;
     // Existing connectors already forward task.instructions to their local CLI.
     const assignedTask = { ...task };
+    if (task.handover) {
+      // The new executor uses its own model inventory. Keep the original bot snapshot for the next claim.
+      delete assignedTask.botModel;
+      delete assignedTask.botReasoningEffort;
+      previous.push(JSON.stringify({ handover: task.handover, rule: 'Resume this read-only step within the existing scope.' }));
+    }
     if (task.roomBotId) {
       assignedTask.instructions = [
         'Reply as the project bot ' + JSON.stringify(task.roomAgentName) + '.', task.scope, reviewRule,
@@ -1977,7 +2014,7 @@ export class CollaborationBoard {
       ...(requestedChecks?.length && { requestedChecks }),
       ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
       ...(task.roomAndroidDiagnostics && !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
-      ...(workerArtifacts && { workerArtifacts: true }), context: project.context, task: assignedTask, claimId, files, ...(patches.length ? { patches } : {}),
+      ...(workerArtifacts && { workerArtifacts: true }), context: projectContext(project), task: assignedTask, claimId, files, ...(patches.length ? { patches } : {}),
       ...(review && { review }), ...(resumeWorktree && { resumeWorktree }), previousResults: previous };
     if (Buffer.byteLength(JSON.stringify(assignment)) + 256 > MAX_FRAME_BYTES) {
       failTask(task, 'collab_dependency_patches_too_large');
@@ -2156,13 +2193,22 @@ export class CollaborationBoard {
         catch { decision = { verdict: 'blocked', failureKind: 'evidence', recovery: 'manual', reason: '已登记的 Git 补丁不可用，无法复核' }; }
       }
     }
+    if (decision.verdict === 'blocked' && check.roomManaged!.checklist) {
+      for (const item of check.roomManaged!.checklist) {
+        if (item.kind === 'review' || (item.kind === 'patch' && decision.failureKind === 'evidence')) {
+          item.status = 'missing';
+          delete item.evidence;
+        }
+      }
+    }
+    summary.roomManaged.checklist = check.roomManaged!.checklist;
     Object.assign(check.roomManaged!, decision);
     if (decision.verdict === 'rework') {
       const room = project.coordinatorRoom;
       const canRepeat = room?.managed && room.leadBotId === dispatch.roomBotId && room.managedWorkspace === check.roomManaged!.workspace &&
         [dispatch, check, ...workers].every(source => !source.botBindingRevoked &&
           project.bots?.some(bot => bot.id === source.roomBotId && bot.routeId === source.targetDeviceId) &&
-          state.bindings[project.id]['route:' + source.targetDeviceId] === state.claims[source.id]?.deviceIdentity);
+          state.bindings[project.id]['route:' + (source.handover?.to ?? source.targetDeviceId)] === state.claims[source.id]?.deviceIdentity);
       const revisions = canRepeat && managedRework(check, workers, dispatch, remedies);
       if (revisions) {
         const index = project.tasks.indexOf(summary);
@@ -2242,6 +2288,12 @@ export class CollaborationBoard {
       });
     }
 
+    const deviceMatched = payload.deviceTestMatched;
+    if (deviceMatched !== undefined && (deviceMatched !== true || !existing.roomManaged?.deviceTarget ||
+        !existing.workspaceEdits || !existing.roomAndroidDiagnostics || existing.roomManaged.phase !== 'work' ||
+        !connectedDeviceTest(tests)))
+      throw new Error('collab_publication_invalid_tests');
+
     const decision = payload.reviewDecision;
     if (existing.reviewOfTaskId && status === 'completed' ? decision !== 'retry' && decision !== 'blocked' : decision !== undefined) {
       throw new Error('collab_invalid_review_decision');
@@ -2294,6 +2346,7 @@ export class CollaborationBoard {
 
     if (existing.status === status && existing.result === result && existing.worktreePatchHash === hash && existing.reviewDecision === decision && existing.worktreePatchScope === scope &&
         JSON.stringify(existing.publicationTests)===JSON.stringify(tests) &&
+        existing.roomManaged?.deviceTestMatched === deviceMatched &&
         existing.artifactIssue === artifactIssue && JSON.stringify(existing.publicationArtifacts) === JSON.stringify(artifacts) &&
         (status === 'failed' || JSON.stringify(existing.deliveryReceipt) === JSON.stringify(deliveryReceipt))) return { ok: true };
     if (existing.status !== 'running') throw new Error('collab_task_not_running');
@@ -2308,7 +2361,10 @@ export class CollaborationBoard {
     if (task.roomManaged && task.workspaceEdits === false && !task.botBindingRevoked &&
         !task.roomManaged.reconnectAttempts && project.coordinatorRoom?.managed &&
         project.coordinatorRoom.managedWorkspace === task.roomManaged.workspace &&
-        ((status === 'failed' && result === 'Codex RPC timeout: initialize' &&
+        ((status === 'failed' && project.failoverRoutes?.length && !task.handover &&
+           /quota|rate.limit|insufficient.balance|HTTP.?429|model.unavailable|collab_agy_publication_login_required|timeout/i.test(result) &&
+           backupFor(project, state.bindings[project.id], this.roomDirectory, deviceId, true)) ||
+         (status === 'failed' && result === 'Codex RPC timeout: initialize' &&
           !task.roomProgress?.events.some(event => event.kind !== 'received')) ||
          (task.roomManaged.phase !== 'summary' &&
            ((status === 'failed' && result === 'collab_agy_publication_invalid_response') ||
@@ -2322,6 +2378,7 @@ export class CollaborationBoard {
     task.result = result;
     if (artifacts) task.publicationArtifacts = artifacts;
     if (artifactIssue) task.artifactIssue = artifactIssue;
+    if (deviceMatched && task.roomManaged) task.roomManaged.deviceTestMatched = true;
     if (deliveryReceipt) task.deliveryReceipt = deliveryReceipt;
     if(tests) task.publicationTests=tests;
     if (scope === 'integrated') task.worktreePatchScope = scope;
@@ -2450,7 +2507,8 @@ export class CollaborationBoard {
             const check = managedAcceptance(reviewer, task, children, 1);
             children.push(check);
             available -= Buffer.byteLength(JSON.stringify(check)) + RESULT_BYTES + 1024;
-            summary.roomManaged = { phase: 'summary', attempt: 1, workspace: task.roomManaged.workspace };
+            summary.roomManaged = { phase: 'summary', attempt: 1, workspace: task.roomManaged.workspace,
+              checklist: task.roomManaged.checklist };
           }
           summary.roomSummaryTaskIds = children.map(child => child.id);
           summary.roomReturnForTaskId = task.id;

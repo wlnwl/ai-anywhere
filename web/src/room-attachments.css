@@ -20,3 +20,4 @@
 .room-file-source span { overflow-wrap: anywhere; }
 .room-file-source button { margin-inline-start: auto; }
 .room-history .room-thread:focus { outline: 2px solid var(--workspace-accent, currentColor); outline-offset: -2px; border-radius: 6px; }
+.room-download-status { flex-basis: 100%; font-size: 12px; color: var(--workspace-muted); }

@@ -23,6 +23,8 @@ export type RoomAttachment = {
   sha256: string;
   createdAt: number;
   worker?: WorkerAttachmentScope;
+  // Derived by the relay while receiving a worker file. Never supplied by a model.
+  proofKind?: 'apk' | 'image' | 'archive' | 'pdf' | 'exe';
 };
 
 export type WorkerAttachmentScope = { taskId: string; attempt: number };

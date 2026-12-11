@@ -392,6 +392,11 @@ test('account direct and shared chats work without any paired desktop and keep t
   const projects = ws.frames.at(-1);
   for (const [action, payload] of [
     ['collab.createProject', { name: '资料聊天室', createId: 'stable-project-id' }],
+    ['collab.saveMemory', { projectId: 'group', kind: 'rule', text: '保留五个预览窗口' }],
+    ['collab.deleteMemory', { projectId: 'group', id: 'rule-1', expectedAt: 1234 }],
+    ['collab.setFailover', { projectId: 'group', routes: ['pc1','pc2'] }],
+    ['collab.alertRegister', {}],
+    ['collab.alertDisable', {}],
     ['collab.configureMember', { projectId: 'group', deviceId: 'api:dot', workspace: '', enabled: true }],
   ]) {
     ui.researchRequest(action, payload, 'setup', account, chatRelay);

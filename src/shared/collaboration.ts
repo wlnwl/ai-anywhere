@@ -79,6 +79,7 @@ export const ROOM_REPLY_MILESTONES = ['received', 'started', 'tool', 'testing', 
 export type RoomReplyMilestone = typeof ROOM_REPLY_MILESTONES[number];
 
 export type CollabTask = {
+  handover?: { from: string; to: string; at: number; reason: string };
   id: string;
   decisionGate?: { createdBy: string; releasedBy?: string; releasedName?: string; releasedAt?: number };
   schedule?: { at: number; createdBy: string; startedAt?: number; cancelledBy?: string; cancelledAt?: number };
@@ -116,6 +117,14 @@ export type CollabTask = {
     failureKind?: 'evidence' | 'tests' | 'implementation' | 'execution' | 'review' | 'external' | 'stalled';
     recovery?: 'verify' | 'repair' | 'retry' | 'manual';
     retainedWorkIds?: string[];
+    checklist?: Array<{
+      kind: 'patch' | 'tests' | 'file' | 'screenshot' | 'device' | 'review';
+      label: string;
+      status: 'pending' | 'passed' | 'missing';
+      evidence?: string;
+    }>;
+    deviceTarget?: string;
+    deviceTestMatched?: true;
   };
   roomCourtPreviousDispatchId?: string;
   roomAndroidDiagnostics?: true;
@@ -168,6 +177,8 @@ export type CollabTask = {
 };
 
 export type CollabProject = {
+  memory?: Array<{ id: string; kind: 'rule' | 'fact' | 'lesson'; text: string; updatedAt: number; author: string }>;
+  failoverRoutes?: string[];
   id: string;
   name: string;
   context: string;

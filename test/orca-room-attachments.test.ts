@@ -276,3 +276,27 @@ test('room file and message selection limits admit exactly their configured maxi
   host.restart();
   assert.deepEqual(new Set(host.store.list('room').map(file => file.id)), new Set(ids));
 });
+
+test('resumed downloads enforce grant, range bounds and file identity after reconnect', async t => {
+  const host = await serve(t);
+  const projectId = 'resume-room';
+  const id = randomUUID();
+  const first = host.store.grant(projectId, () => true);
+  const url = host.origin + first.url;
+  const response = await fetch(url,{method:'POST',headers:{...uploadHeaders(first.token,'report.txt'),'X-Attachment-Id':id},body:'abcdefghij'});
+  assert.equal(response.status,201);
+  host.restart();
+  const grant = host.store.grant(projectId, () => true);
+  const get = (range: string, token=grant.token, tag?: string) => fetch(url+'/'+id,{headers:{
+    ...authorization(token),range,...(tag && {'If-Range':tag}) }});
+  assert.equal((await get('bytes=1-',first.token)).status,401);
+  const r = await get('bytes=3-');
+  assert.equal(r.status,206);
+  assert.equal(r.headers.get('Content-Range'),'bytes 3-9/10');
+  assert.equal(await r.text(),'defghij');
+  assert.equal(await (await get('bytes=0-2')).text(),'abc');
+  assert.equal(await (await get('bytes=-2')).text(),'ij');
+  assert.equal((await get('bytes=20-')).status,416);
+  assert.equal((await get('bytes=2-4,8-9')).status,416);
+  assert.equal((await get('bytes=3-',grant.token,'"changed"')).status,200);
+});

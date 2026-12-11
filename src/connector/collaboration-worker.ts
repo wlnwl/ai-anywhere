@@ -19,7 +19,8 @@ import { deliverPublication, recoverPublicationDelivery, refreshPublicationDeliv
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
 import { WORKER_EVIDENCE_DIR, ROOM_ATTACHMENT_MAX_WORKER_FILES, type RoomAttachmentGrant } from '../shared/room-attachments.js';
 import { uploadPublicationArtifacts } from './publication-artifacts.js';
-import { readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
+import { connectedDeviceTest } from '../shared/managed-checks.js';
+import { localTestDevice, readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
   'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'>;
@@ -325,6 +326,7 @@ export class CollaborationWorker {
           let recoveredDelivery = false;
           let artifactIds: string[] | undefined;
           let artifactIssue: string | undefined;
+          let deviceTestMatched = false;
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const managed = assignment.task.roomManaged;
@@ -390,6 +392,9 @@ export class CollaborationWorker {
                 assignment.task.workspaceEdits === false && assignment.task.worktreeMode === 'off' &&
                 (this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity')
                 ? await (this.options.readAndroidDiagnostics ?? readRoomAndroidDiagnostics)(taskSignal) : undefined;
+              const deviceTarget = managed?.phase === 'work' && assignment.task.workspaceEdits && assignment.roomAndroidDiagnostics
+                ? managed.deviceTarget : undefined;
+              const serial = deviceTarget ? await localTestDevice(deviceTarget, taskSignal) : undefined;
               const run = (prompt: string) => {
                 const writable = publication === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
@@ -481,6 +486,9 @@ export class CollaborationWorker {
                     JSON.stringify(answers);
                 }
               }
+              if (deviceTarget && serial && connectedDeviceTest(publicationTests)) {
+                deviceTestMatched = serial === await localTestDevice(deviceTarget, taskSignal);
+              }
               if (managed && tree?.evidence && this.options.relayUrl) {
                 const dir = join(tree.path, WORKER_EVIDENCE_DIR);
                 // Only this connector-created directory is eligible. A task cannot nominate arbitrary host paths.
@@ -532,7 +540,7 @@ export class CollaborationWorker {
           await this.request('collab.finish', {
             projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId,
             status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
-            ...(publicationTests && { publicationTests }),
+            ...(publicationTests && { publicationTests }), ...(deviceTestMatched && { deviceTestMatched }),
             ...(artifactIds?.length && { artifactIds }), ...(artifactIssue && { artifactIssue }),
             ...(deliveryReceipt && { deliveryReceipt }),
             ...(recoveredDelivery && { recoveredDelivery: true }),

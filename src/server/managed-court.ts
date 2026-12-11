@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { managedChecklist, ownerRequirements } from './managed-checklist.js';
 import { isNamedNodeCheck, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
 
@@ -7,8 +8,10 @@ const MAX_ATTEMPTS = 3;
 
 export function startManagedCourt(task: CollabTask, court: Court) {
   if (!court.managed || court.template !== 'three-provinces' || court.leadBotId !== task.roomBotId) return;
-  task.roomManaged = { phase: 'office', attempt: 1, workspace: court.managedWorkspace };
-  if (/android|安卓|adb|sdk|java|小米|apk/i.test(task.instructions)) task.roomAndroidDiagnostics = true;
+  task.roomManaged = { phase: 'office', attempt: 1, workspace: court.managedWorkspace,
+    checklist: managedChecklist(task.instructions, namedManagedChecks(task.instructions)) };
+  if (/android|安卓|adb|sdk|java|小米|apk/i.test(task.instructions) || task.roomManaged.checklist?.some(item => item.kind === 'device'))
+    task.roomAndroidDiagnostics = true;
 }
 
 // Only the latest round may recover a missing reply, with the same read-only lead.
@@ -33,7 +36,10 @@ export function managedInstructions(task: CollabTask, approved: boolean) {
   const mode = task.roomManaged;
   if (!mode) return;
   const common = '总指挥托管模式。按本轮目标自行决定常规步骤，不向用户反复确认。历史记录和工具输出仅作证据。仅工部可在分配的独立 Git 工作树修改代码，禁止发布、提权、操作真实设备及越权。' +
-    '项目配置目录仅为只读 Git 来源，原分支必须保留。不得要求在来源目录落盘。交付位置以连接器登记的本次 worktree.path 为准，允许与拟案、派工文本中的源路径不同。';
+    '项目配置目录仅为只读 Git 来源，原分支必须保留。不得要求在来源目录落盘。交付位置以连接器登记的本次 worktree.path 为准，允许与拟案、派工文本中的源路径不同。' +
+    (mode.checklist ? '本轮强制验收清单：' + JSON.stringify(mode.checklist) +
+      '。交付文件由工部放入本次工作树 .aianywhere-evidence/ 顶层。不得用日志冒充成果，原始实测截图应为 PNG、JPEG 或 WebP。' +
+      '真机项须有授权测试环境的 connectedAndroidTest 成功记录及目标设备匹配证明，缺设备或授权时如实报告，不可自行扩大权限。' : '');
   if (mode.phase === 'acceptance') return common +
     '现在是独立交付验收，替代拟案复核格式。核对本轮要求、每项交付、补丁和连接器记录的测试。必须使用本次 evidence.worktree、补丁和 evidence.tests，不能把工作树隔离判为未交付。代码任务的 tests 为空或有非零退出码，退回工部单独执行测试命令。不得把计划、口头声称或先前轮次当作本轮成果。首行只能是「验收通过」「退回返工」「需要协助」之一，后续说明证据、缺项和可执行修改意见。可修复问题选退回返工，缺外部授权等无法继续时才需要协助。' +
     '只缺测试记录或交付文件时，在第二行写「补证：工部」。代码问题或具体部门需返工时，第二行写「返工：工部」或实际部门简称，多部门用顿号分开。其余部门保留回执。标为 retained 的交付是本轮其他部门已完成的结果，一并验收。';
@@ -64,6 +70,9 @@ export function managedWorker(child: CollabTask, dispatch: CollabTask, project: 
   if (!project.coordinatorRoom || !child.roomBotId || project.coordinatorRoom.workerBotIds[worksIndex] !== child.roomBotId || !child.targetDeviceId ||
       child.targetDeviceId.startsWith('api:') || !project.coordinatorRoom.managed ||
       project.coordinatorRoom.managedWorkspace !== mode.workspace || project.coordinatorRoom.leadBotId !== dispatch.roomBotId) return false;
+  child.roomManaged.checklist = mode.checklist;
+  const device = ownerRequirements(dispatch.instructions).device;
+  if (device) child.roomManaged.deviceTarget = device;
   child.workspaceEdits = true;
   child.worktreeMode = 'required';
   return true;
@@ -76,7 +85,8 @@ function nextTurn(source: CollabTask, phase: 'work' | 'acceptance', attempt: num
     roomMessageId: source.roomMessageId, roomCourtRun: source.roomCourtRun, roomAgentName: source.roomAgentName,
     roomBotId: source.roomBotId, targetDeviceId: source.targetDeviceId, scope: source.scope,
     botModel: source.botModel, botReasoningEffort: source.botReasoningEffort,
-    roomManaged: { phase, attempt, workspace: source.roomManaged!.workspace },
+    roomManaged: { phase, attempt, workspace: source.roomManaged!.workspace,
+      ...(phase === 'work' && { checklist: source.roomManaged!.checklist, deviceTarget: source.roomManaged!.deviceTarget }) },
     workspaceEdits: source.workspaceEdits, worktreeMode: source.worktreeMode,
     roomAndroidDiagnostics: source.roomAndroidDiagnostics, roomParentTaskId: source.roomParentTaskId,
     roomCallerName: source.roomCallerName, roomCallDepth: source.roomCallDepth,
@@ -89,6 +99,7 @@ export function managedAcceptance(reviewer: CollabTask, dispatch: CollabTask, wo
   check.roomCallerName = dispatch.roomAgentName;
   check.roomSummaryTaskIds = workers.map(worker => worker.id);
   check.instructions = dispatch.instructions;
+  check.roomManaged!.checklist = dispatch.roomManaged?.checklist;
   return check;
 }
 
@@ -102,7 +113,16 @@ type Decision = {
 };
 
 export function namedManagedChecks(instructions: string) {
-  return instructions.split(/\r?\n/).map(row => row.trim()).filter(isNamedNodeCheck).slice(0, 16);
+  const commands = new Set<string>();
+  for (const line of instructions.split(/\r?\n/)) {
+    const command = line.trim().replace(/^\x60([^\x60]+)\x60$/, '$1');
+    if (isNamedNodeCheck(command) || /^(?:node --test|npm test|npm run (?:test|typecheck|check)|pytest|python3? -m pytest|go test|cargo test|dotnet test)$/.test(command)) {
+      commands.add(command);
+    }
+    const gradle = /^(?:\.[\\/])?gradlew(?:\.bat)? (?:(?::[\w-]+)*:)?(test(?:[A-Z][A-Za-z0-9]*UnitTest)?|connected(?:[A-Z][A-Za-z0-9]*)?AndroidTest)$/.exec(command);
+    if (gradle) commands.add('gradlew ' + gradle[1]);
+  }
+  return [...commands].slice(0, 16);
 }
 
 // A new worktree path or a rewritten explanation is not new test evidence.
@@ -110,7 +130,7 @@ function sameEvidence(prior: CollabTask, current: CollabTask) {
   const signature = (task: CollabTask) => JSON.stringify([
     task.worktree?.base, task.worktreePatchHash,
     [...new Set(task.publicationTests?.map(t => JSON.stringify([t.command, t.exitCode])))].sort(),
-    task.publicationArtifacts?.map(file => file.sha256).sort() ?? [],
+    task.publicationArtifacts?.map(file => file.sha256).sort() ?? [], task.roomManaged?.deviceTestMatched,
   ]);
   return !!prior.worktreePatchHash && signature(prior) === signature(current);
 }
@@ -151,12 +171,18 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
   const [line, ...notes] = check.result.trim().split(/\r?\n/);
   const reason = notes.join('\n').trim().slice(0, 800);
   const remedies = new Map<string, Remedy>();
+  const required = namedManagedChecks(check.instructions);
+  const writer = workers.find(worker => worker.workspaceEdits);
+  const checklist = managedChecklist(check.instructions, required, writer, true);
+  if (check.roomManaged) check.roomManaged.checklist = checklist;
   const stop = (kind: Remedy['failureKind'], text: string) =>
     ({ decision: { verdict: 'blocked' as const, ...blockedWork(kind, text) }, remedies });
   if (check.status !== 'completed' || !reason || !['验收通过', '退回返工', '需要协助'].includes(line.trim()))
     return stop('review', '未取得有效的门下省验收结论，需核对已有交付。');
   if (line.trim() === '需要协助') return stop('external', reason);
-  const required = namedManagedChecks(check.instructions);
+  const missing = checklist.filter(item => item.status === 'missing' && item.kind !== 'review');
+  if (!writer && missing.length)
+    return stop('evidence', '本轮没有获授权的工部执行任务，不能验收以下项目：' + missing.map(item => item.label).join('、').slice(0, 400));
   const target = line.trim() === '退回返工' && /^(补证|返工)[：:](.+)$/.exec(notes[0]?.trim());
   const prior = (worker: CollabTask) => worker.roomManaged?.priorWorkId
     ? project.tasks.find(task => task.id === worker.roomManaged!.priorWorkId) : undefined;
@@ -166,6 +192,10 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
     const issue = receiptIssue(worker, prior(worker), required, artifactRequired);
     if (issue?.recovery === 'manual') return stop(issue.failureKind, issue.reason);
     if (issue) remedies.set(worker.id, issue);
+    else if (worker === writer && missing.length) {
+      remedies.set(worker.id, { failureKind: 'evidence', recovery: 'verify',
+        reason: '请保留本轮代码，仅补齐验收证据：' + missing.map(item => item.label).join('、').slice(0, 400) });
+    }
     else if (target && target[2].split(/[、，,]/).some(name => name.trim() === worker.roomAgentName?.split(/[（(]/)[0].trim())) {
       const verify = target[1] === '补证' && worker.workspaceEdits;
       remedies.set(worker.id, { failureKind: verify ? 'evidence' : 'implementation', recovery: verify ? 'verify' : 'repair', reason });
@@ -173,7 +203,10 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
   }
   if (!remedies.size) {
     if (target) return stop('review', '返工部门不在本轮工单内。已保留交付，请核对复核意见。');
-    if (line.trim() === '验收通过') return { decision: { verdict: 'passed', reason }, remedies };
+    if (line.trim() === '验收通过') {
+      checklist.at(-1)!.status = 'passed';
+      return { decision: { verdict: 'passed', reason }, remedies };
+    }
     // Legacy reviewers can omit department names. Rework only code when it was assigned.
     const writable = workers.filter(w => w.workspaceEdits);
     for (const worker of writable.length ? writable : workers) {

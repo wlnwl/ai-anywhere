@@ -12,7 +12,7 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.List;
 
-/** Serves only private update APKs to the system installer via a one-time URI grant. */
+/** Serves only private updates and verified delivery APKs via a read-only installer URI grant. */
 public final class UpdateApkProvider extends ContentProvider {
     static final String TYPE = "application/vnd.android.package-archive";
 
@@ -21,8 +21,14 @@ public final class UpdateApkProvider extends ContentProvider {
         return new File(context.getCacheDir(), "ai-anywhere-update-" + version + ".apk");
     }
 
+    static File delivery(Context context, String id) {
+        if (!id.matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Invalid delivery");
+        return new File(context.getCacheDir(), "delivery-" + id + ".apk");
+    }
+
     private File file(Uri uri) {
         List<String> parts = uri.getPathSegments();
+        if (parts.size() == 2 && "delivery".equals(parts.get(0))) return delivery(getContext(), parts.get(1));
         if (parts.size() != 2 || !"apk".equals(parts.get(0))) throw new IllegalArgumentException("Unknown APK");
         return file(getContext(), parts.get(1));
     }

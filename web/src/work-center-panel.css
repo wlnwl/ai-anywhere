@@ -54,7 +54,7 @@
 .workspace-page .work-center .center-list > button[aria-current="true"] {
   border-color: color-mix(in srgb, var(--center-accent) 38%, var(--workspace-border)); background-color: var(--center-tint);
 }
-.center-list > button strong {
+.center-list > button > strong {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
   line-height: 1.55; font-weight: 600;
 }
@@ -102,3 +102,12 @@
   .center-details h3 { font-size: 16px; }
   .center-tools { gap: 5px; }
 }
+
+.center-history { color: var(--center-muted); margin: 12px 0; }
+.center-history article { padding: 12px 0; border-bottom: 1px solid var(--workspace-border); }
+.center-latest { color: var(--center-active); }
+.center-task-push { margin: 0 0 12px; color: var(--appearance-text); }
+.center-task-push > summary { font-size: 12px; color: var(--center-muted); }
+.task-alerts { display: grid; gap: 8px; padding: 8px 4px; font-size: 13px; }
+.task-alert-list { max-height: 180px; overflow: auto; }
+.task-alert-list > div { padding-block: 4px; overflow-wrap: anywhere; }

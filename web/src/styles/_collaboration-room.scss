@@ -565,3 +565,28 @@ html[data-keyboard-open='true'] .workspace-page .room-shortcuts {
   .workspace-page .workspace-head-actions .android-download-link { font-size: 0; gap: 0; width: 28px; }
   .workspace-page .court-work-modes button { padding-inline: 6px; }
 }
+
+.project-memory article, .project-failover .collab-channel-actions {
+  padding-block: 10px;
+  border-top: 1px solid var(--workspace-border);
+  overflow-wrap: anywhere;
+}
+.project-memory article p { margin-block: 6px; white-space: pre-wrap; }
+.project-memory > summary, .project-failover > summary, .managed-checklist summary { cursor: pointer; font-weight: 600; }
+.project-failover .collab-channel-actions span { flex: 1 1 140px; min-width: 0; }
+.managed-checklist, .managed-handover {
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 12px;
+  margin-block: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--appearance-text);
+  background: var(--workspace-pane);
+}
+.managed-checklist ul { margin: 10px 0 0; list-style: none; padding: 0; }
+.managed-checklist li { display: flex; gap: 10px; align-items: baseline; margin-top: 6px; }
+.managed-checklist li b { white-space: nowrap; font-size: 12px; }
+.managed-checklist li small { display: block; color: var(--workspace-muted); }
+.managed-checklist [data-result=passed] { color: color-mix(in srgb, #26bb9e 65%, currentColor); }
+.managed-checklist [data-result=missing] { color: color-mix(in srgb, #e78538 72%, currentColor); }

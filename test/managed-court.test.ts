@@ -7,14 +7,14 @@ import test from 'node:test';
 import { CollaborationBoard } from '../src/server/collaboration-board.js';
 import type { CollabAssignment } from '../src/shared/collaboration.js';
 
-function setup(file: string | null = null) {
+function setup(file: string | null = null, uploads: Record<string, { name: string; proofKind?: 'apk' | 'image' | 'pdf' }> = {}) {
   const agents = Array.from({ length: 9 }, (_, n) => ({ id: 'pc-' + n, name: 'node-' + n, aliases: [], online: true, runtime: 'codex' }));
   const identity = (id: string) => 'identity:' + id;
   const makeBoard = () => new CollaborationBoard(file, () => [], {
     agents: () => agents, identityForRoute: identity,
     taskArtifacts(projectId, ids, worker) {
       assert.ok(Array.isArray(ids));
-      return ids.map(id => ({ id, name: 'test.log', sha256: 'f'.repeat(64), projectId, size: 123, createdAt: 1, worker }));
+      return ids.map(id => ({ id, ...(uploads[id] ?? {name: 'test.log'}), sha256: createHash('sha256').update(id).digest('hex'), projectId, size: 123, createdAt: 1, worker }));
     },
   });
   let board = makeBoard();
@@ -487,4 +487,86 @@ test('permanent environment failures stop once, while a transient read-only fail
       assert.equal(summary.task.roomManaged?.failureKind, 'external');
     }
   }
+});
+
+test('owner-requested APK cannot pass without a download, or with just a log despite a positive review', () => {
+  for (const artifactIds of [[], [randomUUID()]]) {
+    const c = setup();
+    c.configure(true, '/managed');
+    c.send(true, [], '【改动】交付可下载的新版 Debug APK');
+    c.dispatch('@工部 【改动】修复布局并打包\n@兵部 复查布局');
+    c.change(c.claim(8), 0, 'gradlew testDebugUnitTest', 'b', { artifactIds });
+    c.finish(c.claim(6), '布局已复核');
+    c.finish(c.claim(2), '验收通过\n代码和单元测试正常。');
+    const job = c.claim(8);
+    assert.equal(job.task.roomManaged?.recovery, 'verify');
+    assert.match(job.task.roomManaged!.reason!, /APK/i);
+    assert.equal(c.take(6), null);
+    assert.equal(c.take(0), null);
+  }
+});
+
+test('the same owner checklist follows the original post through proof-only rework and ignores filenames without format proof', () => {
+  const apk = randomUUID(), picture = randomUUID(), renamed = randomUUID();
+  const c = setup(null, {
+    [apk]: { name: 'app-debug.apk', proofKind: 'apk' },
+    [picture]: { name: 'screen.png', proofKind: 'image' },
+    [renamed]: { name: 'renamed.apk' },
+  });
+  c.configure(true, '/managed');
+  const post = c.send(true, [], '【改动】请交付可下载的新版 Debug APK，在小米 6 上测试第五格互换和关闭恢复全屏，附实测截图。\n./gradlew :app:connectedDebugAndroidTest');
+  const office = post.tasks.at(-1)!.roomManaged!;
+  assert.ok(office.checklist!.every(item => item.status === 'pending'));
+  assert.deepEqual(office.checklist!.map(row => row.kind), ['patch','tests','tests','file','screenshot','device','review']);
+  c.dispatch();
+  const worker = c.claim(8);
+  assert.equal(worker.task.roomManaged!.deviceTarget, '小米 6');
+  assert.ok(worker.roomAndroidDiagnostics);
+  c.change(worker, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [renamed] });
+  c.finish(c.claim(2), '验收通过\n已经看见设备和文件');
+  const checklist = c.tasks().find(t => t.roomManaged?.phase === 'summary')!.roomManaged!.checklist!;
+  for (const kind of ['device','screenshot','file'])
+    assert.equal(checklist.find(r => r.kind === kind)?.status, 'missing');
+  const next = c.claim(8);
+  assert.equal(next.task.roomManaged!.recovery, 'verify');
+  assert.equal(next.task.roomManaged!.deviceTarget, '小米 6');
+  c.change(next, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [apk, picture], deviceTestMatched: true });
+  c.finish(c.claim(2), '验收通过\n完整文件与测试回执齐备');
+  const summary = c.claim(0).task.roomManaged!;
+  assert.equal(summary.verdict, 'passed');
+  assert.ok(summary.checklist!.every(item => item.status === 'passed'));
+  assert.match(summary.checklist!.find(i => i.kind === 'file')!.evidence!, /app-debug\.apk/);
+});
+
+test('a matching APK and screenshot alone cannot spoof the requested device and its test', () => {
+  const apk = randomUUID(), picture = randomUUID();
+  const c = setup(null, {
+    [apk]: { name: 'app-debug.apk', proofKind: 'apk' }, [picture]: { name: 'screen.png', proofKind: 'image' },
+  });
+  c.configure(true, '/managed');
+  c.send(true, [], '【改动】交付 APK，用小米 6 真机测试，附截图。');
+  c.dispatch();
+  const worker = c.claim(8);
+  assert.throws(() => c.finish(worker, '真机通过', { deviceTestMatched: true,
+    publicationTests: [{ command: 'gradlew testDebugUnitTest', exitCode: 0 }] }), /invalid_tests/);
+  c.change(worker, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [apk,picture] });
+  c.finish(c.claim(2), '验收通过\n已在真机上测试');
+  assert.match(c.claim(8).task.roomManaged!.reason!, /小米 6/);
+});
+
+test('explicit PDF delivery and requested npm checks cannot be replaced by an unrelated successful test', () => {
+  const pdf = randomUUID();
+  const c = setup(null, { [pdf]: { name: 'report.pdf', proofKind: 'pdf' } });
+  c.configure(true, '/managed');
+  c.send(true, [], '【改动】导出 PDF 报告，不需要 APK 或截图。\nnpm run typecheck');
+  c.dispatch();
+  c.change(c.claim(8), 0, 'node --test', 'b', { artifactIds: [pdf] });
+  c.finish(c.claim(2), '验收通过\n已上传');
+  const next = c.claim(8);
+  assert.match(next.task.roomManaged!.reason!, /npm run typecheck/);
+  c.change(next, 0, 'npm run typecheck', 'b', { artifactIds: [pdf] });
+  c.finish(c.claim(2), '验收通过\n证据齐全');
+  const summary = c.claim(0).task.roomManaged!;
+  assert.equal(summary.verdict, 'passed');
+  assert.ok(!summary.checklist!.some(row => /APK|截图/.test(row.label)));
 });

@@ -4,6 +4,7 @@ import { open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { WorkerFileProof } from './worker-file-proof.js';
 import { safeUploadName } from '../shared/file-upload.js';
 import type { CollabFile } from '../shared/collaboration.js';
 import {
@@ -152,6 +153,7 @@ export class RoomAttachments {
     const dir = this.projectDir(projectId);
     const pending = dir && join(dir, '.pending-' + randomUUID());
     const chunks: Buffer[] = [];
+    const proof = worker ? new WorkerFileProof(name) : undefined;
     const hash = createHash('sha256');
     let size = 0;
     try {
@@ -162,12 +164,15 @@ export class RoomAttachments {
           size += chunk.length;
           if (size > limit) throw new HttpError(413, 'room_attachment_too_large');
           hash.update(chunk);
+          proof?.update(chunk);
           if (destination) await destination.writeFile(chunk);
           else chunks.push(chunk);
         }
       } finally { await destination?.close(); }
       const metadata: RoomAttachment = { id: requestedId ?? randomUUID(), projectId, name, size,
         sha256: hash.digest('hex'), createdAt: Date.now(), ...(worker && { worker }) };
+      const proofKind = proof?.kind();
+      if (proofKind) metadata.proofKind = proofKind;
       // Another upload or a membership change may have completed while reading/writing the body.
       this.authorize(projectId, req.headers.authorization);
       const existing = files.get(metadata.id)?.metadata;
@@ -223,10 +228,29 @@ export class RoomAttachments {
         const file = this.files(projectId).get(id);
         if (!file) throw new HttpError(404, 'room_attachment_not_found');
         const encoded = encodeURIComponent(file.metadata.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': file.metadata.size,
+        const { size, sha256 } = file.metadata;
+        const tag = '"' + sha256 + '"';
+        const range = req.headers['if-range'] && req.headers['if-range'] !== tag ? undefined : req.headers.range;
+        let start = 0, end = size - 1;
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('ETag', tag);
+        if (range !== undefined) {
+          const parts = /^bytes=(\d*)-(\d*)$/.exec(range);
+          if (parts) {
+            start = parts[1] ? Number(parts[1]) : Math.max(0, size - Number(parts[2]));
+            if (parts[1] && parts[2]) end = Math.min(Number(parts[2]), end);
+          }
+          if (!parts || start > end || start >= size) {
+            res.setHeader('Content-Range', 'bytes */' + size);
+            throw new HttpError(416, 'room_attachment_range_invalid');
+          }
+          res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
+        }
+        res.writeHead(range === undefined ? 200 : 206, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1,
           'Content-Disposition': "attachment; filename*=UTF-8''" + encoded });
-        if (file.bytes) res.end(file.bytes);
-        else await pipeline(createReadStream(join(this.projectDir(projectId)!, id, 'content')), res);
+        if (file.bytes) res.end(file.bytes.subarray(start, end + 1));
+        else if (!size) res.end();
+        else await pipeline(createReadStream(join(this.projectDir(projectId)!, id, 'content'), { start, end }), res);
       } else {
         res.setHeader('Allow', id ? 'GET' : 'GET, POST');
         throw new HttpError(405, 'room_attachment_method');

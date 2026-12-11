@@ -14,6 +14,7 @@ import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarge
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
+import { AcceptanceChecklist, Handover } from './managed-evidence';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 import { effectiveCoordinatorRoom } from '../../src/shared/coordinator-room-template';
@@ -608,6 +609,9 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                   : reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {roomReplyError(reply.result, agent?.runtime)}</p>
                   : null}
+                {reply.handover && <Handover value={reply.handover} name={id => memberName?.(id) || id} />}
+                {reply.roomManaged?.phase === 'summary' && !!reply.roomManaged.checklist?.length &&
+                  <AcceptanceChecklist items={reply.roomManaged.checklist} />}
                 {!!reply.publicationArtifacts?.length && <RoomAttachmentList files={reply.publicationArtifacts} access={attachmentAccess} />}
                 {reply.artifactIssue && <p className="collab-error">{t('成果文件未完整送达', 'Incomplete delivery')} · {reply.artifactIssue}</p>}
                 {reply.roomManaged?.phase === 'office' && reply.roomManaged.verdict === 'blocked' && !reply.roomDispatchIssue &&

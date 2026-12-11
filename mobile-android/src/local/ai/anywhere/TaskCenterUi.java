@@ -29,6 +29,7 @@ import static local.ai.anywhere.CommandLedger.*;
 final class TaskCenterUi {
     private final MainActivity app;
     final ResultExports exports;
+    private final ProjectControls controls;
     private String account = "", origin = "", request = "", status = "全部", query = "";
     private Dialog dialog;
     private DialogUi.Sheet detail;
@@ -42,7 +43,11 @@ final class TaskCenterUi {
     private int limit;
     private final Runnable reload = this::refresh;
 
-    TaskCenterUi(MainActivity app) { this.app = app; exports = new ResultExports(app); }
+    TaskCenterUi(MainActivity app) {
+        this.app = app;
+        exports = new ResultExports(app);
+        controls = new ProjectControls(app, this::refresh);
+    }
 
     void authenticated(String id, String url) {
         if (!id.equals(account) || !url.equals(origin)) close();
@@ -60,6 +65,7 @@ final class TaskCenterUi {
     }
 
     private void clear() {
+        controls.close();
         request = query = "";
         dirty = false;
         directory = null;
@@ -133,7 +139,12 @@ final class TaskCenterUi {
         strip.addView(filters);
         screen.root.addView(strip);
         sync = label("正在读取项目…", 12, palette.muted, false);
-        screen.root.addView(sync);
+        LinearLayout meta = box(true);
+        meta.addView(sync, new LinearLayout.LayoutParams(0, -2, 1));
+        tab(meta, "项目设置", false, () -> {
+            if (directory != null) controls.open(directory, account, origin, null);
+        }, false);
+        screen.root.addView(meta);
         scroll = new ScrollView(app);
         list = box(false);
         scroll.addView(list);
@@ -171,7 +182,7 @@ final class TaskCenterUi {
 
     void event(JSONObject event) {
         if (account.isEmpty() || !account.equals(event.optString("teamAccountId")) || !origin.equals(event.optString("relayOrigin"))) return;
-        if (exports.event(event, origin) || dialog == null) return;
+        if (exports.event(event, origin) || dialog == null || controls.event(event)) return;
         if ("researchChanged".equals(event.optString("type"))) {
             if (!dirty) { dirty = true; schedule(500); }
             return;
@@ -184,7 +195,7 @@ final class TaskCenterUi {
         } else {
             directory = data;
             runs = collect(data);
-            sync.setText("最近同步 " + ChatSurfaceUi.formatTime(System.currentTimeMillis()) + " · 任务按原帖去重，成果保留历史轮次");
+            sync.setText("最近同步 " + ChatSurfaceUi.formatTime(System.currentTimeMillis()));
             draw();
         }
         schedule(dirty ? 250 : 30000);
@@ -220,7 +231,8 @@ final class TaskCenterUi {
         for (Run run : runs) {
             if (!accept(run, status)) continue;
             if (++count > limit) continue;
-            String text = run.project.optString("name") + (run.post == null ? "" : " · 第 " + run.round + " 轮");
+            String text = run.project.optString("name") + (run.publication != null ? " · 作业" : run.post == null ? "" :
+                    " · 第 " + run.round + " 轮" + (deliveries && run.latestAccepted ? " · 最新验收通过" : !run.latest ? " · 历史" : ""));
             String time = ChatSurfaceUi.formatTime(run.at);
             LinearLayout card = box(false);
             card.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -258,7 +270,8 @@ final class TaskCenterUi {
     }
 
     private boolean accept(Run run, String option) {
-        if (!deliveries) return run.latest && (option.equals("全部") || option.equals(run.state)) && run.matches(query);
+        if (!deliveries) return run.latest && (run.publication == null || !run.publication.has("archivedAt")) &&
+                (option.equals("全部") || option.equals(run.state)) && run.matches(query);
         if (run.outputs.isEmpty() || !run.matches(query)) return false;
         switch (option) {
             case "文件": return run.files > 0;
@@ -296,9 +309,8 @@ final class TaskCenterUi {
     private void toast(String value) { Toast.makeText(app, value, Toast.LENGTH_SHORT).show(); }
 
     private void showDetails(Run run) {
-        String id = run.project.optString("id");
         DialogUi.Sheet sheet = app.popupUi.create(run.project.optString("name"), run.state +
-                (run.post == null ? "" : " · 第 " + run.round + " 轮"), null);
+                (run.publication != null ? " · 作业" : run.post == null ? "" : " · 第 " + run.round + " 轮" + (run.latestAccepted ? " · 最新验收通过" : !run.latest ? " · 历史" : "")), null);
         TextView goal = label(run.title, 14, palette.text, true);
         goal.setMaxLines(3);
         goal.setEllipsize(TextUtils.TruncateAt.END);
@@ -307,48 +319,38 @@ final class TaskCenterUi {
         detail = sheet;
         sheet.dialog.setOnDismissListener(v -> { if (detail == sheet) detail = null; });
         if (!run.reason.isEmpty()) sheet.content.addView(app.popupUi.label(run.reason));
-        for (JSONObject task : run.steps) {
-            String role = phase(task);
-            String state = task.optString("status");
-            String statusName = "completed".equals(state) ? "完成" : "failed".equals(state) ? "失败" :
-                    "queued".equals(state) ? "排队" : "running".equals(state) ? "执行中" : "已取消";
-            String name = task.optString("roomAgentName", task.optString("title"));
-            String line = (role.isEmpty() ? "" : role + " · ") + name + " · " + statusName;
-            String verdict = verdict(task);
-            sheet.content.addView(label(line + (verdict.isEmpty() ? "" : " · " + verdict), 14, palette.accent, true));
-            JSONObject managed = task.optJSONObject("roomManaged");
-            if (managed != null && managed.optJSONArray("retainedWorkIds") != null)
-                sheet.content.addView(app.popupUi.label("沿用前次交付 " + managed.optJSONArray("retainedWorkIds").length() + " 项"));
-            String note = task.optString("result");
-            if (!note.isEmpty()) {
-                TextView body = label(note, 14, palette.text, false);
-                body.setMaxLines(5);
-                body.setEllipsize(TextUtils.TruncateAt.END);
-                body.setOnClickListener(v -> body.setMaxLines(body.getMaxLines() == 5 ? Integer.MAX_VALUE : 5));
-                sheet.content.addView(body);
-            }
-            if (!run.outputs.contains(task)) continue;
-            JSONObject tree = task.optJSONObject("worktree");
-            if (tree != null) sheet.content.addView(app.popupUi.label("工作树 " + tree.optString("path") + "\n基线 " + tree.optString("base")));
-            for (JSONObject test : rows(task, "publicationTests")) {
-                int code = test.optInt("exitCode", -1);
-                sheet.content.addView(label(test.optString("command") + " · 退出码 " + code, 13, code == 0 ? palette.text : palette.error, false));
-            }
-            if (!task.optString("worktreePatchHash").isEmpty())
-                sheet.content.addView(app.popupUi.actionLink("下载 Git 补丁", task.optString("worktreePatchHash"),
-                        () -> exports.request(origin, account, id, task, null)));
-            if (task.has("artifactIssue")) sheet.content.addView(label("成果未上传 · " + task.optString("artifactIssue"), 13, palette.error, false));
-            for (JSONObject file : rows(task, "publicationArtifacts")) {
-                long size = file.optLong("size");
-                String sizeText = size < 1024 ? size + " B" : String.format(Locale.ROOT, "%.1f KB", size / 1024.0);
-                sheet.content.addView(app.popupUi.actionLink("下载 · " + file.optString("name"), sizeText + " · SHA-256 " + file.optString("sha256"),
-                        () -> exports.request(origin, account, id, task, file)));
-            }
-            JSONObject receipt = task.optJSONObject("deliveryReceipt");
-            if (receipt != null) sheet.content.addView(app.popupUi.label(receipt.optString("branch") + " · " + receipt.optString("commit") + "\n" + receipt.optString("pr")));
+        if (run.publication != null) {
+            if (run.state.equals(ACTION)) sheet.content.addView(app.popupUi.label("请由发布者进入工作台查看并确认方案。"));
+            String acceptance = run.publication.optString("acceptance");
+            if (!acceptance.isEmpty()) sheet.content.addView(app.popupUi.label("验收要求 · " + acceptance));
         }
+        if (!run.checklist.isEmpty()) {
+            sheet.content.addView(label("验收清单", 15, palette.accent, true));
+            for (JSONObject item : run.checklist) {
+                String state = item.optString("status"), evidence = item.optString("evidence");
+                boolean missing = "missing".equals(state);
+                String mark = missing ? "缺失" : "passed".equals(state) ? "通过" : "待验";
+                sheet.content.addView(label(mark + " · " + item.optString("label"), 14, missing ? palette.error : palette.text, true));
+                if (!evidence.isEmpty()) sheet.content.addView(label(evidence, 13, palette.muted, false));
+            }
+        }
+        for (JSONObject task : run.steps) if (!run.replaced.contains(task)) addStep(sheet.content, run, task, false);
+        if (!run.replaced.isEmpty()) {
+            LinearLayout history = box(false);
+            history.setVisibility(View.GONE);
+            sheet.content.addView(app.popupUi.actionLink("已替换的结果 · " + run.replaced.size(),
+                    "点按展开或收起，旧版不计入当前交付", () -> {
+                        if (history.getChildCount() == 0) for (JSONObject task : run.steps)
+                            if (run.replaced.contains(task)) addStep(history, run, task, true);
+                        history.setVisibility(history.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
+                    }));
+            sheet.content.addView(history);
+        }
+        sheet.content.addView(app.popupUi.actionLink("项目记忆与故障接管", "查看项目共享信息和候补节点",
+                () -> controls.open(directory, account, origin, run.project)));
         sheet.setSecondary("导出报告", () -> exports.report(run));
-        sheet.setPrimary(run.post == null ? "查看项目" : "查看原帖", () -> {
+        sheet.setPrimary(run.publication != null ? ("proposed".equals(run.publication.optString("status")) ? "查看方案" : "打开作业")
+                : run.post == null ? "查看项目" : "查看原帖", () -> {
             sheet.dismiss();
             openSource(run);
             if (dialog != null) dialog.dismiss();
@@ -356,19 +358,82 @@ final class TaskCenterUi {
         sheet.show();
     }
 
+    private String routeName(String id) {
+        for (JSONObject agent : rows(directory, "agentCatalog"))
+            if (id.equals(agent.optString("id"))) return agent.optString("name", id);
+        return id;
+    }
+
+    private void addStep(LinearLayout target, Run run, JSONObject task, boolean historical) {
+        String id = run.project.optString("id");
+        String role = phase(task);
+        String state = task.optString("status");
+        String statusName = "completed".equals(state) ? "完成" : "failed".equals(state) ? "失败" :
+                "queued".equals(state) ? "排队" : "running".equals(state) ? "执行中" : "已取消";
+        String name = task.optString("roomAgentName", task.optString("title"));
+        String line = (role.isEmpty() ? "" : role + " · ") + name + " · " + statusName;
+        String verdict = verdict(task);
+        String prefix = historical ? "已替换 · " : run.retained.contains(task.optString("id")) ? "沿用 · " : "";
+        target.addView(label(prefix + line + (verdict.isEmpty() ? "" : " · " + verdict), 14, palette.accent, true));
+        JSONObject handover = task.optJSONObject("handover");
+        if (handover != null) target.addView(app.popupUi.label("故障接管 · " + routeName(handover.optString("from")) +
+                " → " + routeName(handover.optString("to")) + " · " + ChatSurfaceUi.formatTime(handover.optLong("at")) +
+                "\n" + handover.optString("reason")));
+        String note = task.optString("result");
+        if (!note.isEmpty()) {
+            TextView body = label(note, 14, palette.text, false);
+            body.setMaxLines(5);
+            body.setEllipsize(TextUtils.TruncateAt.END);
+            body.setOnClickListener(v -> body.setMaxLines(body.getMaxLines() == 5 ? Integer.MAX_VALUE : 5));
+            target.addView(body);
+            if (!historical && "completed".equals(state) && directory.optBoolean("canContinueCourt"))
+                target.addView(ChatSurfaceUi.pillButton(app, palette, "摘录到项目记忆", false, false,
+                        () -> controls.capture(directory, account, origin, run.project, note)));
+        }
+        if (!historical && !run.outputs.contains(task)) return;
+        JSONObject tree = task.optJSONObject("worktree");
+        if (tree != null) target.addView(app.popupUi.label("工作树 " + tree.optString("path") + "\n基线 " + tree.optString("base")));
+        for (JSONObject test : rows(task, "publicationTests")) {
+            int code = test.optInt("exitCode", -1);
+            target.addView(label(test.optString("command") + " · 退出码 " + code, 13, code == 0 ? palette.text : palette.error, false));
+        }
+        if (!task.optString("worktreePatchHash").isEmpty())
+            target.addView(app.popupUi.actionLink(historical ? "历史 Git 补丁" : "下载 Git 补丁", task.optString("worktreePatchHash"),
+                    () -> exports.request(origin, account, id, task, null)));
+        for (JSONObject old : rows(task, "workerHistory"))
+            for (JSONObject previous : rows(old, "artifacts"))
+                target.addView(app.popupUi.actionLink("历史文件 · " + previous.optString("name"), previous.optString("sha256"),
+                        () -> exports.request(origin, account, id, task, previous)));
+        if (task.has("artifactIssue")) target.addView(label("成果未上传 · " + task.optString("artifactIssue"), 13, palette.error, false));
+        for (JSONObject file : rows(task, "publicationArtifacts")) {
+            long size = file.optLong("size");
+            String sizeText = size < 1024 ? size + " B" : size < 1048576 ? String.format(Locale.ROOT, "%.1f KiB", size / 1024.0)
+                    : String.format(Locale.ROOT, "%.1f MiB", size / 1048576.0);
+            target.addView(app.popupUi.actionLink((historical ? "下载旧版 · " : "下载 · ") + file.optString("name"),
+                    sizeText + " · SHA-256 " + file.optString("sha256"),
+                    () -> exports.request(origin, account, id, task, file)));
+            if (!historical && (run.latest || run.latestAccepted) && DONE.equals(run.state) && ResultExports.isApk(file.optString("name")))
+                target.addView(ChatSurfaceUi.pillButton(app, palette, "下载并安装 APK", false, true,
+                        () -> exports.request(origin, account, id, task, file, true)));
+        }
+        JSONObject receipt = task.optJSONObject("deliveryReceipt");
+        if (receipt != null) target.addView(app.popupUi.label(receipt.optString("branch") + " · " + receipt.optString("commit") + "\n" + receipt.optString("pr")));
+    }
+
     private void openSource(Run run) {
         String project = run.project.optString("id");
         JSONObject room = run.project.optJSONObject("coordinatorRoom");
         boolean court = room != null && "three-provinces".equals(room.optString("template"));
-        String workspace = run.post == null ? "" : run.post.optString("workspaceId");
+        String workspace = run.publication != null ? run.publication.optString("workspaceId") : run.post == null ? "" : run.post.optString("workspaceId");
         JSONObject research = ResearchProjectProvisioner.find(directory, project);
-        if (run.post != null && workspace.isEmpty() && (court || (research != null && project.equals(research.optString("id"))))) {
+        if (run.publication == null && run.post != null && workspace.isEmpty() && (court || (research != null && project.equals(research.optString("id"))))) {
             app.researchRoom.openThread(court, project, run.post.optString("id"), run.round);
             return;
         }
         Uri.Builder link = Uri.parse(origin).buildUpon().path("/workspace").appendQueryParameter("project", project);
         if (!workspace.isEmpty()) link.appendQueryParameter("workspace", workspace);
-        if (run.post != null) link.appendQueryParameter("section", "room").fragment("room-message-" + run.post.optString("id"));
+        if (run.publication != null) link.appendQueryParameter("run", run.publication.optString("id"));
+        else if (run.post != null) link.appendQueryParameter("section", "room").fragment("room-message-" + run.post.optString("id"));
         try { app.startActivity(new Intent(Intent.ACTION_VIEW, link.build())); }
         catch (android.content.ActivityNotFoundException e) { toast("请安装浏览器以查看项目。"); }
     }

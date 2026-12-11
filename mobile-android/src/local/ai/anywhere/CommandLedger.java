@@ -105,26 +105,29 @@ final class CommandLedger {
     }
 
     static final class Run {
-        final JSONObject project, post;
+        final JSONObject project, post, publication;
+        final Set<JSONObject> replaced = new HashSet<>();
+        final Set<String> retained = new HashSet<>();
+        List<JSONObject> checklist = Collections.emptyList();
         final String title;
         final List<JSONObject> steps = new ArrayList<>();
         final List<JSONObject> outputs = new ArrayList<>();
         final int round;
-        boolean latest = true;
+        boolean latest = true, latestAccepted;
         long at;
         String state, detail = "", reason = "";
         int tests, failedTests, files, patches;
 
-        Run(JSONObject project, JSONObject post, JSONObject t) {
+        Run(JSONObject project, JSONObject post, JSONObject t, JSONObject publication) {
             this.project = project;
             this.post = post;
+            this.publication = publication;
             round = t.optInt("roomCourtRun", 1);
-            title = post == null ? t.optString("title", "协作任务") : post.optString("text", "项目原帖");
+            title = publication != null ? publication.optString("goal", "作业") : post == null ? t.optString("title", "协作任务") : post.optString("text", "项目原帖");
         }
 
         void resolve() {
             int attempt = 1;
-            Set<String> retained = new HashSet<>();
             JSONObject summary = null, current = null;
             boolean pending = false, stopped = false, attention = false, managed = false;
             for (JSONObject task : steps) {
@@ -132,19 +135,31 @@ final class CommandLedger {
                 JSONObject m = task.optJSONObject("roomManaged");
                 if (m == null) continue;
                 managed = true;
-                attempt = Math.max(attempt, m.optInt("attempt"));
+                if ("work".equals(m.optString("phase"))) attempt = Math.max(attempt, m.optInt("attempt"));
                 if ("summary".equals(m.optString("phase"))) summary = task;
+                if (m.has("checklist")) checklist = rows(m, "checklist");
             }
+            if (summary != null && summary.optJSONObject("roomManaged").has("checklist"))
+                checklist = rows(summary.optJSONObject("roomManaged"), "checklist");
             for (JSONObject task : steps) {
                 JSONObject m = task.optJSONObject("roomManaged");
                 if (m == null || m.optInt("attempt", 1) != attempt) continue;
                 JSONArray kept = m.optJSONArray("retainedWorkIds");
-                if (kept != null) for (int i = 0; i < kept.length(); i++) retained.add(kept.optString(i));
+                if (kept != null) {
+                    retained.clear();
+                    for (int i = 0; i < kept.length(); i++) retained.add(kept.optString(i));
+                }
             }
             for (JSONObject task : steps) {
                 JSONObject m = task.optJSONObject("roomManaged");
-                if (m != null && "work".equals(m.optString("phase")) &&
-                        m.optInt("attempt", 1) < attempt && !retained.contains(task.optString("id"))) continue;
+                String role = task.optString("publicationRole");
+                if ((m != null && "work".equals(m.optString("phase")) &&
+                        m.optInt("attempt", 1) < attempt && !retained.contains(task.optString("id"))) ||
+                        (publication != null && ("work".equals(role) || "review".equals(role)) &&
+                                task.optInt("publicationRound", 1) < publication.optInt("round", 1))) {
+                    replaced.add(task);
+                    continue;
+                }
                 if (active(task)) {
                     pending = true;
                     if (current == null || "running".equals(task.optString("status"))) current = task;
@@ -152,6 +167,8 @@ final class CommandLedger {
                 }
                 if (!"completed".equals(task.optString("status"))) stopped = true;
                 if (m != null && !m.optString("reason").isEmpty()) reason = m.optString("reason");
+                boolean previousFiles = false;
+                for (JSONObject prior : rows(task,"workerHistory")) if (!rows(prior, "artifacts").isEmpty()) previousFiles = true;
                 int before = tests + files + patches;
                 for (JSONObject check : rows(task, "publicationTests")) {
                     tests++;
@@ -159,7 +176,7 @@ final class CommandLedger {
                 }
                 files += rows(task, "publicationArtifacts").size();
                 if (!task.optString("worktreePatchHash").isEmpty()) patches++;
-                if (tests + files + patches != before || task.has("artifactIssue") || task.has("deliveryReceipt") ||
+                if (previousFiles || tests + files + patches != before || task.has("artifactIssue") || task.has("deliveryReceipt") ||
                         (!task.optString("result").isEmpty() && "completed".equals(task.optString("status")) &&
                          (task == summary || task.has("worktree") || post == null))) outputs.add(task);
             }
@@ -173,13 +190,28 @@ final class CommandLedger {
                 if (!action.isEmpty()) detail += " · " + action;
                 if ("queued".equals(current.optString("status"))) detail += " · 排队中";
             } else if (managed) detail = stopped ? "托管未通过" : "总指挥已汇总 · 验收通过";
-            if (managed && !pending && !stopped) reason = "";
+            if (managed && !pending && !stopped) { reason = ""; latestAccepted = true; }
+            if (publication != null) {
+                at = Math.max(at, publication.optLong("createdAt"));
+                String status = publication.optString("status");
+                if ("proposed".equals(status)) {
+                    state = ACTION;
+                    detail = "待确认方案 · " + publication.optString("authorName", "发布者");
+                } else if ("blocked".equals(status)) {
+                    state = BLOCKED;
+                    detail = "规划受阻";
+                    reason = publication.optString("blocker");
+                } else if ("planning".equals(status) || "executing".equals(status)) {
+                    if (!attention && !stopped) state = RUNNING;
+                }
+            }
         }
 
         boolean matches(String query) {
             if (query.isEmpty() || title.toLowerCase(Locale.ROOT).contains(query) ||
                     project.optString("name").toLowerCase(Locale.ROOT).contains(query)) return true;
             for (JSONObject task : steps) {
+                if (replaced.contains(task)) continue;
                 if (task.optString("roomAgentName").toLowerCase(Locale.ROOT).contains(query) ||
                         task.optString("title").toLowerCase(Locale.ROOT).contains(query)) return true;
                 for (JSONObject file : rows(task, "publicationArtifacts"))
@@ -193,9 +225,13 @@ final class CommandLedger {
                     .append("\n\n").append(title).append('\n');
             if (post != null) text.append("\n原帖 ").append(post.optString("id")).append(" · 第 ").append(round).append(" 轮\n");
             for (JSONObject task : steps) {
-                text.append("\n## ").append(phase(task)).append(" ").append(task.optString("roomAgentName", task.optString("title")))
+                text.append("\n## ").append(replaced.contains(task) ? "[已替换] " :
+                        retained.contains(task.optString("id")) ? "[沿用] " : "").append(phase(task)).append(" ").append(task.optString("roomAgentName", task.optString("title")))
                     .append(" · ").append(task.optString("status")).append(" ").append(verdict(task)).append("\n\n")
                     .append(task.optString("result")).append("\n");
+                JSONObject handover = task.optJSONObject("handover");
+                if (handover != null) text.append("故障接管 ").append(handover.optString("from")).append(" → ")
+                        .append(handover.optString("to")).append(" · ").append(handover.optString("reason")).append('\n');
                 JSONObject tree = task.optJSONObject("worktree");
                 if (tree != null) text.append("\n工作树 ").append(tree.optString("path")).append("\n基线 ").append(tree.optString("base")).append('\n');
                 if (task.has("worktreePatchHash")) text.append("\n补丁 SHA-256 ").append(task.optString("worktreePatchHash")).append('\n');
@@ -205,6 +241,9 @@ final class CommandLedger {
                         .append(" · SHA-256 ").append(file.optString("sha256")).append('\n');
                 if (task.has("artifactIssue")) text.append("\n成果未上传 ").append(task.optString("artifactIssue")).append('\n');
             }
+            if (!checklist.isEmpty()) text.append("\n## 验收清单\n");
+            for (JSONObject item : checklist) text.append("\n- ").append(item.optString("label")).append(" · ")
+                    .append(item.optString("status")).append(" ").append(item.optString("evidence"));
             return text.toString();
         }
     }
@@ -213,26 +252,50 @@ final class CommandLedger {
         List<Run> result = new ArrayList<>();
         for (JSONObject project : rows(directory, "projects")) {
             Map<String, JSONObject> posts = new HashMap<>();
-            for (JSONObject post : rows(project, "roomMessages")) posts.put(post.optString("id"), post);
+            Map<String, JSONObject> publications = new LinkedHashMap<>(), publicationPosts = new HashMap<>();
+            for (JSONObject publication : rows(project, "publications")) publications.put(publication.optString("id"), publication);
+            for (JSONObject post : rows(project, "roomMessages")) {
+                posts.put(post.optString("id"), post);
+                if (post.has("publicationId")) publicationPosts.put(post.optString("publicationId"), post);
+            }
             Map<String, Run> grouped = new LinkedHashMap<>();
             Map<String, Integer> rounds = new HashMap<>();
             for (JSONObject task : rows(project, "tasks")) {
                 String root = task.optString("roomMessageId");
                 int round = task.optInt("roomCourtRun", 1);
-                String key = root.isEmpty() ? "task:" + task.optString("id") : "room:" + root + ":" + round;
+                String publicationId = task.optString("publicationId");
+                JSONObject publication = publications.get(publicationId);
+                String key = publication != null ? "publication:" + publicationId : root.isEmpty() ? "task:" + task.optString("id") : "room:" + root + ":" + round;
                 Run run = grouped.get(key);
                 if (run == null) {
-                    run = new Run(project, posts.get(root), task);
+                    run = new Run(project, publication == null ? posts.get(root) : publicationPosts.get(publicationId),
+                            task, publication);
                     grouped.put(key, run);
                 }
                 run.steps.add(task);
                 if (!root.isEmpty()) rounds.put(root, Math.max(rounds.getOrDefault(root, 1), round));
             }
+            // A manual publication can require confirmation before any execution task exists.
+            for (Map.Entry<String, JSONObject> item : publications.entrySet()) {
+                String key = "publication:" + item.getKey();
+                JSONObject pub = item.getValue();
+                if (!grouped.containsKey(key) && !pub.has("archivedAt") &&
+                        ("proposed".equals(pub.optString("status")) || "blocked".equals(pub.optString("status")) ||
+                                "planning".equals(pub.optString("status"))))
+                    grouped.put(key, new Run(project, publicationPosts.get(item.getKey()), pub, pub));
+            }
+            Map<String, Integer> accepted = new HashMap<>();
             for (Run run : grouped.values()) {
-                if (run.post != null) run.latest = run.round == rounds.getOrDefault(run.post.optString("id"), 1);
+                if (run.post != null && run.publication == null) run.latest = run.round == rounds.getOrDefault(run.post.optString("id"), 1);
                 run.resolve();
+                if (run.latestAccepted && run.post != null) {
+                    String id = run.post.optString("id");
+                    accepted.put(id, Math.max(run.round, accepted.getOrDefault(id, 0)));
+                }
                 result.add(run);
             }
+            for (Run run : grouped.values()) if (run.latestAccepted && run.post != null)
+                run.latestAccepted = run.round == accepted.getOrDefault(run.post.optString("id"), 0);
         }
         result.sort((a, b) -> Long.compare(b.at, a.at));
         return result;

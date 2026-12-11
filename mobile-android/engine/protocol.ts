@@ -107,7 +107,8 @@ type ChatArea = 'direct' | 'research' | 'phoneAgent';
 const chatActions = {
   direct: ['direct.channels', 'direct.history', 'direct.send'],
   research: ['collab.list', 'collab.room.send', 'collab.room.received', 'collab.createProject', 'collab.configureMember', 'collab.decideApproval',
-    'collab.room.continueCourt', 'collab.configureCoordinator', 'collab.roomAttachmentGrant', 'collab.taskPatch'],
+    'collab.room.continueCourt', 'collab.configureCoordinator', 'collab.roomAttachmentGrant', 'collab.taskPatch',
+    'collab.saveMemory', 'collab.deleteMemory', 'collab.setFailover', 'collab.alertRegister', 'collab.alertDisable'],
   phoneAgent: ['phoneAgent.models', 'phoneAgent.complete'],
 };
 

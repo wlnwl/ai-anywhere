@@ -7,6 +7,10 @@ import { act, createElement } from 'react';
 import type { CollabProject, CollabTask } from '../src/shared/collaboration.js';
 import { startWorkspaceList } from '../web/src/workspace-first-read.js';
 
+register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
+    return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
+  }`), import.meta.url);
+
 test('the first workspace read asks for device counts only in the global task center', () => {
   const sent: Record<string, unknown>[] = [];
   const request = async (_: string, payload: Record<string, unknown>) => sent.push(payload);
@@ -17,9 +21,6 @@ test('the first workspace read asks for device counts only in the global task ce
 });
 
 test('task and delivery centers separate managed rounds, authorize downloads, inspect patches and return to the original workspace', async t => {
-  register('data:text/javascript,' + encodeURIComponent(`export function load(url, context, next) {
-    return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
-  }`), import.meta.url);
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
   Object.assign(window.HTMLElement.prototype, {
     showModal() { this.setAttribute('open', ''); }, close() { this.removeAttribute('open'); },
@@ -42,6 +43,7 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     t.after(() => old ? Object.defineProperty(globalThis, key, old) : Reflect.deleteProperty(globalThis, key));
   }
   const { createRoot } = await import('react-dom/client');
+  const { ProjectMemory, ProjectFailover } = await import('../web/src/project-memory.js');
   const { default: Board } = await import('../web/src/collaboration-board.js');
   const { workEntries, reportText } = await import('../web/src/work-center.js');
   const { verifyAttachment } = await import('../web/src/room-attachments.js');
@@ -64,7 +66,9 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
         publicationTests: [{ command: 'node --test', exitCode: 0 }], updatedAt: 3 },
       { ...base, roomCourtRun: 2, id: 'verify', roomManaged: { phase: 'acceptance', attempt: 1, failureKind: 'evidence', recovery: 'verify',
         verdict: 'rework', reason: 'Missing record' } },
-      { ...base, roomCourtRun: 2, id: 'summary', updatedAt: 5, roomManaged: { phase: 'summary', attempt: 2, verdict: 'passed' } },
+      { ...base, roomCourtRun: 2, id: 'summary', updatedAt: 5, roomManaged: { phase: 'summary', attempt: 2, verdict: 'passed',
+        checklist: [{ kind: 'tests', label: 'Regression test', status: 'passed', evidence: 'node --test' }] },
+        handover: {from: 'server', to: 'pc', at: 4, reason: 'Could not reach the original worker'} },
     ] };
   const active: CollabProject = { ...bare, tasks: [{ ...base, id: 'waiting', status: 'running', roomMessageId: undefined,
     roomCourtRun: undefined, title: 'Release', approval: { id: 'tool', summary: 'Device access', decision: null } }] };
@@ -76,7 +80,11 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
   const requests: string[] = [];
   const request = async <T,>(action: string, payload: Record<string, unknown>) => {
     requests.push(action);
-    if (action === 'collab.list') return { projects, viewerId: 'owner', directDevices: payload.includeDirectDevices ?
+    if (action === 'collab.saveMemory') {
+      assert.deepEqual(payload, {projectId: '2', kind: 'lesson', text: 'Done'});
+      return { project: team } as T;
+    }
+    if (action === 'collab.list') return { projects, viewerId: 'owner', canManageChannels: true, directDevices: payload.includeDirectDevices ?
       [{ deviceId: 'pc', name: 'Workstation', online: true, approval: 1, partial: true },
        { deviceId: 'server', name: 'Cluster', online: false, approval: 6, running: 9 }] : undefined } as T;
     if (action === 'collab.taskPatch') {
@@ -103,6 +111,14 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     assert.doesNotMatch(find('.center-direct').textContent!, /审批 6/);
     assert.equal(document.querySelectorAll('.center-list button').length, 2);
     assert.match(find('.center-stages').textContent!, /缺少凭据 · 仅补验/);
+    assert.match(find('.managed-checklist').textContent!, /Regression test/);
+    assert.match(find('.managed-handover').textContent!, /Cluster.*Workstation/);
+    await click('.project-memory-suggestion button');
+    assert.equal(find('.project-memory-suggestion textarea').textContent, 'Done');
+    assert.match(find('.project-memory-suggestion .collab-help').textContent!, /Two/);
+    assert.ok(!requests.includes('collab.saveMemory'));
+    await act(async () => { find('.project-memory-suggestion form').dispatchEvent(new window.Event('submit',{bubbles:true})); });
+    assert.equal(requests.filter(action => action === 'collab.saveMemory').length, 1);
     await click('.center-counts button:nth-child(2)');
     assert.match(find('.center-details').textContent!, /Device access/);
     await click('.work-center > header button:nth-child(2)');
@@ -123,5 +139,97 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     assert.equal(address.searchParams.get('workspace'), 'space');
     assert.match(find('.room-thread').textContent!, /Upgrade flow/);
     assert.ok(!requests.some(action => action === 'collab.room.send'));
+
+    const mutations: [string, Record<string, unknown>][] = [];
+    const memory = { id: 'memo', text: 'JDK 21', kind: 'fact' as const, author: 'owner', updatedAt: 5 };
+    const project = { ...team, failoverRoutes: ['pc', 'agy'], memory: [memory] };
+    const policy = { project, busy: false, canManage: true, commit: async (action: string, payload: Record<string, unknown>) => {
+      mutations.push([action, payload]);
+      return project;
+    }};
+    await act(async () => root.render(createElement(ProjectMemory, policy)));
+    await click('.project-memory article button');
+    assert.match(find('.project-memory textarea').textContent!, /JDK 21/);
+    await act(async () => { find('.project-memory form').dispatchEvent(new window.Event('submit', { bubbles: true })); });
+    assert.deepEqual(mutations.pop(), ['collab.saveMemory', { projectId: '2', id: 'memo', kind: 'fact', text: 'JDK 21', expectedAt: 5 }]);
+    await click('.project-memory article button:last-child');
+    assert.equal(mutations.length, 0);
+    await click('.project-memory article button');
+    assert.deepEqual(mutations.pop(), ['collab.deleteMemory', { projectId: '2', id: 'memo', expectedAt: 5 }]);
+    await act(async () => root.render(createElement(ProjectMemory, { ...policy, canManage: false })));
+    assert.equal(document.querySelector('.project-memory button'), null);
+    const agents = [{ id: 'pc', runtime: 'codex' }, { id: 'agy', runtime: 'antigravity' },
+      { id: 'api:codex', runtime: 'codex' }].map(item => ({ ...item, name: item.id, availability: 'online' }));
+    await act(async () => root.render(createElement(ProjectFailover, { ...policy, agents, name: id => id })));
+    assert.doesNotMatch(find('.project-failover').textContent!, /api:codex/);
+    await click('.project-failover > .collab-channel-actions:nth-of-type(2) button');
+    await click('.project-failover .collab-primary');
+    assert.deepEqual(mutations.pop(), ['collab.setFailover', { projectId: '2', routes: ['agy','pc'] }]);
   } finally { await act(async () => root.unmount()); }
+});
+
+test('proposed manual plans are actionable before any tasks exist and merge into confirmed runs', async () => {
+  const { workEntries } = await import('../web/src/work-center.js');
+  const project: CollabProject = { name: 'Test', id: 'p', context: '', createdAt: 1, members: [], tasks: [],
+    publications: [{id: 'pub', authorId: 'owner', authorName: 'Owner', goal: 'test', constraints: '', acceptance: 'pass',
+      status: 'proposed', manual: true, revision: 1, createdAt: 2, workspaceId: 'space'}] };
+  const waiting = workEntries([project], 'tasks');
+  assert.deepEqual(waiting.map(row => [row.state, row.run?.id]), [['attention', 'pub']]);
+  assert.equal(waiting[0].tasks.length, 0);
+  assert.equal(workEntries([project], 'deliveries').length, 0);
+  project.publications![0].status = 'executing';
+  project.tasks.push({id: 'worker', title: 'go', createdAt: 4, updatedAt: 4, fileIds: [], targetDeviceId: 'pc',
+    deviceId: 'pc', publicationId: 'pub', instructions: '', status: 'running', result: ''});
+  assert.deepEqual(workEntries([project], 'tasks').map(row => [row.key, row.state]), [[waiting[0].key, 'running']]);
+  project.publications![0].archivedAt = 5;
+  assert.equal(workEntries([project], 'tasks').length, 0);
+});
+
+test('rework keeps accepted reports but excludes replaced files, checks and patches from the current delivery', async () => {
+  const { workEntries } = await import('../web/src/work-center.js');
+  const base: CollabTask = { id: 'old', title: 'build', targetDeviceId: 'pc', deviceId: 'pc', instructions: '', result: '',
+    status: 'completed', roomMessageId: 'post', roomManaged: {phase: 'work',attempt: 1}, createdAt: 1, updatedAt: 1, fileIds: [] };
+  const file = { id: 'old-file', projectId: 'p', createdAt: 1, size: 3, name: 'sample.apk', sha256: 'a'.repeat(64) };
+  const project: CollabProject = {id: 'p', name: 'Test', context: '', createdAt: 1, members: [], tasks: [
+    { ...base, artifactIssue: 'upload_failed', worktreePatchHash: 'old', publicationArtifacts: [file],
+      publicationTests: [{command: 'npm test', exitCode: 1}] },
+    { ...base, id: 'retained', publicationTests: [{command: 'npm run check', exitCode: 0}] },
+    { ...base, id: 'replacement', roomManaged: {phase: 'work',attempt: 2,priorWorkId: 'old'},
+      worktreePatchHash: 'latest', publicationTests: [{command: 'npm test', exitCode: 0}],
+      publicationArtifacts: [{...file,id:'latest-file'}] },
+    { ...base, id: 'summary', roomManaged: {phase: 'summary',attempt: 2,verdict: 'passed',retainedWorkIds: ['retained']} },
+  ] };
+  const [entry] = workEntries([project], 'deliveries');
+  assert.deepEqual([entry.files,entry.checks,entry.patches,entry.state], [1,2,1,'completed']);
+  assert.deepEqual(entry.current.map(task => task.id), ['retained', 'replacement', 'summary']);
+  assert.deepEqual(entry.replaced.map(task => task.id), ['old']);
+});
+
+test('download resumes a short authenticated response, verifies SHA-256, and handles legacy servers without mixing versions', async () => {
+  const { readAttachment } = await import('../web/src/room-attachments.js');
+  const signal = new AbortController().signal;
+  const file = { id: 'apk', projectId: 'team', createdAt: 1, name: 'app.apk', size: 4,
+    sha256: createHash('sha256').update('test').digest('hex') };
+  const progress = { chunks: [] as Blob[], size: 0 };
+  const read = (response: Response, offset?: number) => readAttachment(async (url, options) => {
+    assert.equal(url, '/apk');
+    assert.equal(new Headers(options?.headers).get('Range'), offset ? 'bytes=' + offset + '-' : null);
+    assert.equal(new Headers(options?.headers).get('If-Range'), offset ? '"' + file.sha256 + '"' : null);
+    return response;
+  }, file, progress, signal, () => {});
+  await assert.rejects(read(new Response('te')), /unavailable/);
+  assert.equal(progress.size, 2);
+  const partial = (text: string, range = 'bytes 2-3/4') => new Response(text, { status: 206, headers: { 'Content-Range': range } });
+  const apk = await read(partial('st'), 2);
+  assert.equal(await apk.text(), 'test');
+  assert.equal(apk.type, 'application/vnd.android.package-archive');
+  assert.equal(progress.size, 0);
+  await assert.rejects(read(new Response('te')), /unavailable/);
+  await assert.rejects(read(partial('st', 'bytes 1-2/4'), 2), /integrity/);
+  assert.equal(progress.size, 0);
+  await assert.rejects(read(new Response('te')), /unavailable/);
+  await assert.rejects(read(partial('xx'), 2), /integrity/);
+  assert.equal(progress.size, 0);
+  await assert.rejects(read(new Response('te')), /unavailable/);
+  assert.equal(await (await read(new Response('test'), 2)).text(), 'test');
 });

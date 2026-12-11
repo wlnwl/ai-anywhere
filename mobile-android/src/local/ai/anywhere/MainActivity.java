@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
  private String computerDiagnosticThread = "";
  private int computerDiagnosticImages;
  ResearchRoomUi researchRoom;
+ final ProjectAlerts projectAlerts = new ProjectAlerts(this);
  final TaskCenterUi taskCenter = new TaskCenterUi(this);
  Dialog deviceSheet;
  AccountUi accounts;
@@ -95,6 +96,7 @@ public class MainActivity extends Activity {
    FrostedSurface.applyActivityTheme(this, palette);
    super.onCreate(b);
    notifications=new TaskNotifications(this);
+   projectAlerts.receive(getIntent());
    LocalAgentReminders.restore(this);
    notificationTarget=notifications.readTarget(getIntent());
    popupUi = new DialogUi(this, palette);
@@ -435,7 +437,7 @@ public class MainActivity extends Activity {
    return shape;
  }
 
- private TextView text(String value, int size) {
+ TextView text(String value, int size) {
    TextView view = new TextView(this);
    view.setText(value);
    view.setTextSize(size);
@@ -446,7 +448,7 @@ public class MainActivity extends Activity {
    return view;
  }
 
- private Button button(String label, Runnable action) {
+ Button button(String label, Runnable action) {
    Button view = new Button(this);
    view.setText(label);
    view.setTextSize(13);
@@ -861,7 +863,7 @@ public class MainActivity extends Activity {
      String configuredOrigin = relayOrigin(server);
      if (!eventOrigin.isEmpty() && !configuredOrigin.isEmpty() && !configuredOrigin.equals(eventOrigin)) return;
      if(type.equals("directResponse") || type.equals("directChanged")) { assistantChats.event(e); return; }
-     if(type.equals("researchResponse") || type.equals("researchChanged")) { taskCenter.event(e); researchRoom.event(e); return; }
+     if(type.equals("researchResponse") || type.equals("researchChanged")) { if(projectAlerts.event(e))return; taskCenter.event(e); researchRoom.event(e); return; }
      if(type.equals("phoneAgentResponse")) { localAgentRelay.event(e); return; }
      if(type.equals("taskInbox")) { taskInbox.receive(e); return; }
      if(type.equals("imageUploadProgress")){images.progress(e.optString("requestId"), e.optInt("percent"));return;}
@@ -873,7 +875,7 @@ public class MainActivity extends Activity {
        invalidateRelay(); teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();
        if(sessionDrawer!=null)sessionDrawer.dismiss();
        if(actionsSheet!=null)actionsSheet.dismiss();
-       notifications.clear();notificationTarget=null;
+       projectAlerts.clear();notifications.clear();notificationTarget=null;
        historyMessages=new ArrayList<>();historySignature="";historyLoaded=false;
        sessionPages=new SessionPages();thread="";conversationTitle="";conversationStream.clear();
        contextTokens=-1;contextWindow=0;
@@ -902,6 +904,7 @@ public class MainActivity extends Activity {
        phoneShellAccount = e.optString("teamAccountId", "");
        if (phoneShellAccount.isEmpty()) phoneShellAccount = teamUsername;
        relayAuthenticated=true;
+       projectAlerts.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        if (ready) restorePhoneShellConnection();
        android.util.Log.i("AIAnywhere","relay authenticated");
        if(connectionBusy&&completeConnection!=null)completeConnection.run();
@@ -949,7 +952,7 @@ public class MainActivity extends Activity {
      if(type.equals("disconnected")||type.equals("error")) {
        if("relay".equals(e.optString("scope"))) {
          teamUsername="";authenticatedDraftOrigin="";bindComposerDraft();dismissTeamDialog();
-         if(e.optInt("code")==4403&&isCurrentRelay(e)){assistantChats.forgetAccount();localAgentRelay.forgetAccount();notifications.clear();notificationTarget=null;}
+         if(e.optInt("code")==4403&&isCurrentRelay(e)){assistantChats.forgetAccount();localAgentRelay.forgetAccount();projectAlerts.clear();notifications.clear();notificationTarget=null;}
          invalidateRelay();
          android.util.Log.i("AIAnywhere","relay unavailable code="+e.optInt("code")+" retrying="+e.optBoolean("retrying"));
        } else invalidateDeviceConnection();
@@ -1412,8 +1415,9 @@ public class MainActivity extends Activity {
    boolean enabled=notifications.isEnabled();
    DialogUi.Sheet sheet=popupUi.create("系统提醒","任务通知","任务完成、失败、需要你操作或电脑离线时提醒。");
    sheet.content.addView(text(notifications.statusText(),14));
+   projectAlerts.options(sheet);
    sheet.setSecondary("系统设置",()->{sheet.dismiss();notifications.openSystemSettings();});
-   sheet.setPrimary(enabled?"关闭通知":"开启通知",()->{notifications.setEnabled(!enabled);updateNotificationWatch();sheet.dismiss();});
+   sheet.setPrimary(enabled?"关闭通知":"开启通知",()->{notifications.setEnabled(!enabled);projectAlerts.sync();updateNotificationWatch();sheet.dismiss();});
    sheet.show();
  }
 
@@ -1502,6 +1506,7 @@ public class MainActivity extends Activity {
 
  @Override protected void onNewIntent(Intent intent){
    super.onNewIntent(intent);setIntent(intent);
+   projectAlerts.receive(intent);
    openAgentIntent(intent);
    TaskNotifications.Target target=notifications.readTarget(intent);
    if(target!=null){notificationTarget=target;tryNotificationTarget();}
@@ -1513,7 +1518,7 @@ public class MainActivity extends Activity {
    if (workspaces != null && workspaces.phone.permission(request,results)) return;
    if (localAgentUi != null && localAgentUi.onRequestPermissionsResult(request, permissions, results)) return;
    if(request==LocalAgentReminderUi.NOTIFICATION_REQUEST && !isFinishing()){new LocalAgentReminderUi(this).open();return;}
-   if(notifications.onPermissionResult(request,results))updateNotificationWatch();
+   if(notifications.onPermissionResult(request,results)){projectAlerts.sync();updateNotificationWatch();}
  }
 
  private void refreshSessionCatalog() {
@@ -2680,7 +2685,7 @@ public class MainActivity extends Activity {
      String normalized = serverAddress(uri);
      boolean changedRelay = !server.equals(normalized);
      if (changedRelay) {
-       notifications.clear();
+       projectAlerts.clear();notifications.clear();
        notificationTarget = null;
        if (!relayOrigin(normalized).equals(relayOrigin(server))) {authenticatedDraftOrigin="";teamUsername="";}
        server = normalized;bindComposerDraft();

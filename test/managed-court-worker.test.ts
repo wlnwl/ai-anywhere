@@ -1,5 +1,8 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { createServer as createAdb } from 'node:net';
+import { localTestDevice } from '../src/connector/room-android-diagnostics.js';
+import { WorkerFileProof } from '../src/server/worker-file-proof.js';
 import { RoomAttachments } from '../src/server/room-attachments.js';
 import { WORKER_EVIDENCE_DIR, ROOM_ATTACHMENT_MAX_BYTES } from '../src/shared/room-attachments.js';
 import assert from 'node:assert/strict';
@@ -123,6 +126,7 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
   assert.equal(work.artifactIssue, undefined);
   const [apk] = files.workerArtifacts('court', work.artifactIds, { taskId: 'work', attempt: 1 });
   assert.equal(apk.name, 'debug.apk');
+  assert.equal(apk.proofKind, undefined, 'large dummy bytes do not become a valid APK solely by file extension');
   assert.equal(apk.size, artifact.length);
   assert.equal(apk.sha256, createHash('sha256').update(artifact).digest('hex'));
   const reader = new RoomAttachments(join(temp, 'attachments'));
@@ -156,4 +160,50 @@ test('only a named test file from the owner request can appear in a managed rece
     assert.equal(observedPublicationTest(raw, 1, [raw])?.command, 'node --test');
   }
   assert.equal(observedPublicationTest(command + ' || true', 0, [command]), undefined);
+});
+
+test('the relay distinguishes renamed logs, ordinary ZIP files, APKs and screenshots across streamed chunks', () => {
+  const header = Buffer.alloc(32);
+  header.writeUInt32LE(0x04034b50);
+  const entry = Buffer.alloc(46);
+  entry.writeUInt32LE(0x02014b50);
+  entry.writeUInt16LE(19, 28);
+  const sample = Buffer.concat([header, entry, Buffer.from('AndroidManifest.xml')]);
+  for (let i = 1; i < sample.length; i++) {
+    const proof = new WorkerFileProof('app-debug.apk');
+    proof.update(sample.subarray(0, i));
+    proof.update(sample.subarray(i));
+    assert.equal(proof.kind(), 'apk');
+  }
+  const plain = new WorkerFileProof('app.apk');
+  plain.update(Buffer.from('log: fake report AndroidManifest.xml'));
+  assert.equal(plain.kind(), undefined);
+  const archive = new WorkerFileProof('app.apk');
+  archive.update(Buffer.concat([header, Buffer.from('AndroidManifest.xml')]));
+  assert.equal(archive.kind(), 'archive');
+  const photo = new WorkerFileProof('layout.png');
+  for (const byte of Buffer.from('89504e470d0a1a0a0000000d494844520000043800000960', 'hex')) photo.update(Buffer.from([byte]));
+  assert.equal(photo.kind(), 'image');
+});
+
+test('a requested device proof uses a local listing only and cannot match a second device or obvious emulator', async t => {
+  let listing = 'phone\tdevice model:MI_6\n';
+  const queries: string[] = [];
+  const server = createAdb(socket => socket.once('data', data => {
+    queries.push(data.toString());
+    socket.end('OKAY' + Buffer.byteLength(listing).toString(16).padStart(4,'0') + listing);
+  })).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const port = (server.address() as { port: number }).port;
+  const read = (model = '小米 6') => localTestDevice(model, undefined, port);
+  assert.equal(await read(), 'phone');
+  assert.equal(await read('小米 13'), undefined);
+  listing += 'phone2\tdevice model:Xiaomi_6\n';
+  assert.equal(await read(), undefined);
+  listing = '127.0.0.1:16384\tdevice model:MI_6\n';
+  assert.equal(await read(), undefined);
+  listing = 'phone\toffline model:MI_6\n';
+  assert.equal(await read(), undefined);
+  assert.deepEqual(queries, Array(5).fill('000ehost:devices-l'));
 });

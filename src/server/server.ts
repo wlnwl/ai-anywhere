@@ -27,6 +27,7 @@ import {
   type CurrentProtocol,
 } from '../shared/protocol-contract.js';
 import { DeviceRegistry } from './device-registry.js';
+import { ProjectAlerts } from './project-alerts.js';
 import { TeamAccounts, type TeamSession } from './team-accounts.js';
 import { CollaborationBoard } from './collaboration-board.js';
 import { findNativeOrcaWorkspace, loadNativeOrcaWorkspaces, matchNativeOrcaWorkspace, type NativeOrcaTarget } from './orca-native-workspaces.js';
@@ -162,6 +163,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     (projectId, ids) => sharedFiles.resolve(projectId, ids), { agents: agentCatalog, identityForRoute: approvedIdentityForRoute,
       taskAttachments: (projectId, ids) => roomAttachments.taskText(projectId, ids),
       taskArtifacts: (projectId, ids, worker) => roomAttachments.workerArtifacts(projectId, ids, worker) });
+  const projectAlerts = accounts ? new ProjectAlerts(registryPath ? registryPath + '.alerts.json' : null,
+    board.projectActivity(), (actor, publicKey) => accounts.isCurrent(actor) &&
+      deviceRegistry.isApproved('client', { id:actor.deviceId, publicKey })) : null;
   const channels = accounts ? options.agentChannels ?? new AgentChannels(registryPath ? registryPath + '.agents.json' : null) : null;
   const testingChannels = new Set<string>();
   const directChats: DirectChats | null = channels ? new DirectChats(registryPath ? registryPath + '.direct' : null,
@@ -305,6 +309,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     }
   }
   function notifyCollaborators() {
+    try { projectAlerts?.update(board.projectActivity()); }
+    catch { console.warn('project_alert_sync_failed'); }
     for (const client of clients.values()) {
       if (clientAuthorized(client)) safeSend(client, { type: 'collab.changed' });
     }
@@ -394,6 +400,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   }
 
   const httpServer = createServer(async (request, response) => {
+    if (projectAlerts && request.url?.split('?')[0] === '/api/task-alerts') {
+      projectAlerts.poll(request,response);
+      return;
+    }
     if (request.url?.startsWith('/api/room-attachments/') && await roomAttachments.handle(request, response)) return;
     handleHttpRequest({
       request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins, previewOrigins,
@@ -604,6 +614,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               data = await teamRequest(meta, action, payload, clientAddress);
             } else if (!clientAuthorized(socket)) {
               throw new Error('account_login_required');
+            } else if (action === 'collab.alertList' || action === 'collab.alertRegister' || action === 'collab.alertDisable') {
+              if (!projectAlerts || !meta.account) throw new Error('account_login_required');
+              data = projectAlerts.handle(meta.account,meta.device.publicKey,action,payload);
             } else if (action === 'botDirect.history' || action === 'botDirect.send') {
               if (!meta.account || !botDirect) throw new Error('account_login_required');
               const { projectId, botId } = payload;
@@ -766,6 +779,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
             } else if (['collab.addDecisionGate', 'collab.releaseDecisionGate', 'collab.setRunGate', 'collab.cancelScheduled', 'collab.linkIssue'].includes(action)) {
               data = board.manageFlow(action, payload, { id: meta.account?.accountId ?? meta.device.id,
                 name: meta.account?.username ?? meta.device.id, owner: meta.account?.role === 'owner' });
+              changed = true;
+            } else if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover') {
+              if (meta.account?.role !== 'owner') throw new Error('account_forbidden');
+              data = board.edit(action, payload, approvedIdentityForRoute, [], meta.account.username, true);
               changed = true;
             } else if (action === 'collab.taskPatch') {
               data = board.taskPatch(payload.projectId, payload.taskId);
@@ -932,6 +949,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     },
     async close() {
       shuttingDown = true;
+      projectAlerts?.close();
       for (const held of managedClaims.values()) clearTimeout(held.timer);
       clearInterval(heartbeat);
       clearInterval(activityTimer);
