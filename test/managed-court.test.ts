@@ -188,3 +188,19 @@ test('a malformed agy summary retries only the summary once and never reopens wo
   assert.equal(c.claim(1).task.roomCourtRun, 2);
   assert.equal(c.take(0), null);
 });
+
+test('managed initialization failure retries once before a reviewer can consume the draft', () => {
+  const c = setup();
+  c.configure(true);
+  c.send();
+  const first = c.claim(1);
+  c.finish(first, 'Codex RPC timeout: initialize', { status: 'failed' });
+  assert.equal(c.take(2), null);
+  const retry = c.claim(1);
+  assert.equal(retry.task.id, first.task.id);
+  assert.notEqual(retry.claimId, first.claimId);
+  assert.throws(() => c.finish(first, 'stale'), /claim_mismatch/);
+  c.finish(retry, 'Codex RPC timeout: initialize', { status: 'failed' });
+  assert.equal(c.take(1), null);
+  assert.equal(c.claim(2).task.roomCourtStage, 'review');
+});

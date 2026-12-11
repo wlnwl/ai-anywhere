@@ -2260,6 +2260,22 @@ export class CollaborationBoard {
     task.status = status as CollabTask['status'];
     if (task.roomManaged) delete task.roomManaged.reconnectingAt;
     delete task.approval;
+    // Initialization can fail before the model has received a turn. Keep downstream
+    // reviews gated until the original read-only step has had one fresh claim.
+    if (task.roomManaged && task.workspaceEdits === false && !task.botBindingRevoked &&
+        !task.roomManaged.reconnectAttempts && project.coordinatorRoom?.managed &&
+        project.coordinatorRoom.managedWorkspace === task.roomManaged.workspace &&
+        ((status === 'failed' && result === 'Codex RPC timeout: initialize' &&
+          !task.roomProgress?.events.some(event => event.kind !== 'received')) ||
+         (task.roomManaged.phase !== 'summary' &&
+           ((status === 'failed' && result === 'collab_agy_publication_invalid_response') ||
+            (status === 'completed' && (!result.trim() || result === 'Task finished without a final message.')))))) {
+      task.roomManaged.reconnectAttempts = 1;
+      requeue(task);
+      delete state.claims[task.id];
+      this.commit(state);
+      return { ok: true };
+    }
     task.result = result;
     if (artifacts) task.publicationArtifacts = artifacts;
     if (deliveryReceipt) task.deliveryReceipt = deliveryReceipt;
