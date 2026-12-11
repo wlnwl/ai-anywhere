@@ -22,13 +22,14 @@ const statuses = {
 const dispatchIssues = {
   collab_room_busy: t('队列已满，任务未派出。', 'The queue is full. Work was not dispatched.'),
   collab_room_worker_unavailable: t('负责执行的 Bot 当前不可用。', 'The assigned worker is unavailable.'),
+  collab_room_revision_unavailable: t('自动修订未启动，原执行节点当前不可用。', 'The original worker is unavailable. Automatic revision did not start.'),
   collab_room_invalid_assignment: t('分工格式有误，任务未派出。', 'The assignment was invalid. Work was not dispatched.'),
 };
 
 function stage(task: CollabTask) {
   switch (task.roomCourtStage) {
-    case 'draft': return t('起草', 'Draft');
-    case 'review': return t('复核', 'Review');
+    case 'draft': return task.roomCourtRevision ? t('修订', 'Revision') : t('起草', 'Draft');
+    case 'review': return task.roomCourtRevision ? t('复审', 'Re-review') : t('复核', 'Review');
     case 'dispatch': return t('派工', 'Dispatch');
   }
   if (task.roomSummaryTaskIds) return t('汇总', 'Summary');

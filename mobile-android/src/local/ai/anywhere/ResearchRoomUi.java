@@ -1003,7 +1003,15 @@ final class ResearchRoomUi {
         nLp.setMarginEnd(dp(6));
         head.addView(nameView, nLp);
 
-        if (!done) head.addView(ChatSurfaceUi.statusPill(activity, waitingForTool ? "待审批" : taskStatus(taskStatusCode),
+        String status = waitingForTool ? "待审批" : taskStatus(taskStatusCode);
+        String revisionStage = "";
+        if (task.optBoolean("roomCourtRevision")) {
+            String stage = task.optString("roomCourtStage");
+            if ("draft".equals(stage)) revisionStage = "修订";
+            else if ("review".equals(stage)) revisionStage = "复审";
+        }
+        if (!revisionStage.isEmpty()) status = done ? revisionStage : revisionStage + " · " + status;
+        if (!done || !revisionStage.isEmpty()) head.addView(ChatSurfaceUi.statusPill(activity, status,
                 statusFill, statusInk, Color.TRANSPARENT));
         content.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1035,6 +1043,14 @@ final class ResearchRoomUi {
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, -2);
             pLp.topMargin = dp(5);
             content.addView(pendingHint, pLp);
+        }
+        if ("collab_room_revision_unavailable".equals(task.optString("roomDispatchIssue"))) {
+            TextView issue = bodyText();
+            issue.setText("自动修订未启动，原执行节点当前不可用。");
+            issue.setTextColor(ReplyColors.readable(colors.error, fill));
+            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, -2);
+            gap.topMargin = dp(5);
+            content.addView(issue, gap);
         }
 
         outer.addView(content, new LinearLayout.LayoutParams(0, -2, 1f));

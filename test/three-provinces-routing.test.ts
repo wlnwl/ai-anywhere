@@ -12,8 +12,8 @@ function court() {
   const { project } = board.edit('collab.createProject', { name: '庭议', roomTemplate: 'three-provinces',
     coordinatorRouteId: routes[0], workerRouteIds: routes.slice(1) }, identity, agents);
   const bots = project.bots!;
-  const send = (to: string[] = []) => board.sendRoomMessage({ projectId: project.id, messageId: randomUUID(),
-    text: '梳理项目需求', targetDeviceIds: to }, { id: 'owner', name: 'Owner' }, agents, identity).project;
+  const send = (to: string[] = [], text = '梳理项目需求', authorId = 'owner') => board.sendRoomMessage({ projectId: project.id, messageId: randomUUID(),
+    text, targetDeviceIds: to }, { id: authorId, name: authorId }, agents, identity).project;
   const claim = (index: number) => board.claim(routes[index], identity(routes[index]), true, { botModels: agents[index].botModels }).assignment;
   const finish = (index: number, output: string, status = 'completed') => {
     const a = claim(index);
@@ -44,6 +44,67 @@ test('the court reviews the actual draft before dispatching six ministries and g
   assert.equal(summary.task.roomAgentName, bots[0].name);
   assert.equal(summary.previousResults.length, 6);
   assert.ok(tasks().every(task => task.roomMessageId === messageId && task.workspaceEdits === false));
+});
+
+test('the court revises in the original discussion, preserves the lead job, and still dispatches all six ministries', () => {
+  const { board, project, identity, bots, send, claim, finish, agents, tasks } = court();
+  send([bots[0].id], '确认继续支持 Android 13');
+  send([bots[0].id], '建议改为 Android 15', 'another-member');
+  finish(0, '已收悉');
+  finish(0, '已收悉');
+  const root = send();
+  const rootId = root.roomMessages!.at(-1)!.id;
+  const leadId = root.tasks.at(-1)!.id;
+  const roomTasks = () => tasks().filter(t => t.roomMessageId === rootId);
+  finish(1, '拟案：检查版本');
+  const feedback = '退回修订\n按已有约定补上离线回归的验收步骤。';
+  const initialReview = finish(2, feedback);
+  assert.ok(initialReview.task.instructions.includes('退回修订'));
+  board.finish(agents[2].id, identity(agents[2].id), {
+    projectId: project.id, taskId: initialReview.task.id, claimId: initialReview.claimId, result: feedback, status: 'completed',
+  });
+  assert.deepEqual(roomTasks().map(t => [t.roomCourtStage, t.roomCourtRevision ?? false]),
+    [['draft', false], ['review', false], ['draft', true], ['review', true], ['dispatch', false]]);
+  assert.equal(claim(0), null);
+  const revision = finish(1, '修订：加入离线回归。');
+  assert.ok(revision.previousResults.some(text => text.includes('退回修订')));
+  const earlier = revision.previousResults.find(text => text.includes('earlierAuthorMessages'))!;
+  assert.match(earlier, /Android 13/);
+  assert.doesNotMatch(earlier, /Android 15/);
+  assert.equal(claim(0), null);
+  const secondReview = finish(2, '准行\n通过修订稿。');
+  assert.ok(secondReview.previousResults.some(text => text.includes('加入离线回归')));
+  const dispatch = finish(0, bots.slice(3).map(bot => '@[' + bot.id + '] 完成约定的检查').join('\n'));
+  assert.equal(dispatch.task.id, leadId);
+  assert.equal(roomTasks().length, 12);
+  for (let i = 3; i < 9; i++) finish(i, '检查完成');
+  assert.equal(finish(0, '六部结果汇总').task.roomReturnForTaskId, leadId);
+  assert.ok(roomTasks().every(t => t.workspaceEdits === false));
+});
+
+test('the second review cannot restart the loop or dispatch without approval', () => {
+  const { bots, send, claim, finish, tasks } = court();
+  send();
+  finish(1, '拟案 A');
+  finish(2, '退回修订\n补充测试标准。');
+  finish(1, '拟案 B');
+  finish(2, '退回修订\n需要更多依据。');
+  const report = finish(0, '@[' + bots[3].id + '] 派工');
+  assert.ok(report.previousResults.some(text => text.includes('未获准派工')));
+  assert.equal(claim(3), null);
+  assert.equal(tasks().length, 5);
+});
+
+test('a node that went offline before review finishes cannot receive automatic revisions', () => {
+  const { send, finish, agents, tasks } = court();
+  send();
+  finish(1, '拟案 A');
+  agents[1].online = false;
+  finish(2, '退回修订\n补充测试标准。');
+  assert.equal(tasks().length, 3);
+  assert.equal(tasks().at(-1)?.roomDispatchIssue, 'collab_room_revision_unavailable');
+  const report = finish(0, '原执行节点暂不可用。');
+  assert.ok(report.previousResults.some(text => text.includes('原执行节点当前不可用')));
 });
 
 test('rejection, unclear review or a missing draft prevents ministry dispatch even if the lead requests it', () => {

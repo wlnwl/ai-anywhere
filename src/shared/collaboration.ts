@@ -100,8 +100,9 @@ export type CollabTask = {
   botBindingRevoked?: true;
   roomWorkerBotIds?: string[];
   roomCourtStage?: 'draft' | 'review' | 'dispatch';
+  roomCourtRevision?: true;
   roomSummaryTaskIds?: string[];
-  roomDispatchIssue?: 'collab_room_busy' | 'collab_room_worker_unavailable' | 'collab_room_invalid_assignment';
+  roomDispatchIssue?: 'collab_room_busy' | 'collab_room_worker_unavailable' | 'collab_room_invalid_assignment' | 'collab_room_revision_unavailable';
   botModel?: string;
   botReasoningEffort?: string;
   roomParentTaskId?: string;

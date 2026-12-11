@@ -219,5 +219,18 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.equal(createdTeam.tasks[0].roomAgentName, '中书省');
     assert.match(element('.room-history').textContent!, /等待中书省草案/);
     assert.match(element('.room-history').textContent!, /等待门下省审议/);
+
+    createdTeam.tasks[1].roomDispatchIssue = 'collab_room_revision_unavailable';
+    await open(true);
+    assert.match(element('.room-history').textContent!, /自动修订未启动，原执行节点当前不可用/);
+    delete createdTeam.tasks[1].roomDispatchIssue;
+    createdTeam.tasks.push(
+      { ...task, id: 'revision', roomCourtStage: 'draft', roomCourtRevision: true, roomBotId: workers[0].id },
+      { ...task, id: 're-review', roomCourtStage: 'review', roomCourtRevision: true, roomBotId: workers[1].id, roomSummaryTaskIds: ['revision'] },
+    );
+    await open(true);
+    assert.equal(document.querySelectorAll('.room-thread').length, 1);
+    assert.deepEqual([...document.querySelectorAll('.room-role')].map(el => el.textContent), ['起草', '复核', '调度', '修订', '复审']);
+    assert.match(element('.room-history').textContent!, /等待中书省修订稿/);
   } finally { await act(async () => root.unmount()); }
 });

@@ -65,6 +65,8 @@ export function planPublication(project: CollabProject, pub: CollabPublication, 
   const prompt = [
     'Plan only. A local planner may inspect its assigned repository with read-only searches and file reads. Do not make changes, install packages, run tests, or implement the plan.',
     'An API planner has no local checkout. Use only supplied material. If essential context or known file paths are missing, return {"blocker":"what is needed"} instead of inventing them.',
+    'Reuse decisions already stated in the request and available project material. Resolve reversible planning choices using project conventions and available evidence. Record material assumptions in the affected step deliverables.',
+    'Plan independent work that can proceed within the stated scope. If progress requires essential missing information or new authorization, combine the blocking questions into a single blocker and explain which work they prevent.',
     'Meet the published goal and acceptance criteria as written. If a code change is required and no qualified writer can perform it, return a concrete blocker explaining what is missing. A report or documentation alone cannot fulfill an implementation request.',
     'Write titles, deliverables and blocker explanations in the publisher’s requested language, defaulting to the language of the goal. Keep JSON keys, IDs and permission values exactly as specified.',
     'Return one JSON object with steps, reviewerId and optionally brief. The brief may suggest constraints and observable acceptance criteria where the publisher left them blank. Keep the publisher’s stated requirements intact.',

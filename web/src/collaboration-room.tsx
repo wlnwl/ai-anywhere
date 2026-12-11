@@ -489,7 +489,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
           {t('加载较早消息', 'Load earlier messages')}</button>}
         {!messages.length && <div className="room-empty"><span aria-hidden="true">#</span>
           <h4>{courtWorkflow ? t('交给三省六部的第一项任务', 'Give the team its first task') : coordinatorRoom ? t('把第一项任务交给总指挥', 'Give the coordinator your first task') : t('开始项目讨论', 'Start the discussion')}</h4>
-          <p>{courtWorkflow ? t('写下目标，中书省起草，门下省复核。获准后尚书省派工，退回时说明原因。只想找一个角色时，直接 @ 它。', 'Describe your goal. The Secretariat drafts a plan and the Chancellery reviews it. The coordinator assigns approved work or explains why it was returned. Use @ to ask one role directly.')
+          <p>{courtWorkflow ? t('写下目标，中书省起草，门下省复核。尚书省跟进修订、派工与汇总。只想找一个角色时，直接 @ 它。', 'Describe your goal. The Secretariat drafts a plan and the Chancellery reviews it. The coordinator follows up on revisions, assignments, and results. Use @ to ask one role directly.')
             : coordinatorRoom ? t('写下目标和要求，执行 Bot 的回报和总指挥的汇总都会出现在这条消息下。', 'Describe your goal and requirements. Worker replies and the coordinator’s summary appear under your message.')
             : t('发条消息给项目成员，或选择 Agent 邀请它们一起回答。', 'Message the team or invite an agent to reply.')}</p>
           {!coordinatorRoom && !!agents.length && <div className="room-empty-overview">
@@ -537,7 +537,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               onContextMenu={event => openMessageMenu(event, message, name, reply.result, reply.targetDeviceId ?? undefined)}>
               <span className="room-avatar agent" aria-hidden="true">{[...name][0]}</span>
               <div className="room-post-body"><div className="room-byline"><strong>{name}</strong>
-                {reply.roomCourtStage ? <span className="room-role">{{ draft: t('起草', 'Draft'), review: t('复核', 'Review'),
+                {reply.roomCourtStage ? <span className="room-role">{{ draft: reply.roomCourtRevision ? t('修订', 'Revision') : t('起草', 'Draft'),
+                  review: reply.roomCourtRevision ? t('复审', 'Re-review') : t('复核', 'Review'),
                   dispatch: t('调度', 'Dispatch') }[reply.roomCourtStage]}</span>
                   : reply.roomSummaryTaskIds && <span className="room-role">{t('汇总', 'Summary')}</span>}
                 <time dateTime={new Date(reply.updatedAt).toISOString()}>{timeFormat.format(reply.updatedAt)}</time>
@@ -554,9 +555,11 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                 {reply.roomDispatchIssue && <p className="collab-error">{{
                   collab_room_busy: t('当前分工队列已满，请稍后重新发送任务。', 'The room queue is full. Send your task again in a moment.'),
                   collab_room_worker_unavailable: t('指定的执行 Bot 当前不可用，任务尚未派出。', 'An assigned worker is unavailable. The task has not been dispatched.'),
+                  collab_room_revision_unavailable: t('自动修订未启动，原执行节点当前不可用。', 'The original worker is unavailable. Automatic revision did not start.'),
                   collab_room_invalid_assignment: t('总指挥的派单格式有误，本轮任务尚未派出。可以请总指挥重新分配。', 'The coordinator’s assignment was invalid. Ask it to assign the work again.'),
                 }[reply.roomDispatchIssue]}</p>}
-                {waitingForInputs ? <p className="collab-meta">{reply.roomCourtStage === 'review' ? t('等待中书省草案', 'Waiting for the draft')
+                {waitingForInputs ? <p className="collab-meta">{reply.roomCourtStage === 'review' ? (reply.roomCourtRevision
+                  ? t('等待中书省修订稿', 'Waiting for the revised draft') : t('等待中书省草案', 'Waiting for the draft'))
                   : reply.roomCourtStage === 'dispatch' ? t('等待门下省审议', 'Waiting for the review')
                   : t('等待执行 Bot 回报', 'Waiting for worker results')}</p>
                   : <RoomReplyProgress task={reply} sentAt={message.createdAt} clientSentAt={message.clientSentAt} canApproveRoomTools={canApproveRoomTools} />}
