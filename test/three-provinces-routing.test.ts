@@ -125,6 +125,8 @@ test('an owner continuation can finish under the original post with a new round 
   finish(0, bots.slice(3).map(bot => '@[' + bot.id + '] 检查权限内资料').join('\n'));
   assert.equal(tasks().filter(t => t.roomCourtRun === 2).length, 12, 'a prior round consumes no ministry seats');
   assert.ok(tasks().every(t => t.roomMessageId === message.id && t.workspaceEdits === false));
+  assert.throws(() => board.continueCourt({ ...payload, expectedDispatchId: current.id }, agents, identity),
+    /collab_room_continue_unavailable/);
   for (let i = 3; i < 9; i++) {
     assert.equal(claim(0), null);
     assert.equal(finish(i, '结果已回报').roomAndroidDiagnostics, true);
@@ -133,8 +135,17 @@ test('an owner continuation can finish under the original post with a new round 
   assert.equal(summary.task.roomReturnForTaskId, current.id);
   assert.equal(summary.previousResults.length, 6);
   assert.equal(board.continueCourt(payload, agents, identity).project.tasks.length, 15);
-  assert.throws(() => board.continueCourt({ ...payload, expectedDispatchId: current.id }, agents, identity),
-    /collab_room_continue_unavailable/);
+  const nextStage = { projectId: project.id, messageId: message.id, expectedDispatchId: current.id, note: '请工部复核原版构建结果。' };
+  assert.throws(() => board.continueCourt({ ...nextStage, note: ' ' }, agents, identity),
+    /collab_room_next_stage_required/);
+  const continued = board.continueCourt(nextStage, agents, identity).project;
+  assert.deepEqual(continued.roomMessages!.map(row => row.id), [message.id]);
+  assert.deepEqual(continued.tasks.slice(-3).map(task => task.roomCourtRun), [3, 3, 3]);
+  assert.equal(board.continueCourt(nextStage, agents, identity).project.tasks.length, 18);
+  const nextDraft = finish(1, '拟案：核对构建交付。');
+  assert.match(nextDraft.task.instructions, /复核原版构建结果/);
+  assert.ok(nextDraft.previousResults.some(row => row.includes('回报已收齐，汇总在原帖。')));
+  assert.equal(nextDraft.roomAndroidDiagnostics, undefined);
 });
 
 test('a node that went offline before review finishes cannot receive automatic revisions', () => {

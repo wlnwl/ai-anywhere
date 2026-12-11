@@ -203,3 +203,12 @@ export const COLLAB_PROJECT_MAX_FILES = 32;
 export function taskPrerequisites(task: CollabTask) {
   return task.prerequisiteIds ?? (task.dependsOnTaskId ? [task.dependsOnTaskId] : []);
 }
+
+export function courtContinuation(thread: readonly CollabTask[], dispatch: CollabTask | undefined) {
+  if (!dispatch || (dispatch.status !== 'completed' && dispatch.status !== 'failed') ||
+      thread.some(task => task.status === 'queued' || task.status === 'running')) return;
+
+  const summary = thread.find(task => task.roomReturnForTaskId === dispatch.id && !task.roomParentTaskId);
+  if (thread.some(task => task.roomParentTaskId === dispatch.id) && summary?.status !== 'completed') return;
+  return { dispatch, summary };
+}

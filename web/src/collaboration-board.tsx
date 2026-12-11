@@ -69,6 +69,7 @@ function errorLabel(err: unknown) {
   if (code === 'collab_room_message_conflict') return t('消息标识已被使用，请刷新后重试。', 'This message ID is already in use. Refresh and try again.');
   if (code === 'collab_room_continue_conflict') return t('这条原帖的轮次已变更，请刷新后查看最新进度。', 'This discussion has advanced. Refresh to see its current round.');
   if (code === 'collab_room_continue_unavailable') return t('这条原帖当前无法继续，请查看最新派工和回报。', 'This discussion cannot be continued now. Check its assignments and replies.');
+  if (code === 'collab_room_next_stage_required') return t('上一轮已汇总，请填写下一阶段的任务。', 'The previous round was summarized. Describe the next stage to continue.');
   if (code === 'collab_workspace_absolute_required') return t('请输入执行设备上的绝对路径。', 'Enter an absolute path on the worker.');
   if (code === 'collab_workspace_binding_changed') return t('执行节点的项目目录已变更，请刷新后重新选择。', 'The bound project directory changed. Refresh and choose the runtime again.');
   if (code === 'collab_invalid_room_template') return t('当前中继无法创建此聊天室模板。', 'This relay cannot create the selected room template.');

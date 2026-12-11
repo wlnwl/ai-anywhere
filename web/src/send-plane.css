@@ -17,7 +17,7 @@
   overflow: visible;
 }
 
-.send-plane-icon .send-plane-rest { transform: translate(-1px, 1px); }
+.send-plane-icon[data-rest-glyph="plane"] .send-plane-rest { transform: translate(-1px, 1px); }
 .send-button, .room-send { touch-action: none; }
 
 .message-receipt {

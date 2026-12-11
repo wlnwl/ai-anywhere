@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type MouseEvent } from 'react';
 import { defaultRoomResponders, resolveRoomMentions, roomMentionDraft, type AgentMentionTarget } from '../../src/shared/agent-mentions';
-import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
+import { COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, courtContinuation, type CollabProject, type ProjectWorkspace } from '../../src/shared/collaboration';
 import type { RoomAttachment } from '../../src/shared/room-attachments';
 import { roomReplyAuthorId, roomReplySlots } from '../../src/shared/room-reply-palette';
 import { getAppearance, getAppearanceColors, getPalette, subscribeAppearance } from './appearance';
@@ -71,8 +71,8 @@ export function CollaborationRoom(props: RoomProps) {
   return <RoomConversation key={JSON.stringify([props.viewerId, props.project.id, props.space?.id])} {...props} />;
 }
 
-function ContinueCourt({ projectId, messageId, dispatchId, disabled, commit }: {
-  projectId: string; messageId: string; dispatchId: string; disabled: boolean; commit: RoomProps['commit'];
+function ContinueCourt({ projectId, messageId, dispatchId, requireNote, disabled, commit }: {
+  projectId: string; messageId: string; dispatchId: string; requireNote: boolean; disabled: boolean; commit: RoomProps['commit'];
 }) {
   const [open, setOpen] = useState(false);
   const note = useRef<HTMLTextAreaElement>(null);
@@ -91,8 +91,8 @@ function ContinueCourt({ projectId, messageId, dispatchId, disabled, commit }: {
 
   return <div className="room-court-continue">
     {open ? <form aria-label={t('继续原帖', 'Continue in original thread')} onSubmit={submit}>
-      <label>{t('补充已确认的条件（可选）', 'Add confirmed details (optional)')}
-        <textarea ref={note} rows={3} maxLength={2000} autoFocus />
+      <label>{requireNote ? t('说明下一阶段的任务', 'Describe the next stage') : t('补充已确认的条件（可选）', 'Add confirmed details (optional)')}
+        <textarea ref={note} required={requireNote} rows={3} maxLength={2000} autoFocus />
       </label>
       <label className="collab-check"><input ref={androidDiagnostics} type="checkbox" />
         {t('允许只读检查 Android SDK、Java 和 ADB', 'Allow read-only Android SDK, Java, and ADB checks')}
@@ -548,8 +548,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
           const ownMessage = !!viewerId && message.authorId === viewerId;
           const thread = replies.get(message.id) ?? [];
           const dispatch = canContinueCourt && courtWorkflow ? thread.filter(task => task.roomCourtStage === 'dispatch').at(-1) : undefined;
-          const canContinue = dispatch && (dispatch.status === 'completed' || dispatch.status === 'failed') &&
-            !thread.some(task => task.status === 'queued' || task.status === 'running' || task.roomParentTaskId || task.roomReturnForTaskId);
+          const continuation = courtContinuation(thread, dispatch);
           const content = <>{message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
             {!!message.attachments?.length && <RoomAttachmentList files={message.attachments} access={attachmentAccess} useInTask={useAttachment} />}</>;
           return <article className="room-thread" key={message.id} id={historyId + '-message-' + message.id} tabIndex={-1}>
@@ -621,8 +620,8 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               </div>
             </div></Fragment>;
           })}
-          {canContinue && <ContinueCourt key={dispatch.id} projectId={project.id} messageId={message.id}
-            dispatchId={dispatch.id} disabled={busy || !online} commit={commit} />}
+          {continuation && <ContinueCourt key={continuation.dispatch.id} projectId={project.id} messageId={message.id}
+            dispatchId={continuation.dispatch.id} requireNote={!!continuation.summary} disabled={busy || !online} commit={commit} />}
         </article>;
         })}
       </div>

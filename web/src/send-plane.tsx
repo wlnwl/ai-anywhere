@@ -182,8 +182,10 @@ class SendPlaneDirector {
       icon.dataset.phase = this.phase;
       icon.style.setProperty('--send-plane-pull', String(1 - 0.06 * c));
       const rest = icon.children[0] as SVGSVGElement;
+      const restInset = icon.dataset.restGlyph === 'arrow-up' ? 10 : 11;
+      const restOffset = (10 - 3.4 * c) * r - restInset;
       rest.style.opacity = String(clamp(Math.max(r, s)));
-      rest.style.transform = `translate(${-11 + (10 - 3.4 * c) * r}px,${11 + (-10 + 3.4 * c) * r}px) scale(${Math.max(0.01, 0.4 + (0.6 - 0.1 * c) * r)}) rotate(${-18 + (18 - 4 * c) * r}deg)`;
+      rest.style.transform = `translate(${restOffset}px,${-restOffset}px) scale(${Math.max(0.01, 0.4 + (0.6 - 0.1 * c) * r)}) rotate(${-18 + (18 - 4 * c) * r}deg)`;
       if (s > r) rest.style.transform = `scale(${Math.max(0.01, 0.2 + 0.8 * s)}) rotate(${-30 * (1 - s)}deg)`;
     }
     const elapsed = this.attempt ? now - this.attempt.started : flightMs;
@@ -327,7 +329,7 @@ export function useSendPlane(scope?: string, restGlyph: 'plane' | 'arrow-up' = '
     }
   }, [origin]);
   const launch = useCallback((text?: string) => director.launch(text), [director]);
-  const icon = <span className="send-plane-icon" data-phase="ready" ref={director.icon} aria-hidden="true">
+  const icon = <span className="send-plane-icon" data-phase="ready" data-rest-glyph={restGlyph} ref={director.icon} aria-hidden="true">
     <svg viewBox="0 0 24 24" className="send-plane-rest">
       {restGlyph === 'arrow-up'
         ? <path data-send-arrow="" d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />

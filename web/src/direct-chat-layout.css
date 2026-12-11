@@ -152,9 +152,13 @@
 .dm-composer-toolbar { position: relative; }
 .dm-composer-toolbar :is(.composer-actions, .send-button) { margin-inline-start: auto; }
 .codex-chat-shell .dm-composer-toolbar .send-button {
+  box-sizing: border-box;
   flex: none;
   width: 28px;
   height: 28px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
   color: var(--appearance-surface);
   background: var(--appearance-text);
   box-shadow: none;

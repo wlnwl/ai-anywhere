@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
-import { ROOM_REPLY_MILESTONES, COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
+import { ROOM_REPLY_MILESTONES, COLLAB_PATCH_MAX_BYTES, COLLAB_PROJECT_MAX_FILES, COLLAB_ROOM_MAX_CALL_DEPTH, COLLAB_ROOM_MAX_MESSAGES, COLLAB_ROOM_MAX_TURNS, COLLAB_ROOM_MAX_TARGETS, COLLAB_ROOM_MAX_TEXT, COLLAB_TASK_MAX_FILE_BYTES, courtContinuation, taskPrerequisites, type CollabAssignment, type CollabFile, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { parseCollaborationPlan } from '../shared/collaboration-plan.js';
 import type { CollabPublication, PublicationWorkerEvent } from '../shared/collaboration.js';
 import { parsePublicationReview, publicationPathsOverlap, validatePublicationPlan } from '../shared/publication-plan.js';
@@ -1138,12 +1138,11 @@ export class CollaborationBoard {
     const expectedDispatchId = textField(payload.expectedDispatchId, 36);
     if (prior.roomCourtPreviousDispatchId === expectedDispatchId) return { project };
     if (prior.id !== expectedDispatchId) throw new Error('collab_room_continue_conflict');
-    if ((prior.status !== 'completed' && prior.status !== 'failed') ||
-        turns.some(task => task.status === 'queued' || task.status === 'running' || task.roomParentTaskId || task.roomReturnForTaskId)) {
-      throw new Error('collab_room_continue_unavailable');
-    }
+    const continuation = courtContinuation(turns, prior);
+    if (!continuation) throw new Error('collab_room_continue_unavailable');
 
     const note = payload.note === undefined ? '' : textField(payload.note, 2000, true);
+    if (continuation.summary && !note) throw new Error('collab_room_next_stage_required');
     if (payload.androidDiagnostics !== undefined && typeof payload.androidDiagnostics !== 'boolean')
       throw new Error('collab_room_continue_unavailable');
     const members = roomTargets(project, state.bindings[project.id], agents, identityForRoute);
@@ -1158,6 +1157,7 @@ export class CollaborationBoard {
     dispatch.roomWorkerBotIds = team.workerBotIds;
     const [draft, review] = prepareCourtOffices(dispatch, court, members, message.authorName);
     draft.roomSummaryTaskIds = [...(prior.roomSummaryTaskIds ?? []), prior.id];
+    if (continuation.summary) draft.roomSummaryTaskIds.push(continuation.summary.id);
     project.tasks.push(draft, review, dispatch);
     const replies = project.tasks.filter(task => task.roomMessageId);
     if (roomSize(project, replies) > ROOM_BYTES || this.boardSize(state) > MAX_FRAME_BYTES * 0.9)
