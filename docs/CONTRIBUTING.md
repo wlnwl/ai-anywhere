@@ -115,6 +115,10 @@ Use GitHub private vulnerability reporting for security issues. Public issues, s
 examples must not contain credentials, real private hosts, personal project names, conversation content,
 or real local paths. Use reserved example domains and documentation IP ranges.
 
+After staging changes, run `npm run check:public` to check the full Git index for local state files,
+common credentials and device or session identifiers. Review screenshots and the staged diff manually.
+The check skips binary contents and does not rewrite prior commits.
+
 ## Resource and release checks
 
 Use `src/connector/bounded-file.ts` for bounded previews and file snapshots; keep path authorization at the caller. Use `request-replay.ts` for mutation replay state: pending work must never be evicted with completed results. Regression tests must cover cache churn/reconnect, concurrent opens, shutdown, short reads and mutation during the final chunk.

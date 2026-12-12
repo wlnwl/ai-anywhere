@@ -514,13 +514,13 @@ test('the same owner checklist follows the original post through proof-only rewo
     [renamed]: { name: 'renamed.apk' },
   });
   c.configure(true, '/managed');
-  const post = c.send(true, [], '【改动】请交付可下载的新版 Debug APK，在小米 6 上测试第五格互换和关闭恢复全屏，附实测截图。\n./gradlew :app:connectedDebugAndroidTest');
+  const post = c.send(true, [], '【改动】请交付可下载的新版 Debug APK，在Pixel 8 上测试旋转屏幕后恢复列表位置，附实测截图。\n./gradlew :app:connectedDebugAndroidTest');
   const office = post.tasks.at(-1)!.roomManaged!;
   assert.ok(office.checklist!.every(item => item.status === 'pending'));
   assert.deepEqual(office.checklist!.map(row => row.kind), ['patch','tests','tests','file','screenshot','device','review']);
   c.dispatch();
   const worker = c.claim(8);
-  assert.equal(worker.task.roomManaged!.deviceTarget, '小米 6');
+  assert.equal(worker.task.roomManaged!.deviceTarget, 'Pixel 8');
   assert.ok(worker.roomAndroidDiagnostics);
   c.change(worker, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [renamed] });
   c.finish(c.claim(2), '验收通过\n已经看见设备和文件');
@@ -529,7 +529,7 @@ test('the same owner checklist follows the original post through proof-only rewo
     assert.equal(checklist.find(r => r.kind === kind)?.status, 'missing');
   const next = c.claim(8);
   assert.equal(next.task.roomManaged!.recovery, 'verify');
-  assert.equal(next.task.roomManaged!.deviceTarget, '小米 6');
+  assert.equal(next.task.roomManaged!.deviceTarget, 'Pixel 8');
   c.change(next, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [apk, picture], deviceTestMatched: true });
   c.finish(c.claim(2), '验收通过\n完整文件与测试回执齐备');
   const summary = c.claim(0).task.roomManaged!;
@@ -544,14 +544,14 @@ test('a matching APK and screenshot alone cannot spoof the requested device and 
     [apk]: { name: 'app-debug.apk', proofKind: 'apk' }, [picture]: { name: 'screen.png', proofKind: 'image' },
   });
   c.configure(true, '/managed');
-  c.send(true, [], '【改动】交付 APK，用小米 6 真机测试，附截图。');
+  c.send(true, [], '【改动】交付 APK，用Pixel 8 真机测试，附截图。');
   c.dispatch();
   const worker = c.claim(8);
   assert.throws(() => c.finish(worker, '真机通过', { deviceTestMatched: true,
     publicationTests: [{ command: 'gradlew testDebugUnitTest', exitCode: 0 }] }), /invalid_tests/);
   c.change(worker, 0, 'gradlew connectedDebugAndroidTest', 'b', { artifactIds: [apk,picture] });
   c.finish(c.claim(2), '验收通过\n已在真机上测试');
-  assert.match(c.claim(8).task.roomManaged!.reason!, /小米 6/);
+  assert.match(c.claim(8).task.roomManaged!.reason!, /Pixel 8/);
 });
 
 test('explicit PDF delivery and requested npm checks cannot be replaced by an unrelated successful test', () => {

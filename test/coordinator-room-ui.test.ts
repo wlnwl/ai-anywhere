@@ -261,11 +261,11 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     const checkbox = element<HTMLInputElement>('.room-court-continue input[type="checkbox"]');
     assert.equal(Boolean(checkbox.checked), false);
     checkbox.checked = true;
-    element<HTMLTextAreaElement>('.room-court-continue textarea').value = '  只接续已经确认的并行线 A  ';
+    element<HTMLTextAreaElement>('.room-court-continue textarea').value = '  继续处理示例项目的单元测试  ';
     await submit('.room-court-continue form');
     assert.deepEqual(writes.at(-1), { action: 'collab.room.continueCourt', payload: {
       projectId: 'court', messageId: 'post', expectedDispatchId: 'dispatch',
-      note: '只接续已经确认的并行线 A', androidDiagnostics: true,
+      note: '继续处理示例项目的单元测试', androidDiagnostics: true,
     } });
     assert.equal(document.querySelectorAll('.room-thread').length, 1);
     assert.match(element('.room-thread .room-court-round').textContent!, /第 2 轮/);
@@ -286,11 +286,11 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.equal(document.querySelector('input[name=managedWorkspace]'), null);
     await toggle(true);
     const directory = element<HTMLInputElement>('input[name=managedWorkspace]');
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(directory, '  D:/dev/NeXtep  ');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(directory, '  D:/dev/example-app  ');
     await act(async () => { directory.dispatchEvent(new window.Event('input', { bubbles: true })); });
     await click(management + ' button');
     assert.deepEqual(writes.at(-1), { action: 'collab.configureCoordinator', payload: {
-      projectId: 'court', coordinatorId: lead.id, managed: true, managedWorkspace: 'D:/dev/NeXtep',
+      projectId: 'court', coordinatorId: lead.id, managed: true, managedWorkspace: 'D:/dev/example-app',
     } });
     assert.match(element(management).textContent!, /已开启/);
     address.search = '?project=court&section=room';

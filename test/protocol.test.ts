@@ -710,12 +710,12 @@ test('pending secure requests replay in order and stop when the channel becomes 
 
 test('delegated desktop messages display only their user input', () => {
   const envelope = `<codex_delegation>
-  <source_thread_id>01a04137-5de7-7071-8395-a5b91ee5aa18</source_thread_id>
-  <input>可以了，这个是测试消息</input>
+  <source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id>
+  <input>请检查示例文件</input>
 </codex_delegation>`;
-  assert.equal(displayUserMessage(envelope), '可以了，这个是测试消息');
+  assert.equal(displayUserMessage(envelope), '请检查示例文件');
   assert.deepEqual(parseUserMessage(envelope).contexts, [{
-    kind: 'delegation', sourceThreadId: '01a04137-5de7-7071-8395-a5b91ee5aa18',
+    kind: 'delegation', sourceThreadId: '00000000-0000-7000-8000-000000000001',
   }]);
   assert.equal(displayUserMessage('普通 <input> 消息'), '普通 <input> 消息');
 });
@@ -780,11 +780,11 @@ test('automation heartbeat displays only its notification message', () => {
 });
 
 test('nested control envelopes keep presentation metadata without showing XML', () => {
-  const nested = String.raw`<codex_delegation><source_thread_id>01a04137-5de7-7071-8395-a5b91ee5aa18</source_thread_id><input>\<heartbeat>\<automation\_id>daily-release\</automation\_id>\<instructions>升级现网\</instructions>\</heartbeat></input></codex_delegation>`;
+  const nested = String.raw`<codex_delegation><source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id><input>\<heartbeat>\<automation\_id>daily-release\</automation\_id>\<instructions>构建示例应用\</instructions>\</heartbeat></input></codex_delegation>`;
   assert.deepEqual(parseUserMessage(nested), {
-    text: '升级现网',
+    text: '构建示例应用',
     contexts: [
-      { kind: 'delegation', sourceThreadId: '01a04137-5de7-7071-8395-a5b91ee5aa18' },
+      { kind: 'delegation', sourceThreadId: '00000000-0000-7000-8000-000000000001' },
       {
         kind: 'automation', automationId: 'daily-release', currentTimeIso: undefined, decision: undefined,
       },
@@ -2190,7 +2190,7 @@ test('large rollout pages walk backward to the oldest visible messages', async (
 });
 
 test('both history readers hide the desktop delegation envelope', () => {
-  const envelope = '<codex_delegation><source_thread_id>01a04137-5de7-7071-8395-a5b91ee5aa18</source_thread_id><input>plain prompt</input></codex_delegation>';
+  const envelope = '<codex_delegation><source_thread_id>00000000-0000-7000-8000-000000000001</source_thread_id><input>plain prompt</input></codex_delegation>';
   const tailItems = rolloutInternals.mapRolloutRows([
     { type: 'event_msg', payload: { type: 'user_message', message: envelope } },
   ]);

@@ -52,7 +52,7 @@ export function ProjectMemory({ project, canManage, busy, commit, suggestion }: 
       </label>
       <label>{t('记忆内容', 'Memory')} · {draft.text.length}/1200
         <textarea autoFocus rows={4} required maxLength={Math.max(1200, draft.text.length)} value={draft.text} disabled={busy}
-          placeholder={t('例如，Android 构建使用 JDK 21，测试设备为小米 6。', 'For example, use JDK 21 for Android builds and a Mi 6 for tests.')}
+          placeholder={t('例如，Android 构建使用 JDK 21，最低支持 Android 13。', 'For example, build with JDK 21 and support Android 13 or later.')}
           onChange={e => setDraft({ ...draft, text: e.currentTarget.value })} />
       </label>
       {draft.text.length > 1200 && <p className="collab-error">{t('请精简到 1200 字以内。', 'Shorten to at most 1,200 characters.')}</p>}

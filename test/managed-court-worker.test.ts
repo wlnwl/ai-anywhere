@@ -187,7 +187,7 @@ test('the relay distinguishes renamed logs, ordinary ZIP files, APKs and screens
 });
 
 test('a requested device proof uses a local listing only and cannot match a second device or obvious emulator', async t => {
-  let listing = 'phone\tdevice model:MI_6\n';
+  let listing = 'phone\tdevice model:MI_9\n';
   const queries: string[] = [];
   const server = createAdb(socket => socket.once('data', data => {
     queries.push(data.toString());
@@ -196,14 +196,14 @@ test('a requested device proof uses a local listing only and cannot match a seco
   await once(server, 'listening');
   t.after(() => server.close());
   const port = (server.address() as { port: number }).port;
-  const read = (model = '小米 6') => localTestDevice(model, undefined, port);
+  const read = (model = '小米 9') => localTestDevice(model, undefined, port);
   assert.equal(await read(), 'phone');
-  assert.equal(await read('小米 13'), undefined);
-  listing += 'phone2\tdevice model:Xiaomi_6\n';
+  assert.equal(await read('小米 10'), undefined);
+  listing += 'phone2\tdevice model:Xiaomi_9\n';
   assert.equal(await read(), undefined);
-  listing = '127.0.0.1:16384\tdevice model:MI_6\n';
+  listing = '127.0.0.1:5555\tdevice model:MI_9\n';
   assert.equal(await read(), undefined);
-  listing = 'phone\toffline model:MI_6\n';
+  listing = 'phone\toffline model:MI_9\n';
   assert.equal(await read(), undefined);
   assert.deepEqual(queries, Array(5).fill('000ehost:devices-l'));
 });
