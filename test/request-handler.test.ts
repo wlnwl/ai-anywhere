@@ -171,6 +171,35 @@ test('session cursors are opt-in and unsupported gateways never repeat the first
   assert.equal(legacyReads, 2);
 });
 
+test('sidebar refresh bounds long prompts and searches the original title and preview without changing other clients', async () => {
+  const title = '中'.repeat(159) + '🚀' + '文'.repeat(45000) + 'TitleSuffix';
+  const sessions = [
+    { id: 'a', title, preview: title, cwd: '/work', status: 'idle' },
+    { id: 'b', title: 'Short', preview: 'x'.repeat(40000) + 'PreviewSuffix' },
+    { id: 'c', title: 'Normal', preview: 'Small' },
+  ];
+  const handler = createRequestHandler(createDependencies({ mode: 'headless', codex: {
+    listSessions: async () => sessions,
+    activeTurns: new Map([['a', { threadId: 'a' }]]),
+  } }));
+  const list = async (payload = {}) => (await handler(request('sessions.list', payload))).data;
+  const original = await list();
+  const compact = await list({ sidebar: true });
+  assert.deepEqual(compact.sessions, [
+    { id: 'a', title: '中'.repeat(159) + '…', cwd: '/work', status: 'active', sidebarTruncated: true },
+    { id: 'b', title: 'Short', preview: 'x'.repeat(160) + '…', sidebarTruncated: true },
+    sessions[2],
+  ]);
+  assert.ok(Buffer.byteLength(JSON.stringify(compact)) < 1500);
+  assert.deepEqual(await list({ sidebar: true, matchText: ' TITLESUFFIX ' }), { matchedIds: ['a'] });
+  assert.deepEqual(await list({ sidebar: true, matchText: 'PreviewSuffix' }), { matchedIds: ['b'] });
+  assert.deepEqual(await list({ sidebar: true, matchText: 'absent' }), { matchedIds: [] });
+  assert.deepEqual(await list({ sidebar: true, matchText: ' ' }), compact);
+  assert.deepEqual(await list({ matchText: 'Short' }), original);
+  assert.equal(original.sessions[0].title, title);
+  assert.equal(sessions[0].preview, title);
+});
+
 test('Android inbox reads visible tasks and outstanding approvals without claiming any conversation', async () => {
   const lookups: unknown[][] = [];
   const probes: string[] = [];

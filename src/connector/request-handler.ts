@@ -124,8 +124,24 @@ type DispatchContext = Dependencies & Required<Pick<BridgeRequest, 'action'>> & 
 };
 
 const DESKTOP_STATUS_REFRESH_MS = 6_000;
+const SIDEBAR_TEXT_LIMIT = 160;
 const MEASURED_ACTIONS = new Set(['sessions.list', 'session.model-config.read', 'session.turns.list',
   'approval.pending', 'connector.status', 'session.permissions.read', 'turn.start']);
+
+// Codex can use an entire first prompt as both title and preview. Only shorten
+// the sidebar's wire copy. Keep the original for search, task inbox and other clients.
+function sidebarSession(session: Payload) {
+  const { title, preview, ...metadata } = session;
+  const clip = (text: string) => text.slice(0, SIDEBAR_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/, '') + '…';
+  const longTitle = title?.length > SIDEBAR_TEXT_LIMIT;
+  const longPreview = preview?.length > SIDEBAR_TEXT_LIMIT;
+  if (!longTitle && !longPreview) return session;
+  return {
+    ...metadata, title: longTitle ? clip(title) : title,
+    ...(preview !== title && { preview: longPreview ? clip(preview) : preview }),
+    sidebarTruncated: true,
+  };
+}
 
 async function headerModelCatalog(codex: CodexGateway) {
   let timer: NodeJS.Timeout | undefined;
@@ -310,6 +326,12 @@ async function dispatchAction({
     const { sessions, nextCursor } = paginated && codex.listSessionPage
       ? await codex.listSessionPage({ cwd: payload.cwd, cursor })
       : { sessions: cursor ? [] : await codex.listSessions({ cwd: payload.cwd }), nextCursor: null };
+    if (payload.sidebar === true && typeof payload.matchText === 'string' && payload.matchText.trim()) {
+      const term = payload.matchText.trim().toLocaleLowerCase();
+      const matches = sessions.filter(session => [session.title, session.preview]
+        .some(value => value?.toLocaleLowerCase().includes(term)));
+      return { matchedIds: matches.map(session => session.id) };
+    }
     const desktopStatuses = getDesktopStatuses();
     refreshDesktopThreads(sessions[0]?.id);
     const listed = mergeDesktopSessionStatuses(
@@ -319,7 +341,7 @@ async function dispatchAction({
       [...codex.activeTurns.values()].map(turn => turn.threadId),
     );
     return {
-      sessions: listed,
+      sessions: payload.sidebar === true ? listed.map(sidebarSession) : listed,
       ...(paginated && { nextCursor }),
       desktopStatuses,
       ...(payload.includeTaskInbox === true && { taskInbox: await readTaskInbox(

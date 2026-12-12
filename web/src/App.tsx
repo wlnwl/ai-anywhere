@@ -735,7 +735,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       && sessionRefreshInFlightRef.current?.channel === refresh.channel) return [];
     sessionRefreshInFlightRef.current = refresh;
     try {
-      const data = await request<{ sessions: Session[]; desktopStatuses?: SessionStatusSnapshot | null }>('sessions.list', {});
+      const data = await request<{ sessions: Session[]; desktopStatuses?: SessionStatusSnapshot | null }>('sessions.list', { sidebar: true });
       if (sessionRefreshInFlightRef.current !== refresh || environmentIdRef.current !== refresh.environment
         || secureChannelRef.current !== refresh.channel) return [];
       sessionStatusesRef.current.accept(data.desktopStatuses);

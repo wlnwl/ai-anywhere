@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useState } from 'react';
 import {
   formatDate,
   isSessionRunning,
@@ -74,8 +74,33 @@ export const SessionSidebar = memo(function SessionSidebar({
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const appearanceId = useId();
   const query = search.trim().toLocaleLowerCase();
+  const [matches, setMatches] = useState<{ environmentId: string; query: string; ids: Set<string> | null }>();
+  const needsLookup = searchOpen && !!query && !directChannelId && sessions.some(s => s.sidebarTruncated);
+  useEffect(() => {
+    if (!needsLookup || !historyRequest) {
+      setMatches(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const { matchedIds } = await historyRequest<{ matchedIds: string[] }>(
+          'sessions.list', { sidebar: true, matchText: query }, { signal },
+        );
+        if (!signal.aborted) setMatches({ environmentId, query, ids: new Set(matchedIds) });
+      } catch {
+        if (!signal.aborted) setMatches({ environmentId, query, ids: null });
+      }
+    }, 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [environmentId, historyRequest, needsLookup, query, sessions]);
+  const fullMatches = needsLookup && matches?.environmentId === environmentId && matches.query === query
+    ? matches.ids : undefined;
+  const partialSearch = needsLookup && (!historyRequest || fullMatches === null);
+  const searching = needsLookup && !partialSearch && !fullMatches;
   const { projects, ungrouped } = useMemo(() => {
-    const ordered = (query ? sessions.filter(session => [session.title, session.cwd, session.preview]
+    const ordered = (query ? sessions.filter(session => fullMatches?.has(session.id) || [session.title, session.cwd, session.preview]
       .some(value => value?.toLocaleLowerCase().includes(query))) : [...sessions])
       .sort((a, b) => sessionUpdatedAt(b.updatedAt) - sessionUpdatedAt(a.updatedAt));
     const projects = new Map<string, Session[]>();
@@ -88,7 +113,7 @@ export const SessionSidebar = memo(function SessionSidebar({
       else projects.set(path, [session]);
     }
     return { projects, ungrouped };
-  }, [query, sessions]);
+  }, [query, sessions, fullMatches]);
 
   const runtimeLabel = directChannels?.find(channel => channel.id === directChannelId)?.name
     || environmentDisplayName(environmentId, environmentLabels);
@@ -168,7 +193,10 @@ export const SessionSidebar = memo(function SessionSidebar({
           </details>)}
           {(ungrouped.length > 0 || !projects.size) && <h2>{t('聊天', 'Chats')}</h2>}
           {ungrouped.map(chatRow)}
-          {!projects.size && !ungrouped.length && <p className="empty-list">{query ? t('没有匹配的聊天', 'No matching chats') : t('暂无聊天记录', 'No chats yet')}</p>}
+          {partialSearch && <p className="empty-list" role="status">{t('暂时只能搜索已显示的摘要', 'Only loaded summaries are searchable right now')}</p>}
+          {!projects.size && !ungrouped.length && !partialSearch && <p className="empty-list" role="status">{searching
+            ? t('正在搜索完整标题和预览…', 'Searching full titles and previews…')
+            : query ? t('没有匹配的聊天', 'No matching chats') : t('暂无聊天记录', 'No chats yet')}</p>}
         </nav>}
       </div>
       <AndroidDownloadLink />

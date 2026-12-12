@@ -14,6 +14,8 @@ import {
   THEME_PALETTES,
 } from '../web/src/appearance.js';
 import { PromptChips } from '../web/src/prompt-chips.js';
+import { SessionSidebar } from '../web/src/session-sidebar.js';
+import type { BridgeRequest } from '../web/src/bridge-request-manager.js';
 import { ContextTelemetryControl, WorkspaceSuiteControl } from '../web/src/workbench-suite.js';
 
 function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0d"></head><body><div id="root"></div></body></html>') {
@@ -48,6 +50,52 @@ function installDom(html = '<html><head><meta name="theme-color" content="#0b0b0
     },
   };
 }
+
+test('sidebar supplements local matches, cancels stale searches and leaves legacy lists local', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = installDom();
+  const root = createRoot(env.document.getElementById('root')!);
+  const seen: string[] = [];
+  let slow!: (value: unknown) => void;
+  let stale: AbortSignal | undefined;
+  const request: BridgeRequest = async <T,>(action, payload, options) => {
+    assert.equal(action, 'sessions.list');
+    assert.equal(payload.sidebar, true);
+    seen.push(String(payload.matchText));
+    if (payload.matchText === 'slow') {
+      stale = options?.signal;
+      return await new Promise(resolve => { slow = resolve; }) as T;
+    }
+    return { matchedIds: ['b'] } as T;
+  };
+  const sessions = [{ id: 'a', title: 'Local match' }, { id: 'b', title: 'Long…', sidebarTruncated: true }];
+  const show = (search: string, rows = sessions) => act(async () => {
+    root.render(createElement(SessionSidebar, {
+      open: true, environmentId: 'pc', environmentIds: ['pc'], onlineEnvironmentIds: ['pc'],
+      selectedThreadId: 'a', executionState: 'idle', attention: {}, sessions: rows,
+      searchOpen: true, search, historyRequest: request, onSearchChange() {}, onSearchOpenChange() {},
+      onEnvironmentChange() {}, onNewSession() {}, onClose() {}, onSelect() {},
+    }));
+  });
+  const advance = () => act(async () => { t.mock.timers.tick(210); });
+  const titles = () => [...env.document.querySelectorAll('.session-title')].map(el => el.textContent);
+  try {
+    await show('s'); await show('slow'); await advance();
+    await show('MATCH');
+    assert.equal(stale?.aborted, true);
+    assert.deepEqual(titles(), ['Local match']);
+    await advance();
+    assert.deepEqual(titles(), ['Local match', 'Long…']);
+    await act(async () => { slow({ matchedIds: [] }); });
+    assert.deepEqual(titles(), ['Local match', 'Long…']);
+    await show('other', [{ id: 'c', title: 'Other' }]); await advance();
+    assert.deepEqual(titles(), ['Other']);
+    assert.deepEqual(seen, ['slow', 'match']);
+  } finally {
+    await act(async () => root.unmount());
+    env.cleanup();
+  }
+});
 
 test('direct chat defaults to midnight and mist and remembers explicit palettes', () => {
   const env = installDom();

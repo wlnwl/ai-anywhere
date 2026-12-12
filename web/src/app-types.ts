@@ -8,6 +8,7 @@ export type Session = {
   id: string;
   title: string;
   preview?: string;
+  sidebarTruncated?: boolean;
   cwd?: string;
   updatedAt?: number | string | null;
   status?: string;
