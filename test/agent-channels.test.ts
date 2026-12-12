@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -37,6 +38,59 @@ test('channel store encrypts credentials, survives reload and keeps public proje
   assert.deepEqual(new AgentChannels(file).list(), []);
   writeFileSync(file + '.key', Buffer.alloc(32));
   assert.throws(() => new AgentChannels(file), /store_unreadable/);
+});
+
+test('channel replacement recovers from Windows sharing conflicts and commits only after a successful rename', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'channel-replace-'));
+  const file = join(dir, 'channels.json');
+  const store = new AgentChannels(file);
+  const original = store.save(input);
+  const rename = fs.renameSync;
+  let attempts = 0;
+  const failures = ['EPERM', 'EBUSY'];
+  const mock = t.mock.method(fs, 'renameSync', (src: fs.PathLike, dst: fs.PathLike) => {
+    if (dst === file) {
+      attempts++;
+      const code = failures.shift();
+      if (code) throw Object.assign(new Error('locked ' + file), { code });
+    }
+    rename(src, dst);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const edit = () => store.save({ id: original.id, name: 'Updated' });
+  if (process.platform === 'win32') {
+    const updated = edit();
+    assert.equal(attempts, 3);
+    assert.equal(updated.id, original.id);
+    assert.deepEqual(new AgentChannels(file).list(), [updated]);
+    failures.push(...Array(5).fill('EPERM'));
+    attempts = 0;
+    assert.throws(() => store.remove(original.id), { message: 'agent_channel_store_write_failed' });
+    assert.equal(attempts, 5, 'a persistent lock must not retry indefinitely');
+    assert.deepEqual(store.list(), [updated]);
+    assert.deepEqual(new AgentChannels(file).list(), [updated]);
+  } else {
+    assert.throws(edit, { message: 'agent_channel_store_write_failed' });
+    assert.equal(attempts, 1);
+    assert.deepEqual(store.list(), [original]);
+  }
+  const saved = store.list();
+  attempts = 0;
+  failures.splice(0, failures.length, 'EACCES');
+  assert.throws(() => store.remove(original.id), { message: 'agent_channel_store_write_failed' });
+  assert.equal(attempts, 1);
+  assert.deepEqual(store.list(), saved);
+  assert.deepEqual(new AgentChannels(file).list(), saved);
+  assert.deepEqual(readdirSync(dir).sort(), ['channels.json', 'channels.json.key']);
+  const invalidDirectory = new AgentChannels(join(file, 'channels.json'));
+  assert.throws(() => invalidDirectory.save(input), { message: 'agent_channel_store_write_failed' });
+  assert.deepEqual(invalidDirectory.list(), []);
 });
 
 test('operator controls allowed HTTPS origins and changing the credential target requires a new key', async () => {

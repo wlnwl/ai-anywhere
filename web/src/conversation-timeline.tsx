@@ -2,6 +2,7 @@ import {
   Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type RefObject, type UIEventHandler,
 } from 'react';
 import {
+  progressCards,
   resolveTimelineAttachment,
   type KnownAttachment,
   type TimelineItem,
@@ -108,7 +109,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
     item.kind === 'user' && (!item.transient || item.completedAt)
       ? (item.questionReplies || []).map((reply) => [reply.questionItemId, reply.answer] as const) : []
   )), ...Object.entries(resolvedQuestionAnswers || {})]), [timeline, resolvedQuestionAnswers]);
-  const resolvedItems = useMemo(() => timeline.map((item) => {
+  const resolvedItems = useMemo(() => timeline.flatMap(progressCards).map((item) => {
     const attachment = resolveTimelineAttachment(item, threadId, knownAttachments, environmentId);
     return {
       attachment,

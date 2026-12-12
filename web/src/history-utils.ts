@@ -83,6 +83,8 @@ export type TimelineItem = {
   fileChanges?: TurnFileProgress;
   // Keep message boundaries when a process block spans history pages.
   progressParts?: { text: string; completedAt?: number | string | null }[];
+  /** Display boundaries only. History matching and live updates still use one complete progress item. */
+  progressPageLengths?: number[];
 };
 export type KnownAttachment = ImageAttachment & { savedAt: number };
 
@@ -407,7 +409,7 @@ export function mergeHistorySnapshot(
         || previous.kind !== 'progress'
         || previous.attachment || previous.visualization
         || previous.historyTurnId !== hydrated.historyTurnId) continue;
-      if (hydrated.text.startsWith(previous.text)) return { ...hydrated, id: previous.id };
+      if (hydrated.text.startsWith(previous.text)) return { ...hydrated, id: previous.id, progressPageLengths: previous.progressPageLengths };
       if (options.partial) {
         if (previous.text.includes(hydrated.text)) return { ...previous, ...hydrated, id: previous.id, text: previous.text, progressParts: previous.progressParts };
         const paragraphs = previous.text.split('\n\n');
@@ -416,7 +418,7 @@ export function mergeHistorySnapshot(
           if (overlap && hydrated.text.startsWith(`${overlap}\n\n`)) {
             const combined = prependHistoryPage([previous], [hydrated]);
             const text = previous.text + hydrated.text.slice(overlap.length);
-            return { ...hydrated, id: previous.id, text,
+            return { ...hydrated, id: previous.id, text, progressPageLengths: previous.progressPageLengths,
               progressParts: combined.length === 1 && combined[0].text === text ? combined[0].progressParts : undefined };
           }
         }
@@ -570,7 +572,7 @@ function samePersistedMessage(previous: TimelineItem, next: TimelineItem) {
     && previous.historyTurnId === next.historyTurnId);
 }
 
-export function prependHistoryPage(older: TimelineItem[], current: TimelineItem[]) {
+export function prependHistoryPage(older: TimelineItem[], current: TimelineItem[], options: { preserveProgressCards?: boolean } = {}) {
   if (!older.length) return current;
   const ids = new Set(current.map((item) => item.id));
   const crossSourceMatches = matchCrossSourceMessages(current, older);
@@ -608,19 +610,41 @@ export function prependHistoryPage(older: TimelineItem[], current: TimelineItem[
     if (end === start + 1 && first.item === first.owner) result.push(first.owner);
     else {
       const group = ordered.slice(start, end);
-      // Keep the existing DOM node so paragraph-based scroll anchoring still
-      // finds the text the user was reading after earlier paragraphs arrive.
-      const owner = group.find((entry) => ids.has(entry.owner.id))?.owner || first.owner;
+      const existing = group.findIndex((entry) => ids.has(entry.owner.id));
+      const owner = group[existing]?.owner ?? first.owner;
       const text = group.map(({ item }) => item.text).join('\n\n');
       const completedAt = group.at(-1)!.item.completedAt;
+      // Prepending inside an open <details> would move its heading even with
+      // perfect paragraph anchoring. Put the new prefix above the existing card.
+      let progressPageLengths = owner.progressPageLengths;
+      if (existing > 0 && options.preserveProgressCards) {
+        const prefix = group.slice(0, existing).map(({ item }) => item.text).join('\n\n');
+        const retained = text.startsWith(owner.text, prefix.length + 2) ? progressPageLengths : undefined;
+        progressPageLengths = [prefix.length, ...(retained ?? [])];
+      } else if (progressPageLengths && !text.startsWith(owner.text)) {
+        progressPageLengths = undefined;
+      }
       result.push(owner.text === text && owner.completedAt === completedAt ? owner : {
-        ...owner, text, completedAt,
+        ...owner, text, completedAt, progressPageLengths,
         progressParts: group.map(({ item }) => ({ text: item.text, completedAt: item.completedAt })),
       });
     }
     start = end;
   }
   return result;
+}
+
+export function progressCards(item: TimelineItem): TimelineItem | TimelineItem[] {
+  const lengths = item.progressPageLengths;
+  if (!lengths?.length || !plainProgress(item)) return item;
+  let start = 0;
+  // Number from the newest end so another prepend keeps every existing React key.
+  const cards = lengths.map((length, index) => {
+    const text = item.text.slice(start, start + length);
+    start += length + 2;
+    return { ...item, id: item.id + ':earlier:' + (lengths.length - index), text };
+  });
+  return [...cards, { ...item, text: item.text.slice(start) }];
 }
 
 function plainProgress(item: TimelineItem) {

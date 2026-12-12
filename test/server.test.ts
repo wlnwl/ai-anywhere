@@ -791,7 +791,7 @@ test('cloud BotArk discovers accounts, isolates desktop history and sends throug
 
 test('native BotArk channels on Windows and test-transit keep separate identities, credentials, ownership and failures', { timeout: 15_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'two-botark-nodes-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }));
   const env = {
     BRIDGE_BOTARK_NATIVE_URL: 'http://127.0.0.1:19473', BRIDGE_BOTARK_NATIVE_TOKEN_FILE: join(dir, 'cloud-key'),
     BRIDGE_BOTARK_WINDOWS_NATIVE_URL: 'http://localhost:19474', BRIDGE_BOTARK_WINDOWS_NATIVE_TOKEN_FILE: join(dir, 'windows-key'),
@@ -858,30 +858,36 @@ test('native BotArk channels on Windows and test-transit keep separate identitie
   }
   assert.deepEqual(requests, []);
   assert.equal((await rpc(owner, 'agent.botark.refresh', { node: 'windows' })).data.bots[0].accountName, 'windows account');
-  const [cloud, win] = await Promise.all([rpc(owner, 'agent.botark.import', selected), rpc(owner, 'agent.botark.import', { ...selected, node: 'windows' })]);
-  assert.equal(cloud.data.channel.id, oldCloud.id);
-  assert.equal(cloud.data.channel.botArkNode, 'cloud');
-  assert.equal(win.data.channel.botArkNode, 'windows');
-  assert.notEqual(win.data.channel.id, oldCloud.id);
+  async function importChannel(bot: typeof selected & { node?: string }) {
+    const response = await rpc(owner, 'agent.botark.import', bot);
+    assert.equal(response.ok, true, 'Import ' + (bot.node ?? 'cloud') + '/' + bot.platform + ' failed: ' + response.error);
+    assert.ok(response.data?.channel?.id, 'Missing channel for ' + bot.platform);
+    return response.data.channel;
+  }
+  const [cloud, win] = await Promise.all([importChannel(selected), importChannel({ ...selected, node: 'windows' })]);
+  assert.equal(cloud.id, oldCloud.id);
+  assert.equal(cloud.botArkNode, 'cloud');
+  assert.equal(win.botArkNode, 'windows');
+  assert.notEqual(win.id, oldCloud.id);
   const reloaded = new AgentChannels(file, { fetch: fetcher });
   assert.deepEqual(reloaded.list().map(c => c.botArkNode).sort(), ['cloud', 'windows']);
-  assert.equal((await rpc(owner, 'agent.botark.import', { ...selected, node: 'windows' })).data.channel.id, win.data.channel.id);
+  assert.equal((await importChannel({ ...selected, node: 'windows' })).id, win.id);
   const catalog = (await rpc(member, 'collab.list')).data.agentCatalog;
-  assert.ok(catalog.find((r: {id: string}) => r.id === win.data.channel.id).aliases.includes('Dot · DESKTOP-ROOM'));
-  assert.equal((await rpc(member, 'agent.test', { id: win.data.channel.id })).error, 'account_forbidden');
-  await Promise.all([reloaded.test(oldCloud.id), reloaded.test(win.data.channel.id)]);
+  assert.ok(catalog.find((r: {id: string}) => r.id === win.id).aliases.includes('Dot · DESKTOP-ROOM'));
+  assert.equal((await rpc(member, 'agent.test', { id: win.id })).error, 'account_forbidden');
+  await Promise.all([reloaded.test(oldCloud.id), reloaded.test(win.id)]);
   assert.deepEqual(requests.slice(-2).sort(), ['cloud/v1/turns', 'windows/v1/turns']);
   assert.deepEqual(turns.slice(-2).sort(), ['cloud/dot', 'windows/dot']);
   const windowsCue = { ...cue, node: 'windows' };
   assert.equal((await rpc(member, 'agent.botark.import', windowsCue)).error, 'account_forbidden');
   assert.equal((await rpc(owner, 'agent.botark.import', { ...cue, node:'cloud' })).error, 'botark_unknown_bot');
   assert.equal((await rpc(owner, 'agent.botark.import', { ...windowsCue, accountId:'unknown' })).error, 'botark_unknown_bot');
-  const cueChannel = (await rpc(owner, 'agent.botark.import', windowsCue)).data.channel;
-  const museChannel = (await rpc(owner, 'agent.botark.import', { ...muse, node:'windows' })).data.channel;
+  const cueChannel = await importChannel(windowsCue);
+  const museChannel = await importChannel({ ...muse, node: 'windows' });
   assert.equal(cueChannel.provider, 'botark-cue');
   assert.equal(museChannel.provider, 'botark-muse');
-  assert.equal(new Set([win.data.channel.id, cueChannel.id, museChannel.id]).size, 3);
-  assert.equal((await rpc(owner, 'agent.botark.import', windowsCue)).data.channel.id, cueChannel.id);
+  assert.equal(new Set([win.id, cueChannel.id, museChannel.id]).size, 3);
+  assert.equal((await importChannel(windowsCue)).id, cueChannel.id);
   const persisted = new AgentChannels(file, { fetch: fetcher });
   await persisted.test(cueChannel.id);
   await persisted.test(museChannel.id);
@@ -889,7 +895,7 @@ test('native BotArk channels on Windows and test-transit keep separate identitie
   windowsOffline = true;
   const count = requests.length;
   assert.equal((await rpc(owner, 'agent.botark.refresh', { node: 'windows' })).error, 'botark_cloud_unreachable');
-  assert.equal((await rpc(owner, 'agent.test', { id: win.data.channel.id })).error, 'botark_cloud_unreachable');
+  assert.equal((await rpc(owner, 'agent.test', { id: win.id })).error, 'botark_cloud_unreachable');
   assert.deepEqual(requests.slice(count), ['windows/v1/assistants', 'windows/v1/turns']);
   assert.equal((await rpc(owner, 'agent.botark.refresh')).data.bots[0].accountName, 'cloud account');
   assert.equal((await rpc(owner, 'agent.test', { id: oldCloud.id })).ok, true);
@@ -899,10 +905,10 @@ test('native BotArk channels on Windows and test-transit keep separate identitie
   assert.equal(requests.length, attempted);
   delete process.env.BRIDGE_BOTARK_WINDOWS_NATIVE_URL;
   delete process.env.BRIDGE_BOTARK_WINDOWS_NATIVE_TOKEN_FILE;
-  assert.equal((await rpc(owner, 'agent.test', { id: win.data.channel.id })).error, 'botark_node_unavailable');
+  assert.equal((await rpc(owner, 'agent.test', { id: win.id })).error, 'botark_node_unavailable');
   assert.equal((await rpc(owner, 'agent.botark.refresh', { node: 'windows' })).error, 'botark_node_unavailable');
   assert.equal(requests.length, attempted);
-  assert.equal((await rpc(owner, 'collab.list')).data.channels.find((c: {id:string}) => c.id === win.data.channel.id).enabled, false);
+  assert.equal((await rpc(owner, 'collab.list')).data.channels.find((c: {id:string}) => c.id === win.id).enabled, false);
   process.env.BRIDGE_BOTARK_WINDOWS_NATIVE_URL = env.BRIDGE_BOTARK_WINDOWS_NATIVE_URL;
   process.env.BRIDGE_BOTARK_WINDOWS_NATIVE_TOKEN_FILE = env.BRIDGE_BOTARK_WINDOWS_NATIVE_TOKEN_FILE;
   delete process.env.BRIDGE_BOTARK_NATIVE_URL;

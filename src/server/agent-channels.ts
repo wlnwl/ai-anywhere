@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DOT_MAX_TEXT_LENGTH, DotBridge } from '../connector/dot-bridge.js';
 import { agentProviders, botArkPlatform, botArkProviders, isAgentProvider, isBotArkProvider, supportsDirectApiChat, type AgentProvider } from '../shared/agent-providers.js';
@@ -8,6 +8,7 @@ import { botArkMode, botArkNodes, botArkTurnTimeout, nativeBotArkAssistants, req
 import { runBotArkAgent } from '../connector/botark.js';
 import { botSelectionIssue } from '../shared/project-bots.js';
 import { channelBotModels } from './channel-bot-models.js';
+import { replaceFileSync } from './replace-file.js';
 import type { CollabAssignment } from '../shared/collaboration.js';
 
 export type { AgentProvider } from '../shared/agent-providers.js';
@@ -223,26 +224,31 @@ export class AgentChannels {
 
   private persist(next: StoredChannel[], desktop = this.desktop) {
     if (this.filePath) {
-      mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-      if (!this.key) {
-        const path = this.filePath + '.key';
-        if (!existsSync(path)) writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' });
-        this.key = readFileSync(path);
-      }
-      const encrypt = (value: unknown) => {
-        const iv = randomBytes(12);
-        const cipher = createCipheriv('aes-256-gcm', this.key!, iv);
-        const data = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
-        return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
-      };
-      const tmp = this.filePath + '.' + randomUUID() + '.tmp';
-      try {
-        writeFileSync(tmp, JSON.stringify({ version: 1, ...encrypt(next), ...(desktop && { botArk: encrypt(desktop) }) }), { mode: 0o600, flag: 'wx' });
-        renameSync(tmp, this.filePath);
-      } finally { rmSync(tmp, { force: true }); }
+      try { this.writeStore(this.filePath, next, desktop); }
+      catch (cause) { throw new Error('agent_channel_store_write_failed', { cause }); }
     }
     this.channels = next;
     this.desktop = desktop;
+  }
+
+  private writeStore(filePath: string, next: StoredChannel[], desktop: typeof this.desktop) {
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    if (!this.key) {
+      const path = filePath + '.key';
+      if (!existsSync(path)) writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' });
+      this.key = readFileSync(path);
+    }
+    const encrypt = (value: unknown) => {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', this.key!, iv);
+      const data = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+      return { iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
+    };
+    const tmp = filePath + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(tmp, JSON.stringify({ version: 1, ...encrypt(next), ...(desktop && { botArk: encrypt(desktop) }) }), { mode: 0o600, flag: 'wx' });
+      replaceFileSync(tmp, filePath);
+    } finally { rmSync(tmp, { force: true }); }
   }
 
   async test(id: string, signal?: AbortSignal) {

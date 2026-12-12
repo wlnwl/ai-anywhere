@@ -1513,8 +1513,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         return;
       }
       const prepend = (earlier: TimelineItem[]) => {
-        if (messageListRef.current && !viewport.following) viewport.capture(messageListRef.current);
-        setTimeline((current) => prependHistoryPage(earlier, current));
+        const reading = !viewport.following;
+        if (messageListRef.current && reading) viewport.capture(messageListRef.current);
+        setTimeline((current) => prependHistoryPage(earlier, current, { preserveProgressCards: reading }));
       };
       if (cursor) prepend(items);
       else if (read) {

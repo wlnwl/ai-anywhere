@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { CollabProject } from '../../src/shared/collaboration';
 import { agentProviders, botArkProviders, isBotArkProvider, type BotArkPlatform } from '../../src/shared/agent-providers';
-import { botArkNodeName, channelDisplayName, historicalChannel, type BotArkMode, type BotArkNode, type BotArkNodes, type Channel } from './agent-channels';
+import { botArkNodeName, channelDisplayName, channelWriteError, historicalChannel, type BotArkMode, type BotArkNode, type BotArkNodes, type Channel } from './agent-channels';
 import { t } from './i18n';
 
 type Bot = { id: string; accountId: string; name: string; accountName: string; platform: BotArkPlatform; status: string };
@@ -10,6 +10,7 @@ type Props = { project?: CollabProject; channels: Channel[]; mode: BotArkMode; n
   request<T>(action: string, payload: Record<string, unknown>): Promise<T> };
 
 const errors: Record<string, string> = {
+  agent_channel_store_write_failed: channelWriteError,
   botark_pairing_required: t('请先用 BotArk 移动同步链接配对桌面。', 'Pair the desktop with its BotArk Mobile Sync link first.'),
   botark_invalid_pairing: t('请粘贴 BotArk 移动同步中的完整配对链接。', 'Paste the full link from BotArk Mobile Sync.'),
   botark_desktop_unreachable: t('中继无法连接 BotArk 桌面，请检查移动同步和中继到这台电脑的连接。', 'The relay cannot reach BotArk Desktop. Check Mobile Sync and the connection from the relay.'),

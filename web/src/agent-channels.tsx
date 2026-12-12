@@ -10,6 +10,7 @@ export type Channel = {
 export type BotArkMode = 'cloud' | 'desktop';
 export type BotArkNode = 'windows' | 'cloud';
 export type BotArkNodes = Partial<Record<BotArkNode, string>>;
+export const channelWriteError = t('未能保存通道配置。请检查中继上的文件占用和写入权限后重试。', 'Could not save the channel. Check file locks and write permissions on the relay, then retry.');
 export function botArkNodeName(node: BotArkNode, nodes?: BotArkNodes) {
   return nodes?.[node] || (node === 'windows' ? t('Windows 本机', 'Windows PC') : t('云端', 'Cloud'));
 }
@@ -59,6 +60,7 @@ export function AgentChannelsPanel({ channels, project, request, online, refresh
       const code = e instanceof Error ? e.message : String(e);
       setError(code === 'agent_channel_in_use' ? t('请先移出使用此通道的项目，并处理排队中的任务。', 'Remove this channel from its projects and resolve queued tasks first.')
         : code === 'agent_channel_busy' ? t('通道正在执行任务或测试。', 'The channel is running a task or test.')
+        : code === 'agent_channel_store_write_failed' ? channelWriteError
         : code === 'invalid_agent_models' ? t('模型 ID 必须唯一，每个通道最多 100 个。', 'Use unique model IDs, up to 100 per channel.')
         : code === 'invalid_agent_model_efforts' ? t('每个模型最多支持 16 个不同档位。档位 ID 可用字母、数字、下划线或连字符。', 'Use up to 16 unique effort IDs per model, using letters, digits, underscores or hyphens.')
         : code === 'agent_api_origin_not_allowed' ? t('此 API 地址需要中继管理员加入 BRIDGE_AGENT_API_ORIGINS。', 'Ask the relay operator to add this API origin to BRIDGE_AGENT_API_ORIGINS.')

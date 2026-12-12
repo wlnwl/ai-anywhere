@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { historyItems, mergeHistorySnapshot, prependHistoryPage, type TimelineItem } from '../web/src/history-utils.js';
+import { historyItems, mergeHistorySnapshot, prependHistoryPage, progressCards, type TimelineItem } from '../web/src/history-utils.js';
 
 const base = 1_800_000_000_000;
 function page(id: string, parts: [string, number][], turnId = 'turn') {
@@ -27,6 +27,34 @@ test('overlapping progress pages coalesce once, preserve Markdown and retain the
   assert.equal(polled[0].text, `${result[0].text}\n\n验证通过`);
   assert.equal(polled[0].progressParts?.length, 4);
   assert.equal(prependHistoryPage(older, polled)[0], polled[0]);
+});
+
+test('scrolling up keeps existing progress headings, paragraphs and collapse keys across repeated pages and live polls', () => {
+  const reading = { preserveProgressCards: true };
+  const code = '说明\n\n```ts\nconst n = 1;\n\nconsole.log(n);\n```';
+  const current = page('latest', [['检查中', 30]]);
+  const middle = page('middle', [[code, 20], ['检查中', 30]]);
+  const older = page('older', [['检查中', 10], [code, 20]]);
+  const view = (items: TimelineItem[]) => items.flatMap(progressCards).map(({ id, text }) => ({ id, text }));
+  const merged = prependHistoryPage(middle, current, reading);
+  assert.equal(merged.length, 1, 'one logical progress item');
+  assert.deepEqual(view(merged).slice(1), view(current));
+  const all = prependHistoryPage(older, merged, reading);
+  const visible = view(all);
+  assert.deepEqual(visible.map(row => row.text), ['检查中', code, '检查中']);
+  assert.deepEqual(visible.slice(1), view(merged));
+  assert.equal(new Set(visible.map(row => row.id)).size, 3);
+  assert.equal(prependHistoryPage(older, all, reading)[0], all[0]);
+  const poll = page('poll', [['检查中', 30], ['新进度', 40]]);
+  const partial = mergeHistorySnapshot(all, poll, new Set(['turn']), { partial: true });
+  const full = page('full', [['检查中', 10], [code, 20], ['检查中', 30], ['新进度', 40]]);
+  assert.deepEqual(view(partial), [...visible.slice(0, 2), { id: current[0].id, text: '检查中\n\n新进度' }]);
+  assert.deepEqual(view(mergeHistorySnapshot(all, full, new Set(['turn']))), view(partial));
+  const overlap = page('overlap', [['之前', 5], ['检查中', 10], ['新进度', 40]]);
+  const both = view(prependHistoryPage(overlap, all, reading));
+  assert.equal(both[0].text, '之前');
+  assert.deepEqual(both.slice(1), view(partial), 'the same page can add both an older prefix and a newer tail');
+  assert.equal(view(prependHistoryPage(middle, current)).length, 1, 'initial fill groups progress normally');
 });
 
 test('older pages overlapping a longer live tail stay chronological across turns', () => {
