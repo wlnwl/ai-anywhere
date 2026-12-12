@@ -103,7 +103,7 @@ export async function readRolloutPermissionSnapshot(filePath: string) {
   try {
     const end = (await handle.stat()).size;
     const start = Math.max(0, end - 1024 * 1024);
-    const { rows } = await readCompleteRows(handle, start, end, start > 0);
+    const { rows } = await readCompleteRows(handle, start, end, start > 0, 'settings');
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
       const settings = row.type === 'turn_context' ? row.payload
@@ -557,7 +557,7 @@ async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: numb
 }
 
 async function readCompleteRows(
-  handle: FileHandle, start: number, end: number, dropLeadingPartial: boolean,
+  handle: FileHandle, start: number, end: number, dropLeadingPartial: boolean, only?: 'settings',
 ): Promise<CompleteRows> {
   const length = Math.max(0, end - start);
   if (!length) return { rows: [], parsedOffset: start, firstCompleteOffset: start };
@@ -569,7 +569,7 @@ async function readCompleteRows(
   if (dropLeadingPartial) {
     const firstNewline = data.indexOf(0x0a);
     if (firstNewline < 0) return { rows: [], parsedOffset: start, firstCompleteOffset: end };
-    recoveredRows.push(...recoverGeneratedImageRows(data.subarray(0, firstNewline).toString('utf8')));
+    if (!only) recoveredRows.push(...recoverGeneratedImageRows(data.subarray(0, firstNewline).toString('utf8')));
     begin = firstNewline + 1;
   }
   const firstCompleteOffset = start + begin;
@@ -578,8 +578,13 @@ async function readCompleteRows(
     return { rows: recoveredRows, parsedOffset: firstCompleteOffset, firstCompleteOffset,
       recoveredLeadingRow: recoveredRows.length > 0 };
   }
-  const rows = recoveredRows.concat(data.subarray(begin, lastNewline + 1).toString('utf8')
-    .split('\n').filter(Boolean).map(parseRow).filter((row): row is RolloutRow => Boolean(row)));
+  // Older sessions may have no service tier. Skip unrelated tool output during
+  // the reverse scan, but keep JSON-escaped event names for the normal parser.
+  const lines = data.subarray(begin, lastNewline + 1).toString('utf8').split('\n');
+  const selected = only ? lines.filter(line =>
+    line.includes('turn_context') || line.includes('thread_settings_applied') || line.includes('\\u')
+  ) : lines.filter(Boolean);
+  const rows = recoveredRows.concat(selected.map(parseRow).filter((row): row is RolloutRow => Boolean(row)));
   return { rows, parsedOffset: start + lastNewline + 1, firstCompleteOffset,
     recoveredLeadingRow: recoveredRows.length > 0 };
 }
@@ -730,7 +735,7 @@ async function findLatestModelSettingsBefore(
   while (cursor > 0) {
     const start = Math.max(0, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
     const readEnd = Math.min(endOffset, cursor + PLAN_SCAN_OVERLAP_BYTES);
-    const window = await readCompleteRows(handle, start, readEnd, start > 0);
+    const window = await readCompleteRows(handle, start, readEnd, start > 0, 'settings');
     for (let index = window.rows.length - 1; index >= 0; index -= 1) {
       const rowSettings = modelSettingsFromRow(window.rows[index]);
       if (!rowSettings) continue;
@@ -751,7 +756,7 @@ async function findLatestPermissionModeBefore(
   while (cursor > 0) {
     const start = Math.max(0, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
     const readEnd = Math.min(endOffset, cursor + PLAN_SCAN_OVERLAP_BYTES);
-    const window = await readCompleteRows(handle, start, readEnd, start > 0);
+    const window = await readCompleteRows(handle, start, readEnd, start > 0, 'settings');
     for (let index = window.rows.length - 1; index >= 0; index -= 1) {
       const mode = permissionModeFromRow(window.rows[index]);
       if (mode) return mode;

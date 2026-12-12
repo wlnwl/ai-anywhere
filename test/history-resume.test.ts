@@ -100,6 +100,30 @@ test('partial refresh preserves deliberately repeated text and orders omitted me
   assert.deepEqual(partial(merged, [row('new-d', 'same', 4)]), merged);
 });
 
+test('a moving tail restores separate gaps and keeps the missing final rows ahead of a new answer', () => {
+  const saved = [
+    row('input', 'start', 1, { kind: 'user' }), row('a', 'same', 2),
+    row('image', '', 3, { attachment: { path: '/preview.png', name: 'preview' } }),
+    row('b', 'same', 4), row('c', 'same', 5), row('last', 'old answer', 6),
+  ];
+  const latest = [row('tail:0', 'same', 2), row('tail:1', 'same', 5), row('tail:2', 'new answer', 7)];
+  const merged = partial(saved, latest);
+  assert.deepEqual(merged.map(item => item.id), [...saved.map(item => item.id), 'tail:2']);
+  assert.equal(merged[2], saved[2]);
+  assert.deepEqual(partial(merged, latest), merged);
+});
+
+test('restoring a long omitted prefix does not repeatedly search all previous row IDs', () => {
+  let reads = 0;
+  const saved = Array.from({ length: 250 }, (_, i) => ({
+    ...row('saved-' + i, 'report ' + i, i),
+    get id() { reads++; return 'saved-' + i; },
+  }));
+  const merged = partial(saved, [row('tail:0', 'report 249', 249), row('tail:1', 'next', 250)]);
+  assert.ok(reads < 30 * saved.length, 'a shared successor should be located once for the entire prefix');
+  assert.deepEqual(merged.map(item => item.id), [...saved.map(item => item.id), 'tail:1']);
+});
+
 test('cross-source matching requires a unique message, native turn and matching context', () => {
   const summary = row('summary', 'same', 1, { historySource: 'appServer' });
   const live = row('live', 'same', 2, { historySource: 'rollout' });

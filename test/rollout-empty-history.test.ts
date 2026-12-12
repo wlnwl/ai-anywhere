@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { CodexAppServer } from '../src/connector/codex-app-server.js';
-import { readRolloutTail, internals } from '../src/connector/rollout-tail.js';
+import { readRolloutModelSettings, readRolloutPermissionMode, readRolloutTail, internals } from '../src/connector/rollout-tail.js';
 
 const row = (type: string, payload: object) => JSON.stringify({ type, payload }) + '\n';
 const message = (text: string) => row('response_item', { type: 'message', role: 'assistant',
@@ -16,6 +16,25 @@ async function fixture(t: test.TestContext) {
   t.after(async () => { internals.rolloutCache.delete(filePath); await rm(directory, { recursive: true, force: true }); });
   return filePath;
 }
+
+test('settings scans skip tool bodies but retain escaped and split records, ignoring an incomplete tail', async t => {
+  const filePath = await fixture(t);
+  const old = row('turn_context', { model: 'old', service_tier: 'fast' }).replace('turn_context', 'turn_\\u0063ontext');
+  const next = row('event_msg', { type: 'thread_settings_applied', thread_settings: {
+    model: 'new', reasoning_effort: 'high', approval_policy: 'on-request',
+  } }).replace('thread_settings_applied', 'thread_\\u0073ettings_applied');
+  const tool = row('response_item', { type: 'function_call_output', output: 'unrelated'.repeat(200) });
+  const tail = tool.repeat(2000) + next + message('turn_context') + row('turn_context', { model: 'pending' }).trimEnd();
+  // The first reverse read starts inside the older setting. Its service tier must survive the overlap.
+  const padding = 4 * 1024 * 1024 - Buffer.byteLength(tail) - Buffer.byteLength(old) + 20;
+  await writeFile(filePath, old + '{}'.padEnd(padding - 1) + '\n' + tail);
+  const parsed = t.mock.method(JSON, 'parse');
+  assert.deepEqual(await readRolloutModelSettings(filePath), {
+    model: 'new', reasoningEffort: 'high', serviceTier: 'fast',
+  });
+  assert.equal(await readRolloutPermissionMode(filePath), 'ask');
+  assert.ok(!parsed.mock.calls.some(call => call.arguments[0] === tool.trimEnd()));
+});
 
 test('history and live polling cross a multi-megabyte compaction followed only by tools', async (t) => {
   const filePath = await fixture(t);

@@ -346,18 +346,25 @@ export function mergeHistorySnapshot(
     .filter((item) => item.transient && item.attachment)
     .map((item) => [messageContentIdentity(item), item.attachment]));
   const crossSourceMatches = matchCrossSourceMessages(current, latest);
-  const optimisticUserMatches = matchOptimisticUsers(current, latest, crossSourceMatches);
-  const matchedOptimisticUserIds = new Set([...optimisticUserMatches.values()].map(item => item.id));
   const persistedIdentities = new Map<string, TimelineItem[]>();
+  const byMessage = new Map<string, TimelineItem[]>();
   const claimedIds = new Set<string>();
-  const occupiedIds = new Set([...current, ...latest].map((item) => item.id));
+  const currentIds = new Set(current.map(item => item.id));
+  const occupiedIds = new Set([...currentIds, ...latest.map(item => item.id)]);
   for (const item of current) {
+    if (item.transient) continue;
+    const key = messageIdentity(item);
+    const candidates = byMessage.get(key);
+    if (candidates) candidates.push(item);
+    else byMessage.set(key, [item]);
     const identity = persistedSnapshotIdentity(item);
     if (!identity) continue;
     const matches = persistedIdentities.get(identity) || [];
     matches.push(item);
     persistedIdentities.set(identity, matches);
   }
+  const optimisticUserMatches = matchOptimisticUsers(current, latest, crossSourceMatches, byMessage);
+  const matchedOptimisticUserIds = new Set([...optimisticUserMatches.values()].map(item => item.id));
   const hydratedLatest = latest.map((item, index) => {
     // Rollout offsets and live-tail indexes change on each read. Keep the DOM
     // identity of the same persisted message, including its loaded image.
@@ -367,7 +374,8 @@ export function mergeHistorySnapshot(
     const crossSource = crossSourceMatches.get(index);
     if (!persisted && crossSource && !claimedIds.has(crossSource.id)) persisted = crossSource;
     if (!persisted && options.partial) {
-      persisted = current.find((previous) => !claimedIds.has(previous.id) && samePersistedMessage(previous, item));
+      persisted = byMessage.get(messageIdentity(item))?.find(previous =>
+        !claimedIds.has(previous.id) && samePersistedMessage(previous, item));
     }
     if (persisted) claimedIds.add(persisted.id);
     const retainedFileChanges = item.historyTurnId
@@ -375,7 +383,7 @@ export function mergeHistorySnapshot(
       : undefined;
     let id = optimisticUserMatches.get(index)?.id || persisted?.id || item.id;
     if (options.partial && !persisted && !optimisticUserMatches.has(index)
-      && current.some((previous) => previous.id === id && !compactions.matched.has(id))) {
+      && currentIds.has(id) && !compactions.matched.has(id)) {
       // Tail indexes are positions in a moving window, not message identities.
       const base = id;
       let suffix = 1;
@@ -487,47 +495,60 @@ export function mergeHistorySnapshot(
     && !carriedProgressIds.has(item.id)
     && !duplicateFinalProgressIds.has(item.id)
     && !coveredTransientProgressIds.has(item.id)
-    && !(persistedSnapshotIdentity(item) && persistedSnapshotItems.has(persistedSnapshotIdentity(item)))
+    && !persistedSnapshotItems.has(persistedSnapshotIdentity(item))
     && !(item.historyTurnId && latestTurnIds.has(item.historyTurnId) && !item.transient)
     && !(introducesNewTurn && !options.preserveLiveReplies && item.transient && item.kind === 'assistant')
     && !(item.transient && (item.kind === 'user'
       ? matchedOptimisticUserIds.has(item.id) : persistedItems.has(messageIdentity(item))))
   );
-  const retained = current.filter(keep);
-  const insertionIndex = firstMatch < 0
-    ? retained.length
-    : current.slice(0, firstMatch).filter(keep).length;
-  const result = [
-    ...retained.slice(0, insertionIndex),
-    ...mergedLatest,
-    ...retained.slice(insertionIndex),
-  ];
+  let result: TimelineItem[] = [];
+  for (const [index, item] of current.entries()) {
+    if (index === firstMatch) result.push(...mergedLatest);
+    if (keep(item)) result.push(item);
+  }
+  if (firstMatch < 0) result.push(...mergedLatest);
   if (!options.partial) return result;
-  // A bounded tail is additive evidence. Missing rows are not deletions: a
-  // long-running turn can scroll its input, images and earlier replies out of it.
-  const omitted = current.filter((item) => !item.transient && !keep(item)
-    && !compactions.matched.has(item.id)
-    && !hydratedLatest.some((next) => next.id === item.id || samePersistedMessage(item, next)
-      || (item.kind === 'progress' && next.kind === 'progress' && !item.attachment && !item.visualization
-        && !next.attachment && !next.visualization
-        && item.historyTurnId === next.historyTurnId && next.text.includes(item.text))));
-  for (const item of omitted) {
-    const previousIndex = current.indexOf(item);
-    const successor = current.slice(previousIndex + 1).find((other) => result.some((next) => next.id === other.id));
-    let index = successor ? result.findIndex((next) => next.id === successor.id) : -1;
-    if (index < 0) {
-      const time = timelineTime(item);
-      index = time == null ? -1 : result.findIndex((next) => {
-        const nextTime = timelineTime(next);
-        return nextTime != null && nextTime > time;
-      });
+
+  // A bounded tail can omit whole runs of earlier messages. Anchor each run
+  // to its next surviving row in one pass, even when the tail changed order.
+  const surviving = new Set(result.map(item => item.id));
+  const before = new Map<string, TimelineItem[]>();
+  let gap: TimelineItem[] = [];
+  let predecessorId: string | undefined;
+  for (const item of current) {
+    if (surviving.has(item.id)) {
+      if (gap.length) {
+        before.set(item.id, gap);
+        gap = [];
+      }
+      predecessorId = item.id;
+      continue;
     }
+    if (item.transient || compactions.matched.has(item.id)) continue;
+    if (persistedItems.has(messageIdentity(item)) && hydratedLatest.some(next => samePersistedMessage(item, next))) continue;
+    if (plainProgress(item) && hydratedLatest.some(next => next.kind === 'progress' && !next.attachment
+      && !next.visualization && item.historyTurnId === next.historyTurnId && next.text.includes(item.text))) continue;
+    gap.push(item);
+  }
+  if (before.size) result = result.flatMap(item => {
+    const earlier = before.get(item.id);
+    if (!earlier) return item;
+    before.delete(item.id);
+    return [...earlier, item];
+  });
+  // Only a trailing gap has no successor. Preserve time and predecessor ordering.
+  for (const item of gap) {
+    const time = timelineTime(item);
+    let index = time == null ? -1 : result.findIndex(next => {
+      const nextTime = timelineTime(next);
+      return nextTime != null && nextTime > time;
+    });
     if (index < 0) {
-      const predecessor = current.slice(0, previousIndex).reverse().find((other) => result.some((next) => next.id === other.id));
-      index = predecessor ? result.findIndex((next) => next.id === predecessor.id) + 1
+      index = predecessorId != null ? result.findIndex(next => next.id === predecessorId) + 1
         : Math.max(0, result.findIndex((next) => next.historyTurnId === item.historyTurnId));
     }
     result.splice(index, 0, item);
+    predecessorId = item.id;
   }
   return result;
 }
@@ -637,14 +658,16 @@ function matchCrossSourceMessages(current: TimelineItem[], latest: TimelineItem[
   return matches;
 }
 
-function matchOptimisticUsers(current: TimelineItem[], latest: TimelineItem[], crossSourceMatches: Map<number, TimelineItem>) {
+function matchOptimisticUsers(current: TimelineItem[], latest: TimelineItem[], crossSourceMatches: Map<number, TimelineItem>,
+  byMessage: Map<string, TimelineItem[]>) {
   const matches = new Map<number, TimelineItem>();
   const optimisticUsers = current.filter((item) => item.transient && item.kind === 'user').reverse();
   if (!optimisticUsers.length) return matches;
   // An unchanged poll of an older identical message is not confirmation of a
   // new submission. Reserve rows already represented by persisted history.
   const claimedLatestIndexes = new Set(latest.flatMap((item, index) => (
-    crossSourceMatches.has(index) || current.some(previous => samePersistedMessage(previous, item))
+    item.kind === 'user' && (crossSourceMatches.has(index)
+      || byMessage.get(messageIdentity(item))?.some(previous => samePersistedMessage(previous, item)))
       ? [index] : []
   )));
   for (const optimistic of optimisticUsers) {
