@@ -1504,17 +1504,19 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       && executionVersionRef.current === executionAtRead && !runningRef.current;
     if (!cursor) initialHistoryAttemptRef.current = `${requestVersion}:${connectionEpoch}:${resumeEpoch}`;
     setHistoryLoading(true);
-    if (cursor) setOlderHistoryError(false);
+    setOlderHistoryError(false);
+    let loadingOlder = !!cursor;
     try {
-      const { page, items, hydrateLive } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE, itemsViewRef.current);
+      const { page, items, hydrateLive, fillRecent } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE, itemsViewRef.current);
       if (!current()) {
         if (read) read.pendingLive = false;
         return;
       }
-      if (cursor) {
+      const prepend = (earlier: TimelineItem[]) => {
         if (messageListRef.current && !viewport.following) viewport.capture(messageListRef.current);
-        setTimeline((current) => prependHistoryPage(items, current));
-      }
+        setTimeline((current) => prependHistoryPage(earlier, current));
+      };
+      if (cursor) prepend(items);
       else if (read) {
         if (!changedView) {
           viewport.following = true;
@@ -1560,14 +1562,19 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       }
       rememberQuestionReplies(page.questionReplies);
       setNextCursor(page.nextCursor || null);
-      if (cursor) setOlderHistoryError(false);
       restoredHistoryVersion.current = null;
       setMissingHistory(null);
       setInitialHistoryLoaded(true);
+      loadingOlder = true;
+      await fillRecent(current, (older, batch) => {
+        prepend(batch);
+        rememberQuestionReplies(older.questionReplies);
+        setNextCursor(older.nextCursor || null);
+      });
     } catch (error) {
       if (read) read.pendingLive = false;
       if (current()) {
-        if (cursor) setOlderHistoryError(true);
+        if (loadingOlder) setOlderHistoryError(true);
         else {
           const missing = missingHistorySelection(error, restoredHistoryVersion.current === requestVersion, requestEnvironment, targetThreadId);
           if (missing) {

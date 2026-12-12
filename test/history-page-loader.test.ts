@@ -77,6 +77,61 @@ test('switching views rebuilds overlapping history indexes without replacing the
   assert.equal(restored.at(-1), stream);
 });
 
+test('a progress-only opening immediately exposes the first page and then fills back to a real message', async () => {
+  const calls: unknown[] = [];
+  const request = (async (_action, payload) => {
+    if (payload.mode === 'live') return null;
+    assert.equal(payload.itemsView, 'full');
+    calls.push(payload.cursor);
+    const n = Number(payload.cursor || 0);
+    return {
+      source: 'rolloutPage', nextCursor: String(n + 1),
+      turns: [{ id: 'page-' + n, items: n === 8 ? [{ type: 'userMessage', text: 'goal' }]
+        : n > 0 ? [] : [{ type: 'agentMessage', phase: 'commentary', text: 'working' }] }],
+    };
+  }) as BridgeRequest;
+  const first = await loadHistoryPage(request, 'session', null, 6, 'full');
+  assert.deepEqual(calls, [null]);
+  let timeline = first.items;
+  assert.deepEqual(timeline.map(i => i.text), ['working']);
+  let cursor = first.page.nextCursor;
+  await first.fillRecent(() => true, (page, batch) => {
+    cursor = page.nextCursor;
+    timeline = prependHistoryPage(batch, timeline);
+  });
+  assert.equal(cursor, '9');
+  assert.equal(calls.length, 9);
+  assert.deepEqual(timeline.map(i => i.text), ['goal', 'working']);
+  const manual = await loadHistoryPage(request, 'session', cursor, 6, 'full');
+  await manual.fillRecent(() => true, () => assert.fail('manual paging must not auto-load'));
+  assert.equal(calls.length, 10);
+});
+
+test('backfill stops on selection changes, repeated cursors, errors and the page budget', async () => {
+  for (const mode of ['changed', 'loop', 'error', 'budget', 'other-source', 'has-body']) {
+    let current = true;
+    let reads = 0;
+    const request = (async (_action, payload) => {
+      if (payload.mode === 'live') return null;
+      if (payload.cursor) {
+        reads++;
+        if (mode === 'changed') current = false;
+        if (mode === 'error') throw new Error('page unavailable');
+      }
+      return { source: mode === 'other-source' ? 'appServer' : 'rolloutPage',
+        nextCursor: mode === 'loop' ? 'same' : String(reads + 1),
+        turns: mode === 'has-body' ? summary.turns : [] };
+    }) as BridgeRequest;
+    const first = await loadHistoryPage(request, 'session', null, 6, 'summary');
+    let applied = 0;
+    const done = first.fillRecent(() => current, () => { applied++; });
+    if (mode === 'error') await assert.rejects(done, /page unavailable/);
+    else await done;
+    assert.equal(reads, mode === 'other-source' || mode === 'has-body' ? 0 : mode === 'budget' ? 16 : 1);
+    assert.equal(applied, mode === 'error' || mode === 'changed' ? 0 : reads);
+  }
+});
+
 test('summary seconds and rollout write times merge once on load, polling and pagination', async () => {
   const saved: HistoryPage = { source: 'appServer', turns: [{
     id: 'native-turn', startedAt: 1_792_114_039, completedAt: 1_792_114_047, items: [

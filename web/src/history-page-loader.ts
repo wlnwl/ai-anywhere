@@ -2,18 +2,43 @@ import type { HistoryPage } from './app-types';
 import type { BridgeRequest } from './bridge-request-manager';
 import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, type CodexItemsView, type TimelineItem } from './history-utils';
 
+const MAX_RECENT_BACKFILL_PAGES = 16;
+
+function pageItems(page: HistoryPage) {
+  return attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
+}
+
 export async function loadHistoryPage(
   request: BridgeRequest, threadId: string, cursor: string | null, limit: number, itemsView?: CodexItemsView,
 ) {
   const view = itemsView ? { itemsView } : {};
-  const conversation = request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation', ...view });
+  const readConversation = (cursor: string | null) =>
+    request<HistoryPage>('session.turns.list', { threadId, cursor, limit, mode: 'conversation', ...view });
+  const conversation = readConversation(cursor);
   const live = cursor ? null : request<HistoryPage>(
     'session.turns.list', { threadId, limit: 2, mode: 'live', ...view }, { timeoutMs: 5_000 },
   ).catch(() => null);
   const page = await conversation;
-  const items = attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
+  const items = pageItems(page);
   return {
     page, items,
+    // Show the live tail immediately. Long tool runs can leave the first few
+    // rollout pages with only progress, or empty after summary filtering.
+    async fillRecent(isCurrent: () => boolean, prepend: (page: HistoryPage, items: TimelineItem[]) => void) {
+      if (cursor || page.source !== 'rolloutPage') return;
+      const seen = new Set<string>();
+      let next = page.nextCursor;
+      let batch = items;
+      while (next && seen.size < MAX_RECENT_BACKFILL_PAGES && !seen.has(next)
+        && !batch.some(item => item.kind === 'user' || item.kind === 'assistant') && isCurrent()) {
+        seen.add(next);
+        const older = await readConversation(next);
+        if (!isCurrent()) return;
+        batch = pageItems(older);
+        prepend(older, batch);
+        next = older.nextCursor;
+      }
+    },
     async hydrateLive(isCurrent: () => boolean, apply: (state: HistoryPage, merge: (items: TimelineItem[]) => TimelineItem[]) => void) {
       const snapshot = await live;
       if (!snapshot?.turns.length || !isCurrent()) return;
@@ -31,7 +56,7 @@ export async function loadHistoryPage(
 }
 
 function mergeLiveItems(current: TimelineItem[], snapshot: HistoryPage) {
-  const latest = attachLatestAssistantFileChanges(historyItems(snapshot.turns, snapshot.source), snapshot.turnProgress);
+  const latest = pageItems(snapshot);
   const turnIds = new Set(latest.map((item) => item.historyTurnId).filter((id): id is string => Boolean(id)));
   // A bounded live tail can omit the user's input or a final answer that the
   // summary already has. Retain those messages when adding process details.
