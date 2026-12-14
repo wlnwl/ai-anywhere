@@ -88,7 +88,10 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
     if (!accounts) return fail(503, 'botark_native_not_ready')
     const bot = accounts.find(row => row.botId === turn.botId && row.accountId === turn.accountId && row.platform === turn.platform)
     if (!bot) return fail(409, 'botark_native_account_changed')
-    if (bot.status === 'busy' || active.has(bot.accountId)) return fail(409, 'botark_native_busy')
+    // Muse also reports 'busy' while its gateway reconnects. Only its read-only
+    // session refresh may run in that state, never a chat or a concurrent native turn.
+    const refreshMuse = probe && bot.platform === 'meta-muse'
+    if (active.has(bot.accountId) || (bot.status === 'busy' && !refreshMuse)) return fail(409, 'botark_native_busy')
     if (probe) {
       try {
         const result = await probeNative(bot, {
