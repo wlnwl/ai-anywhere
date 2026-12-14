@@ -9,6 +9,7 @@ import { MessageMarkdown } from './message-markdown';
 import { ComposerBorderBeam } from './composer-border-beam';
 import { useSendPlane } from './send-plane';
 import { MessageReceipt } from './message-receipt';
+import { roomReceiptPhase } from '../../src/shared/receipt-phase';
 import { managedRole, managedVerdict, RoomReplyProgress, RoomThreadReceipt } from './room-reply-progress';
 import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarget } from './room-message-menu';
 import { botArkReplyError } from './botark-reply-error';
@@ -32,6 +33,7 @@ type RoomProps = {
   busy: boolean;
   canApproveRoomTools?: boolean;
   canContinueCourt?: boolean;
+  replyOptions?: Record<string, 'confirm' | 'ready'>;
   viewerId?: string;
   memberName?(id: string): string;
   loadPatch?(taskId: string): Promise<string>;
@@ -113,7 +115,34 @@ function ContinueCourt({ projectId, messageId, dispatchId, requireNote, managed,
   </div>;
 }
 
-function RoomConversation({ project, space, agents, online = true, busy, canApproveRoomTools = false, canContinueCourt = false, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
+function RetryReply({ project, agents, reply, name, targets, commit, disabled, check }: Pick<RoomProps, 'project' | 'agents' | 'commit'> & {
+  reply: CollabProject['tasks'][number]; name: string; targets: string[]; disabled: boolean; check: boolean;
+}) {
+  const [chosen, select] = useState('');
+  const [verified, verify] = useState(false);
+  const [switched, confirm] = useState(false);
+  const alternatives = agents.filter(agent => agent.online && !targets.includes(agent.id) && (!reply.webSearch || agent.webSearch));
+  const current = agents.find(agent => agent.id === (reply.roomBotId ?? reply.targetDeviceId));
+  const target = chosen ? alternatives.find(a => a.id === chosen) : current;
+  return <div className="room-retry">
+    {check && <label><input type="checkbox" checked={verified} onChange={e => verify(e.target.checked)} />
+      {t('已核对原会话，确认可以重试', 'I checked the conversation and can retry safely')}</label>}
+    {alternatives.length > 0 && <select aria-label={t('切换回复成员', 'Switch responder')} value={chosen}
+      onChange={e => { select(e.target.value); confirm(false); }}>
+      <option value="">{name}</option>
+      {alternatives.map(a => <option key={a.id} value={a.id}>{a.roomName || a.name}</option>)}
+    </select>}
+    {chosen && <label><input type="checkbox" checked={switched} onChange={e => confirm(e.target.checked)} />
+      {t('允许把原帖及其附件交给所选成员', 'Share the original request and attachments with the selected agent')}</label>}
+    <button type="button" disabled={disabled || !target?.online || (check && !verified) || (!!chosen && !switched)}
+      onClick={() => void commit('collab.room.retry', { projectId: project.id, messageId: reply.roomMessageId, taskId: reply.id,
+        expectedAt: reply.updatedAt, ...(check && { confirmDelivery: verified }), ...(chosen && { targetId: chosen, confirmSwitch: switched }) })}>
+      {chosen ? t('切换并重试', 'Switch and retry') : t('只重试这条回复', 'Retry this reply')}</button>
+    {!target?.online && <p>{t('请先检查通道或选择在线成员。', 'Check this channel or choose an online agent.')}</p>}
+  </div>;
+}
+
+function RoomConversation({ replyOptions, project, space, agents, online = true, busy, canApproveRoomTools = false, canContinueCourt = false, viewerId, memberName, loadPatch, commit, assign, configure, connectPersonal, openRun, useAttachment, request, requestedMention, requestedMessage, messageOpened, researchPanel }: RoomProps) {
   const draftKey = viewerId ? JSON.stringify(['aianywhere.room.draft', viewerId, project.id, space?.id ?? '']) : '';
   const persistentDraft = !!draftKey && !space && isResearchProject(project);
   const [text, setDraftText] = useState(() => {
@@ -566,7 +595,7 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
               <time dateTime={new Date(message.createdAt).toISOString()}>{timeFormat.format(message.createdAt)}</time>
               {assign && message.text.trim() && <button type="button" className="room-assign" onClick={() => assign(message.text)}>{t('分配为任务', 'Create task')}</button>}</div>
               {ownMessage ? <div className="room-outgoing-content">{content}
-                <MessageReceipt state={message.receivedAt ? 'received' : 'sent'} />
+                <MessageReceipt received={!!message.receivedAt} state={roomReceiptPhase(thread, !!message.receivedAt)} />
               </div> : content}
             </div>
           </div>
@@ -609,6 +638,10 @@ function RoomConversation({ project, space, agents, online = true, busy, canAppr
                   : reply.status === 'completed' ? <div className="progress-markdown"><MessageMarkdown text={reply.result} highlightCode /></div>
                   : reply.status === 'failed' ? <p className="collab-error">{t('回复失败', 'Reply failed')} · {roomReplyError(reply.result, agent?.runtime)}</p>
                   : null}
+                {replyOptions?.[reply.id] &&
+                  <RetryReply key={reply.updatedAt} check={replyOptions[reply.id] === 'confirm'} project={project} agents={agents} reply={reply} name={name}
+                    targets={message.targetDeviceIds} commit={commit} disabled={busy || !online} />}
+                {!!reply.roomRetries?.length && <div className="collab-meta">{t('原帖重试', 'Retried in thread')} · {reply.roomRetries.at(-1)?.name} → {name}</div>}
                 {reply.handover && <Handover value={reply.handover} name={id => memberName?.(id) || id} />}
                 {reply.roomManaged?.phase === 'summary' && !!reply.roomManaged.checklist?.length &&
                   <AcceptanceChecklist items={reply.roomManaged.checklist} />}

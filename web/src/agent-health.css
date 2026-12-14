@@ -1,0 +1,29 @@
+.workspace-page .agent-health-sheet {
+  --health-accent:var(--appearance-accent,#ab97ff);
+  background:var(--workspace-surface,#12182b);
+  color:var(--appearance-text,#f2f4ff); border:1px solid var(--workspace-border);
+  border-radius:20px; padding:18px; margin:auto; width:min(620px,95vw); max-height:88dvh;
+  box-sizing:border-box; box-shadow:0 20px 70px #03061570; font-size:13px;
+}
+.agent-health-sheet::backdrop { background:#050a1f9c; backdrop-filter:blur(12px) }
+.agent-health-sheet[open] { display:flex; flex-direction:column; gap:12px }
+.agent-health-sheet header,.agent-health-name { display:flex; align-items:center; justify-content:space-between; gap:10px }
+.agent-health-sheet h2 { font-size:18px; margin:0 0 6px }
+.agent-health-sheet p { margin:3px 0; font-size:12px; color:var(--workspace-muted); line-height:1.65; overflow-wrap:anywhere }
+.agent-health-sheet ul { overflow:auto; min-height:0; padding:0; margin:0; list-style:none }
+.agent-health-sheet li { border-top:1px solid var(--workspace-border); padding:12px 4px }
+.agent-health-name strong { overflow-wrap:anywhere }
+.agent-health-name span { color:var(--health-accent); font-weight:600; white-space:nowrap }
+.agent-health-name span::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:#e9a457; margin-right:6px; vertical-align:middle }
+.agent-health-sheet [data-state="healthy"] span::before,.agent-health-sheet [data-state="connected"] span::before { background:#32ceb1 }
+.agent-health-sheet :is([data-state="unknown"],[data-state="disabled"],[data-state="offline"]) span::before { background:#929bad }
+.agent-health-sheet :is([data-state="login"],[data-state="unavailable"]) span::before { background:#ec7086 }
+.agent-health-sheet button, .room-retry :is(button,select) { font:inherit; font-size:12px; border:1px solid var(--workspace-border); border-radius:9px; padding:6px 10px; background:var(--workspace-pane); color:inherit; cursor:pointer; max-width:100% }
+.agent-health-sheet button+button { margin-left:7px }
+.agent-health-sheet [aria-pressed=true],.agent-health-sheet button:hover,.room-retry button:hover { border-color:var(--health-accent,var(--appearance-accent)); background:color-mix(in srgb,var(--appearance-accent,#9987fc) 14%, var(--workspace-surface)) }
+.agent-health-sheet :disabled,.room-retry :disabled { opacity:.6; cursor:default }
+.room-retry { display:flex; gap:7px; flex-wrap:wrap; align-items:center; margin:8px 0; font-size:12px }
+.room-retry p,.room-retry label { width:100%; margin:0; color:var(--workspace-muted); line-height:1.55 }
+.room-retry input[type=checkbox] { vertical-align:middle; margin-inline-end:6px; width:15px; height:15px }
+.room-retry select { max-width:min(240px,75vw) }
+@media(max-width:620px){ .agent-health-sheet button,.room-retry :is(button,select){ min-height:38px } }

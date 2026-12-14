@@ -1,3 +1,4 @@
+import { failureCondition, singleRoomReply, needsDeliveryCheck } from '../shared/agent-health.js';
 import { updateMemory, setBackups, backupFor, claimHandover, projectContext } from './project-continuity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1194,6 +1195,58 @@ export class CollaborationBoard {
     return { project };
   }
 
+  replyOptions(projects: CollabProject[], actor: string, owner: boolean) {
+    const result: Record<string, 'confirm' | 'ready'> = {};
+    for (const project of projects) {
+      const messages = new Set(project.roomMessages?.filter(m => owner || m.authorId === actor).map(m => m.id));
+      const linked = new Set<string>();
+      for (const task of project.tasks) {
+        if (task.roomParentTaskId) linked.add(task.roomParentTaskId);
+        task.roomSummaryTaskIds?.forEach(id => linked.add(id));
+      }
+      for (const task of project.tasks) {
+        if (singleRoomReply(task) && messages.has(task.roomMessageId!) && !linked.has(task.id))
+          result[task.id] = needsDeliveryCheck(task) ? 'confirm' : 'ready';
+      }
+    }
+    return result;
+  }
+
+  retryRoomReply(payload: Payload, actor: string, owner: boolean, agents: readonly AgentMentionTarget[],
+      identityForRoute: RoomDirectory['identityForRoute']) {
+    const state = structuredClone(this.state);
+    const project = getProject(state, payload.projectId);
+    const task = getTask(project, payload.taskId);
+    const message = project.roomMessages?.find(m => m.id === task.roomMessageId && m.id === payload.messageId);
+    if (!message || (!owner && message.authorId !== actor)) throw new Error('account_forbidden');
+    if (!singleRoomReply(task) || task.updatedAt !== payload.expectedAt ||
+        project.tasks.some(t => t.roomSummaryTaskIds?.includes(task.id) || t.roomParentTaskId === task.id))
+      throw new Error('collab_room_retry_changed');
+    const prior = task.roomBotId ?? task.targetDeviceId!;
+    const next = payload.targetId ?? prior;
+    const index = message.targetDeviceIds.indexOf(prior);
+    if (index < 0 || (next !== prior && (message.targetDeviceIds.includes(String(next)) ||
+        payload.confirmSwitch !== true))) throw new Error('collab_room_retry_changed');
+    if (needsDeliveryCheck(task) && payload.confirmDelivery !== true) throw new Error('collab_room_retry_confirm');
+    const target = roomTargets(project, state.bindings[project.id], agents, identityForRoute).find(a => a.id === next);
+    if (!target || target.online === false || (task.webSearch && !target.webSearch) ||
+        (next === prior && (target.bot?.routeId ?? target.id) !== task.targetDeviceId))
+      throw new Error('collab_room_retry_unavailable');
+    const at = Math.max(Date.now(), task.updatedAt + 1);
+    const history = [...(task.roomRetries ?? []), { at, name: task.roomAgentName ?? prior,
+      outcome: failureCondition(task.result) ?? 'unknown' }].slice(-5);
+    const replacement = roomTask(message.id, message.authorName, target, message.text, !!message.webSearch);
+    if (!message.explicitTargetDeviceIds) message.explicitTargetDeviceIds = [...message.targetDeviceIds];
+    message.targetDeviceIds[index] = target.id;
+    message.receivedTargetIds = message.receivedTargetIds?.filter(id => id !== prior);
+    delete message.receivedAt;
+    project.tasks[project.tasks.indexOf(task)] = { ...replacement, id: task.id, createdAt: task.createdAt,
+      updatedAt: at, roomRetries: history };
+    delete state.claims[task.id];
+    this.commit(state);
+    return { project };
+  }
+
   acknowledgeRoomMessages(payload: Payload, accountId: string) {
     const project = getProject(this.state, payload.projectId);
     const workspace = projectWorkspace(project, payload.workspaceId);
@@ -1666,6 +1719,7 @@ export class CollaborationBoard {
       task.updatedAt = Date.now();
     } else if (action === 'collab.retryTask') {
       const task = getTask(project, payload.taskId);
+      if (authenticatedActorId && singleRoomReply(task)) throw new Error('collab_room_retry_changed');
       if (task.roomManaged && !canApproveRoomTools) throw new Error('account_forbidden');
       if (task.roomManaged && task.workspaceEdits && task.worktree) throw new Error('collab_room_batch_closed');
       if (task.status !== 'failed') throw new Error('collab_task_not_failed');

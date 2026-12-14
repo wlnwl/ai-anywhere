@@ -644,7 +644,7 @@ final class ResearchRoomUi {
                 return;
             }
             settingUp = false;
-            if (op.equals("collab.room.continueCourt") || op.equals("collab.configureCoordinator")) {
+            if (op.equals("collab.room.retry") || op.equals("collab.room.continueCourt") || op.equals("collab.configureCoordinator")) {
                 Toast.makeText(activity, "状态待核对，正在刷新 · " + ChatSurfaceUi.friendlyError(error), Toast.LENGTH_LONG).show();
                 schedule();
             } else if (op.equals("collab.room.send") && "room_delivery_unknown".equals(error)) {
@@ -700,7 +700,7 @@ final class ResearchRoomUi {
         } else if (op.equals("collab.room.continueCourt")) {
             focusRound = 0;
             requestRoomList();
-        } else if (op.equals("collab.decideApproval") || op.equals("collab.configureCoordinator")) {
+        } else if (op.equals("collab.room.retry") || op.equals("collab.decideApproval") || op.equals("collab.configureCoordinator")) {
             requestRoomList();
         }
         if (dirty && requestId.isEmpty()) schedule();
@@ -1035,7 +1035,7 @@ final class ResearchRoomUi {
         if (own) {
             long receivedAt = message.optLong("receivedAt");
             MessageReceipt.append(card, "", receivedAt > 0,
-                    receivedAt > 0 ? receivedAt : message.optLong("createdAt"), colors.muted);
+                    receivedAt > 0 ? receivedAt : message.optLong("createdAt"), colors.muted, CommandLedger.roomPhase(thread));
         }
 
         int inset = dp(36);
@@ -1055,6 +1055,13 @@ final class ResearchRoomUi {
             replyLayout.gravity = Gravity.START;
             replyLayout.setMarginEnd(inset);
             threadView.addView(reply, replyLayout);
+            JSONObject options = directory.optJSONObject("replyOptions");
+            String option = options == null ? "" : options.optString(task.optString("id"));
+            if ("failed".equals(task.optString("status")) && !option.isEmpty()) {
+                View link = activity.popupUi.actionLink("只重试这条回复", replyName(task) + " · 可切换成员",
+                        () -> retryReply(task, invited, option.equals("confirm")));
+                threadView.addView(link);
+            }
         }
         if (court && directory.optBoolean("canContinueCourt") && !message.has("publicationId") &&
                 (focusRound == 0 || focusRound == newestRound)) {
@@ -1071,6 +1078,64 @@ final class ResearchRoomUi {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(10);
         transcript.addView(threadView, lp);
+    }
+
+    private void retryReply(JSONObject task, Set<String> invited, boolean check) {
+        if (project == null || pickerSheet != null) return;
+        String projectId = project.optString("id");
+        DialogUi.Sheet sheet = activity.popupUi.create("原帖重试", replyName(task),
+                "其他成员的回复保持不变。选择新成员时，原帖与附件会一同转交。");
+        pickerSheet = sheet;
+        sheet.dialog.setOnDismissListener(v -> { if (pickerSheet == sheet) pickerSheet = null; });
+        android.widget.RadioGroup choices = new android.widget.RadioGroup(activity);
+        LinkedHashMap<Integer, String> targets = new LinkedHashMap<>();
+        String current = replyAgentId(task);
+        LinkedHashMap<String, String> candidates = new LinkedHashMap<>();
+        candidates.put(current, replyName(task));
+        for (String id : members()) {
+            JSONObject agent = catalog.get(id);
+            if (agent != null && !invited.contains(id) && agent.optBoolean("online") && (!task.optBoolean("webSearch") || agent.optBoolean("webSearch")))
+                candidates.put(id, channelName(id));
+        }
+        for (JSONObject bot : rows(project, "bots")) {
+            String id = bot.optString("id");
+            if (candidates.containsKey(bot.optString("routeId")) && !invited.contains(id)) candidates.put(id, bot.optString("name"));
+        }
+        for (String id : candidates.keySet()) {
+            android.widget.RadioButton radio = new android.widget.RadioButton(activity);
+            radio.setId(View.generateViewId());
+            radio.setText(candidates.get(id) + (current.equals(id) ? " · 原成员" : ""));
+            radio.setTextColor(colors.text);
+            radio.setMinHeight(dp(44));
+            targets.put(radio.getId(), id);
+            choices.addView(radio);
+            if (current.equals(id)) radio.setChecked(true);
+        }
+        sheet.content.addView(choices);
+        android.widget.CheckBox verified = new android.widget.CheckBox(activity);
+        if (check) {
+            verified.setText("原请求可能已送达。我已核对原会话，可以重试");
+            verified.setTextColor(colors.text);
+            sheet.content.addView(verified);
+        }
+        sheet.setSecondary("取消", sheet::dismiss);
+        sheet.setPrimary("确认重试", () -> {
+            if (project == null || !projectId.equals(project.optString("id")) || !requestId.isEmpty()) {
+                sheet.setError("正在同步，请稍后再试"); return;
+            }
+            if (check && !verified.isChecked()) { sheet.setError("请先核对原会话，避免重复执行"); return; }
+            String selected = targets.get(choices.getCheckedRadioButtonId());
+            if (selected == null) return;
+            try {
+                JSONObject payload = new JSONObject().put("projectId", projectId).put("taskId", task.getString("id"))
+                        .put("messageId", task.getString("roomMessageId")).put("expectedAt", task.getLong("updatedAt"))
+                        .put("confirmDelivery", verified.isChecked());
+                if (!current.equals(selected)) payload.put("targetId", selected).put("confirmSwitch", true);
+                sheet.dismiss();
+                request("collab.room.retry", payload);
+            } catch (JSONException e) { sheet.setError("原帖已更新，请刷新"); }
+        });
+        sheet.show();
     }
 
     private String replyName(JSONObject task) {
@@ -1161,6 +1226,14 @@ final class ResearchRoomUi {
             stage.setTextSize(13);
             stage.setTextColor(ReplyColors.readable(colors.accent, fill));
             content.addView(stage);
+        }
+        JSONArray attempts = task.optJSONArray("roomRetries");
+        if (attempts != null && attempts.length() > 0) {
+            TextView retried = bodyText();
+            retried.setText("原帖重试 · " + attempts.optJSONObject(attempts.length() - 1).optString("name") + " → " + replyName(task));
+            retried.setTextSize(12);
+            retried.setTextColor(ReplyColors.readable(colors.muted, fill));
+            content.addView(retried);
         }
         String result = task.optString("result");
         if (waitingForTool) {

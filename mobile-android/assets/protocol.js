@@ -5222,6 +5222,8 @@ ${visibleText}` };
       "collab.configureMember",
       "collab.decideApproval",
       "collab.room.continueCourt",
+      "collab.room.retry",
+      "agent.probe",
       "collab.configureCoordinator",
       "collab.roomAttachmentGrant",
       "collab.taskPatch",
@@ -5274,7 +5276,7 @@ ${visibleText}` };
     chatResponses.set(wireId, (frame) => {
       clearTimeout(timer);
       chatResponses.delete(wireId);
-      const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" || action === "collab.room.continueCourt" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
+      const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" || action === "collab.room.continueCourt" || action === "collab.room.retry" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
       const sameAccount = action === "direct.channels" || action === "phoneAgent.models" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
       if (frame?.ok && sameAccount) {
         emit(responseType, { ...fields, ok: true, data: frame.data });

@@ -255,7 +255,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
             <div className="direct-user" data-timeline-id={turn.clientMessageId}><span className="direct-meta">{userName} · {formatDate(turn.createdAt)}</span>
               <div className="message user" ref={latestFlight.current?.id === turn.clientMessageId ? showArrival : undefined}
                 tabIndex={0} onContextMenu={event => openMenu(event, turn, userName, turn.text)}>{turn.text}
-                <MessageReceipt state={turn.receivedAt || turn.status === 'completed' ? 'received' : 'sent'} />
+                <MessageReceipt received={!!turn.receivedAt} state={turn.status === 'completed' ? 'done' : turn.status === 'failed' ? 'attention' : turn.receivedAt ? 'working' : 'sent'} />
               </div></div>
             <div className="direct-reply"><span className="direct-meta">{name}</span>
               {turn.status === 'completed' ? <div className="message assistant" data-assistant-reply="" tabIndex={turn.reply ? 0 : undefined}
@@ -264,7 +264,13 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
                   ? t('对方已收到，等待助手回复…', 'Received by the assistant. Waiting for a reply…')
                   : t('已送达中继，等待助手回复…', 'Received by relay. Waiting for a reply…')}</span>
                   : <div className="message error">{t('本次回复失败', 'Reply failed')} · {botArkReplyError(turn.error ?? '', channel.provider)
-                    ?? errorText(turn.error || t('未返回错误原因', 'No reason supplied'))}</div>}
+                    ?? errorText(turn.error || t('未返回错误原因', 'No reason supplied'))}
+                    {turn.error && /^(?:agent|dot|botark|direct|collab)_[a-z0-9_]{1,96}$/.test(turn.error) &&
+                      <details><summary>{t('错误详情', 'Details')}</summary><code>{turn.error}</code></details>}
+                    <button type="button" className="load-older" disabled={!!draft || sending || pending} onClick={() => {
+                      editDraft(turn.text); input.current?.focus();
+                      setMenuNotice(t('已放回输入框。请核对原会话后再发送，避免重复执行。', 'Draft restored. Check the original conversation before resending.'));
+                    }}>{t('放回输入框', 'Restore draft')}</button></div>}
             </div>
           </Fragment>)}
         </div>
@@ -272,6 +278,7 @@ export default function DirectChat({ channel, channelsLoaded, directoryError, on
     </div>
     {channel && <footer className="composer-wrap">
       {menuNotice && <p role="status" className="direct-note">{menuNotice}</p>}
+      {sending && <MessageReceipt state="sending" />}
       {sendError && <p role="alert" className="direct-note">{sendError}</p>}
       {!online && <p role="status" className="direct-note">{t('中继已断开，正在重连…', 'Relay disconnected. Reconnecting…')}</p>}
       <form className="composer has-border-beam" onSubmit={send}>

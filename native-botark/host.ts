@@ -9,6 +9,7 @@ import { runCueRpc } from '../cue/cueIpc'
 import { cancelCueNativeTurn } from '../cue/cueChatSocket'
 import { parseNativeAccounts, type NativeBotAccount } from './accounts'
 import { runNativeCue } from './cue'
+import { nativeFailure, probeNative } from './health'
 import { runNativeDot } from './dot'
 import { sendNativeMuse, type NativeMuseManager } from './muse'
 
@@ -22,7 +23,7 @@ function respond(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data))
 }
 
-async function readTurn(request: IncomingMessage) {
+async function readTurn(request: IncomingMessage, probe: boolean) {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of request) {
@@ -32,8 +33,8 @@ async function readTurn(request: IncomingMessage) {
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   if (!body || typeof body.botId !== 'string' || typeof body.accountId !== 'string' ||
-      !['dot', 'meta-muse', 'cue'].includes(body.platform) || typeof body.text !== 'string' || !body.text.trim() ||
-      typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.requestId)) {
+      !['dot', 'meta-muse', 'cue'].includes(body.platform) || (!probe && (typeof body.text !== 'string' || !body.text.trim() ||
+      typeof body.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.requestId)))) {
     throw new Error('botark_native_invalid_turn')
   }
   return body as { botId: string; accountId: string; platform: NativeBotAccount['platform']; text: string; requestId: string }
@@ -75,10 +76,11 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
       const bots = (accounts ?? []).map(({ cueAgentId: _cueAgentId, ...publicRow }) => publicRow)
       return respond(res, 200, { ready: accounts !== undefined, bots })
     }
-    if (req.method !== 'POST' || req.url !== '/v1/turns') return fail(404, 'botark_native_not_found')
+    const probe = req.url === '/v1/health'
+    if (req.method !== 'POST' || (!probe && req.url !== '/v1/turns')) return fail(404, 'botark_native_not_found')
     if (!req.headers['content-type']?.startsWith('application/json')) return fail(415, 'botark_native_invalid_turn')
     let turn: Awaited<ReturnType<typeof readTurn>>
-    try { turn = await readTurn(req) }
+    try { turn = await readTurn(req, probe) }
     catch (err) {
       if (err instanceof Error && err.message === 'botark_native_body_too_large') return fail(413, err.message)
       return fail(400, 'botark_native_invalid_turn')
@@ -87,6 +89,19 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
     const bot = accounts.find(row => row.botId === turn.botId && row.accountId === turn.accountId && row.platform === turn.platform)
     if (!bot) return fail(409, 'botark_native_account_changed')
     if (bot.status === 'busy' || active.has(bot.accountId)) return fail(409, 'botark_native_busy')
+    if (probe) {
+      try {
+        const result = await probeNative(bot, {
+          session: id => manager.refreshSession(id), dot: runDotRpc, cue: runCueRpc
+        })
+        if (!accounts?.some(row => row.botId === bot.botId && row.accountId === bot.accountId &&
+          row.platform === bot.platform && row.cueAgentId === bot.cueAgentId && row.sessionId === bot.sessionId))
+          return fail(409, 'botark_native_account_changed')
+        return respond(res, 200, result)
+      } catch (err) {
+        return fail(...nativeFailure(err))
+      }
+    }
     if (bot.status !== 'online') return fail(409, 'botark_native_login_required')
     const controller = new AbortController()
     active.set(bot.accountId, controller)
@@ -109,13 +124,7 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
       respond(res, 200, { text })
     } catch (err) {
       if (controller.signal.aborted) return fail(504, 'botark_native_turn_aborted')
-      if (err instanceof Error && err.message === 'dot_login_required') return fail(409, 'botark_native_login_required')
-      if (err instanceof Error && err.message === 'dot_room_changed') return fail(409, 'botark_native_account_changed')
-      if (err instanceof Error && (err.message === 'botark_native_login_required' || err.message === 'botark_native_account_changed')) {
-        return fail(409, err.message)
-      }
-      if (err instanceof Error && err.message === 'botark_native_turn_aborted') return fail(504, err.message)
-      fail(502, 'botark_native_turn_failed')
+      fail(...nativeFailure(err))
     } finally {
       res.off('close', abort)
       clearTimeout(timer)

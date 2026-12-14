@@ -609,7 +609,7 @@ function MessageBubbleComponent({
             </div>
           </section>
         )}
-        {item.kind === 'user' && item.deliveryState && <MessageReceipt state={item.deliveryState} />}
+        {item.kind === 'user' && item.deliveryState && <MessageReceipt state={item.deliveryState} received={item.deliveryState !== 'sent'} />}
         {imageExpanded && imageSource && item.attachment && (
           <div
             className="image-lightbox"

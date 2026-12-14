@@ -310,10 +310,30 @@ final class ChatSurfaceUi {
             return "工具调用未获批准，本轮没有生成回复";
         if ("collab_room_no_final_reply".equals(code))
             return "助手已结束本轮，但没有生成回复正文";
+        if ("agent_probe_unavailable".equals(code)) return "这个服务不支持只读检查，请核对最近的回复";
+        if ("agent_probe_model_missing".equals(code)) return "服务的模型列表里找不到当前模型";
+        if ("agent_probe_upgrade_required".equals(code)) return "请更新对应设备的 BotArk 原生服务";
+        if ("collab_room_retry_confirm".equals(code)) return "请先核对原会话的送达结果";
+        if ("collab_room_retry_changed".equals(code)) return "回复状态已变化，请查看原帖";
+        if ("collab_room_retry_unavailable".equals(code)) return "该成员暂不可用，请检查通道或更换成员";
+        if ("agent_channel_busy".equals(code) || "botark_native_busy".equals(code)) return "助手正忙，请稍后再试";
+        if ("agent_cooling_down".equals(code)) return "连续失败已暂停派发，可在通道健康中重新检查";
+        if ("dot_no_subscription".equals(code)) return "Dot 订阅失效，请恢复订阅";
+        if ("botark_native_login_required".equals(code)) return "请在对应设备的 BotArk 中重新登录并检查通道";
+        if ("agent_login_required".equals(code) || "agent_api_http_401".equals(code) || "agent_api_http_403".equals(code))
+            return "通道授权失效，请检查登录或密钥";
+        if ("botark_native_account_changed".equals(code) || "botark_native_unauthorized".equals(code)) return "请检查所选账号和通道绑定";
+        if ("botark_native_limited".equals(code) || "agent_api_http_429".equals(code)) return "请求限流中，请稍后重试或切换成员";
+        if ("botark_native_quota".equals(code) || "agent_api_http_402".equals(code) || "agent_api_quota".equals(code)) return "额度不足，请补充额度或切换成员";
+        if ("botark_native_unavailable".equals(code) || "botark_cloud_unreachable".equals(code) || "agent_api_unavailable".equals(code)
+                || code.matches("agent_api_http_5[0-9]{2}")) return "服务暂不可用，请先核对原会话";
+        if ("botark_native_turn_failed".equals(code) || "botark_native_unconfirmed".equals(code)
+                || "botark_native_turn_aborted".equals(code) || "botark_dot_reply_timeout".equals(code) || "dot_unreachable".equals(code)
+                || "agent_api_timeout".equals(code) || "direct_delivery_unknown".equals(code)) return "未确认最终回复，重试前请先核对原会话";
         if ("botark_reply_timeout".equals(code))
-            return "助手回复超时，可稍后重试";
+            return "助手回复超时，请先核对原会话再重试";
         if ("botark_reply_aborted".equals(code))
-            return "助手回复被中断，请重新发送";
+            return "助手回复中断，请先核对原会话再重试";
         if ("collab_room_invalid_targets".equals(code) || "collab_unknown_target".equals(code))
             return "所选渠道已变更，请重新选择";
         return code;

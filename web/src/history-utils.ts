@@ -62,7 +62,7 @@ export type TimelineKind = 'user' | 'assistant' | 'progress' | 'system' | 'error
 export type ImageAttachment = { path: string; name: string; source?: 'generated' | 'local' };
 export type VisualizationArtifact = { path: string; name: string; source: 'visualize' };
 export type TimelineItem = {
-  deliveryState?: 'sent' | 'received';
+  deliveryState?: import('../../src/shared/receipt-phase').ReceiptPhase;
   pendingSubmissionId?: string;
   receiptOnly?: boolean;
   compactionProgress?: { startedAt: number; status: 'inProgress' | 'completed' };
@@ -171,6 +171,8 @@ export function historyItems(turns: Turn[], source?: string) {
     : source === 'rolloutTail' || source === 'rolloutPage' ? 'rollout' : undefined;
   const items: TimelineItem[] = [];
   for (const turn of [...(turns || [])].reverse()) {
+    const completed = new Set<string>();
+    const start = items.length;
     for (const [index, item] of (turn.items || []).entries()) {
       const type = item.type || '';
       const rawText = item.text?.trim();
@@ -208,6 +210,8 @@ export function historyItems(turns: Turn[], source?: string) {
         kind = !item.phase || item.phase === 'final_answer' ? 'assistant' : 'progress';
       }
       if (!kind || (!displayText && !attachment && !visualization && !compaction && !notice)) continue;
+      if (kind === 'assistant' && !questions && !questionReplies && turn.status === 'completed' && !/^(rollout|tail):/.test(historyTurnId))
+        completed.add(historyTurnId);
       const previous = items.at(-1);
       if (kind === 'progress' && !visualization && !attachment
         && previous?.kind === 'progress' && !previous.attachment && !previous.visualization && previous.historyTurnId === historyTurnId) {
@@ -238,6 +242,13 @@ export function historyItems(turns: Turn[], source?: string) {
         ...(completedAt ? { completedAt } : {}),
         ...(fileChanges ? { fileChanges } : {}),
       });
+    }
+    for (let i = start; i < items.length; ++i) {
+      const row = items[i];
+      if (row.kind !== 'user' || !row.historyTurnId || /^(rollout|tail):/.test(row.historyTurnId)) continue;
+      if (completed.has(row.historyTurnId)) row.deliveryState = 'done';
+      else if (turn.status === 'failed' || turn.status === 'interrupted') row.deliveryState = 'attention';
+      else if (turn.status === 'inProgress') row.deliveryState = 'working';
     }
   }
   return items;

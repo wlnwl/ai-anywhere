@@ -56,7 +56,7 @@ function postNativeTurn(url: URL, headers: Record<string, string>, body: string,
   });
 }
 
-async function callNative(node: BotArkNode, path: string, fetcher: typeof fetch | undefined, signal: AbortSignal, turn?: NativeTurn) {
+async function callNative(node: BotArkNode, path: string, fetcher: typeof fetch | undefined, signal: AbortSignal, turn?: NativeTurn | Pick<NativeTurn, 'platform' | 'botId' | 'accountId'>) {
   const prefix = node === 'windows' ? 'BRIDGE_BOTARK_WINDOWS_NATIVE_' : 'BRIDGE_BOTARK_NATIVE_';
   let url: URL;
   try { url = new URL(process.env[prefix + 'URL'] || ''); }
@@ -81,7 +81,7 @@ async function callNative(node: BotArkNode, path: string, fetcher: typeof fetch 
     raw = await response.json().catch(() => null);
     signal.throwIfAborted();
   } catch (error) {
-    if (turn) {
+    if (turn && path === '/v1/turns') {
       const reason = signal.aborted ? signal.reason : error;
       if (reason instanceof Error && reason.name === 'TimeoutError') {
         throw new Error(turn.platform === 'dot' ? 'botark_dot_reply_timeout' : 'botark_reply_timeout');
@@ -112,6 +112,12 @@ export async function nativeBotArkAssistants(node: BotArkNode, fetcher?: typeof 
     return { id: row.botId, accountId: row.accountId, platform: row.platform, name: row.name, accountName: row.accountName, status: row.status };
   });
   return { ready: packet.ready, bots };
+}
+
+export async function probeNativeBotArkAgent(node: BotArkNode, selection: Pick<NativeTurn, 'botId' | 'accountId' | 'platform'>, signal: AbortSignal, fetcher?: typeof fetch) {
+  const result = await callNative(node, '/v1/health', fetcher, signal, selection);
+  if (result.ok !== true) throw new Error('botark_cloud_invalid_response');
+  return typeof result.expiresAt === 'number' && Number.isSafeInteger(result.expiresAt) ? result.expiresAt : undefined;
 }
 
 export async function runNativeBotArkAgent(node: BotArkNode, turn: NativeTurn,

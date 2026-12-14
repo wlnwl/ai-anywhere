@@ -236,7 +236,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       const roomName = channelLabels.some(other => other.channel.id !== c.id && other.label === label)
         ? label + ' · ' + c.id.replace(/^api:/, '').slice(0, 8) : label;
       return { id: c.id, name: c.name, roomName, ...(host && { host }), botModels: channelBotModels(c), runtime: c.provider, webSearch: c.webSearch === true,
-        online: true, publicationRead: true, publicationWrite: false,
+        online: !channels?.health.read(c.id).blockedUntil, publicationRead: true, publicationWrite: false,
         aliases: [...new Set([...agentProviders[c.provider].aliases, label, roomName])], ...(c.botArkNode && { botArkNode: c.botArkNode }) };
     });
     return [...native, ...remote];
@@ -273,6 +273,37 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       return [{ id: channel.id, name: channel.name, provider: channel.provider, botArkMode: channel.botArkMode,
         ...(node && { botArkNode: node, nodeName: names[node] }) }];
     });
+  }
+  const healthStop = new AbortController();
+  let healthTimer: NodeJS.Timeout | undefined;
+  const nextProbe = new Map<string, number>();
+  // A read-only check must not turn an incoming direct message into a failed, busy turn.
+  const probing = new Set<string>();
+  async function checkChannel(id: string) {
+    if (!channels || channelBusy(id) || probing.has(id) || probing.size >= 4) throw new Error('agent_channel_busy');
+    probing.add(id);
+    try {
+      const check = await channels.probe(id, AbortSignal.any([healthStop.signal, AbortSignal.timeout(15_000)]));
+      const wait = check.state === 'healthy' ? 15 * 60_000 : check.state === 'expiring' ? 2 * 60_000 : 5 * 60_000;
+      nextProbe.set(id, Date.now() + wait);
+      return check;
+    } finally {
+      probing.delete(id);
+    }
+  }
+  // One account read per tick. Ordinary API providers and bridges are observed passively.
+  async function checkIdleChannel() {
+    if (!channels || shuttingDown || testingChannels.size || probing.size) return;
+    const now = Date.now();
+    const channel = channels.list().find(c => c.botArkMode === 'cloud' && c.enabled && !channelBusy(c.id) &&
+      now >= (nextProbe.get(c.id) ?? 0) && !channels.health.read(c.id).blockedUntil);
+    if (!channel) return;
+    nextProbe.set(channel.id, now + 15 * 60_000);
+    const before = channels.health.read(channel.id).state;
+    try {
+      const after = await checkChannel(channel.id);
+      if (!shuttingDown && after.state !== before) notifyCollaborators();
+    } catch { /* A legacy native host has no probe endpoint. Never fall back to a chat turn. */ }
   }
   function channelBusy(id: string) {
     return testingChannels.has(id) || directChats?.busy(id) === true || apiWorkers?.busy(id) === true;
@@ -713,7 +744,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                       requestId => safeSend(connected, { type: 'collab.direct.snapshot', requestId })) : undefined;
                     return [{ deviceId, name: device.label || deviceId, online, ...counts }];
                   }) : undefined;
-              data = { ...directory, ...(directDevices && { directDevices }), nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, agentCatalog: agentCatalog(projectId, true), botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
+              data = { ...directory, ...(directDevices && { directDevices }), nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, replyOptions: board.replyOptions(directory.projects, meta.account?.accountId ?? meta.device.id, canApproveRoomTools),
+                agentCatalog: agentCatalog(projectId, true),
+                agentHealth: channels?.list().map(c => ({ ...channels.health.read(c.id),
+                  probe: channels.canProbe(c), ...(!c.enabled ? { state: 'disabled' } : channelBusy(c.id) ? { state: 'busy' } : {}) })),
+                botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {
               if (!channels || meta.account?.role !== 'owner') throw new Error('account_forbidden');
               const id = String(payload.id || '');
@@ -757,6 +792,9 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                 channels.remove(id);
                 data = { ok: true };
                 changed = true;
+              } else if (action === 'agent.probe') {
+                data = await checkChannel(id);
+                changed = true;
               } else if (action === 'agent.test') {
                 if (testingChannels.size >= 4) throw new Error('agent_channel_busy');
                 testingChannels.add(id);
@@ -788,6 +826,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               data = board.taskPatch(payload.projectId, payload.taskId);
             } else if (action === 'collab.replyWorkerEvent') {
               data = board.replyWorkerEvent(payload, meta.account?.accountId ?? meta.device.id);
+              changed = true;
+            } else if (action === 'collab.room.retry') {
+              data = board.retryRoomReply(payload, meta.account?.accountId ?? meta.device.id, canApproveRoomTools,
+                agentCatalog(payload.projectId), approvedIdentityForRoute);
               changed = true;
             } else if (action === 'collab.room.continueCourt') {
               if (!canApproveRoomTools) throw new Error('account_forbidden');
@@ -945,6 +987,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       apiWorkers?.wake();
       activityTimer = setInterval(() => deviceActivity.flush(), ACTIVITY_INTERVAL_MS);
       activityTimer.unref?.();
+      if (channels) {
+        healthTimer = setInterval(() => void checkIdleChannel(), 45_000);
+        healthTimer.unref();
+      }
       return httpServer.address();
     },
     async close() {
@@ -953,6 +999,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       for (const held of managedClaims.values()) clearTimeout(held.timer);
       clearInterval(heartbeat);
       clearInterval(activityTimer);
+      clearInterval(healthTimer);
+      healthStop.abort();
       await Promise.all([apiWorkers?.close(), directChats?.close()]);
       deviceActivity.stop();
       for (const socket of webSocketServer.clients) socket.close(1001, 'server shutdown');

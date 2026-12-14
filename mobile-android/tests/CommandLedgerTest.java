@@ -29,6 +29,17 @@ public final class CommandLedgerTest {
             .put("tasks", new JSONArray(Arrays.asList(tasks)));
     }
     public static void main(String[] args) throws Exception {
+        JSONObject failedReply = new JSONObject().put("status", "failed");
+        JSONObject dispatchTurn = stage("q", 2, "work", 1, "running");
+        dispatchTurn.getJSONObject("roomManaged").put("reconnectingAt", 50);
+        check(CommandLedger.roomPhase(Arrays.asList(failedReply)).contains("需要处理"));
+        check(CommandLedger.roomPhase(Arrays.asList(failedReply, dispatchTurn)).contains("核对"));
+        JSONObject latestSummary = stage("s", 3, "summary", 2, "completed");
+        latestSummary.getJSONObject("roomManaged").put("verdict", "blocked");
+        check(CommandLedger.roomPhase(Arrays.asList(dispatchTurn, latestSummary)).contains("需要处理"));
+        latestSummary.getJSONObject("roomManaged").put("verdict", "passed");
+        check("已完成".equals(CommandLedger.roomPhase(Arrays.asList(dispatchTurn, latestSummary))));
+        check("已完成".equals(CommandLedger.roomPhase(Arrays.asList(failedReply.put("status","completed").put("result","verified")))));
         JSONObject proposed = new JSONObject().put("id","manual").put("goal","待确认计划")
                 .put("manual",true).put("status","proposed").put("createdAt",300);
         JSONObject plan = project("Planning").put("publications",new JSONArray().put(proposed));

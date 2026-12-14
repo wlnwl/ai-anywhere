@@ -1,3 +1,5 @@
+import type { AgentHealth } from '../../src/shared/agent-health';
+import './agent-health.css';
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { COLLAB_ROOM_MAX_TARGETS, type CollabMember, type CollabProject, type CollabTask, type PublicationAgent, type ProjectWorkspace as NamedWorkspace } from '../../src/shared/collaboration';
 import { defaultRoomResponders } from '../../src/shared/agent-mentions';
@@ -31,6 +33,7 @@ import { CreateProjectForm } from './create-project-form';
 import { ProjectMemory, ProjectFailover } from './project-memory';
 import { CoordinatorOptions } from './coordinator-options';
 import type { DirectDraft } from './direct-chat';
+const AgentHealthPanel = lazy(() => import('./agent-health-panel'));
 const WorkCenter = lazy(() => import('./work-center-panel'));
 const DirectChat = lazy(() => import('./direct-chat'));
 
@@ -94,6 +97,9 @@ function errorLabel(err: unknown) {
   if (code === 'collab_file_missing') return t('此任务的共享文件已被移除。', 'A shared file for this task was removed.');
   if (code === 'collab_approval_expired') return t('这次审批请求已失效，请查看任务的最新状态。', 'This approval request expired. Check the latest task status.');
   if (code === 'collab_approval_decided') return t('其他设备已经处理了这次审批。', 'Another device already decided this request.');
+  if (code === 'collab_room_retry_confirm') return t('送达结果不明，请先确认原会话没有执行。', 'Verify the original turn before retrying.');
+  if (code === 'collab_room_retry_changed') return t('这条回复已更新或属于协作流程，请在原帖查看进度。', 'The reply changed or belongs to a workflow. Check its thread.');
+  if (code === 'collab_room_retry_unavailable') return t('此通道当前不可用，请检查连接或改选其他成员。', 'Check the channel or choose another member.');
   if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候重试。', 'Several replies are still pending. Retry in a moment.');
   if (code === 'collab_memory_conflict') return t('项目记忆已更新，请刷新后重新编辑。', 'This entry changed. Refresh and edit it again.');
   if (code === 'collab_memory_invalid') return t('每条记忆需填写 1 至 1200 字，每个项目最多 32 条。', 'Use 1–1,200 characters per entry and up to 32 entries per project.');
@@ -127,6 +133,9 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   const [channels, setChannels] = useState<Channel[]>([]);
   const [botArkMode, setBotArkMode] = useState<BotArkMode>('desktop');
   const [botArkNodes, setBotArkNodes] = useState<BotArkNodes>();
+  const [checks, setChecks] = useState<AgentHealth[]>([]);
+  const [showHealth, setShowHealth] = useState(false);
+  const [replyOptions, setReplyOptions] = useState<Record<string, 'confirm' | 'ready'>>();
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [canManageChannels, setCanManageChannels] = useState(false);
   const [canApproveRoomTools, setCanApproveRoomTools] = useState(false);
@@ -216,13 +225,15 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
   useEffect(() => {
     if (!relayOnline) return;
     let current = true;
-    request<{ projects: CollabProject[]; viewerId?: string; directDevices?: DirectDevice[]; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; canContinueCourt?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }), ...(includeDirectDevices && { includeDirectDevices }) }).then(response => {
+    request<{ projects: CollabProject[]; viewerId?: string; directDevices?: DirectDevice[]; agentHealth?: AgentHealth[]; replyOptions?: Record<string, 'confirm' | 'ready'>; agentCatalog?: CatalogEntry[]; channels?: Channel[]; botArkMode?: BotArkMode; botArkNodes?: BotArkNodes; canManageChannels?: boolean; canApproveRoomTools?: boolean; canContinueCourt?: boolean; coordinatorRoomTemplate?: boolean; threeProvincesRoomTemplate?: boolean; nativeWorkspace?: NativeWorkspace }>('collab.list', { projectId: selectedId, ...(spaceId && { workspaceId: spaceId }), ...(includeDirectDevices && { includeDirectDevices }) }).then(response => {
       if (current) {
         setDirectDevices(response.directDevices ?? []);
         setProjects(response.projects); setViewerId(response.viewerId); setChannels(response.channels ?? []);
         setBotArkMode(response.botArkMode ?? 'desktop');
         setBotArkNodes(response.botArkNodes);
         setCatalog(response.agentCatalog ?? []);
+        setChecks(response.agentHealth ?? []);
+        setReplyOptions(response.replyOptions);
         setCoordinatorRoomTemplate(response.coordinatorRoomTemplate === true);
         setThreeProvincesRoomTemplate(response.threeProvincesRoomTemplate === true);
         setNativeWorkspace(response.nativeWorkspace);
@@ -301,6 +312,10 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
           <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" fill="none" aria-hidden="true"><path d="m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5" /></svg>
           <span>{t('成果交付', 'Deliveries')}</span>
         </button>
+        <button type="button" className="center-launch" aria-label={t('Agent 健康中心', 'Agent health')} title={t('Agent 健康中心', 'Agent health')} aria-haspopup="dialog" onClick={() => setShowHealth(true)}>
+          <svg viewBox="0 0 24 24" width="17" height="17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5" /></svg>
+          <span>{t('通道健康', 'Health')}</span>
+        </button>
         <AndroidDownloadLink />
         <WorkspaceSuiteControl
           project={project}
@@ -365,11 +380,15 @@ export default function CollaborationBoard({ request, hostRequest, researchPanel
               messageOpened={() => setRoomJump(undefined)} createWorkspace={() => setCreatingWorkspace(true)} viewerId={viewerId} deviceIds={deviceIds} onlineIds={onlineIds}
               labels={labels} busy={busy} commit={commit} request={request} revision={revision} hostRequest={isOwner ? hostRequest : undefined}
               nativeWorkspace={isOwner && nativeWorkspace?.projectId === project.id && nativeWorkspace.workspaceId === space?.id ? nativeWorkspace : undefined}
-              channels={channels} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
+              channels={channels} replyOptions={replyOptions} botArkMode={botArkMode} botArkNodes={botArkNodes} catalog={catalog} canManageChannels={canManageChannels} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} connectAgent={() => setView('local')} connectPersonal={() => setView('botark')} refresh={() => setRefresh(value => value + 1)} />}
         {creatingWorkspace && project && <Suspense fallback={null}><CreateWorkspaceDialog projects={projects} initialProjectId={project.id} catalog={catalog}
           busy={busy} owner={isOwner} request={request} commit={commit} applyProject={applyProject} open={openWorkspace} close={() => setCreatingWorkspace(false)} /></Suspense>}
       </>}
     </div>
+    {showHealth && !researchPanel && <Suspense fallback={null}>
+      <AgentHealthPanel checks={checks} catalog={catalog} owner={canManageChannels} online={relayOnline} request={request}
+        close={() => setShowHealth(false)} openSettings={native => { setShowHealth(false); setView(native ? 'botark' : 'api'); }} />
+    </Suspense>}
     {!researchPanel && center && projects && <Suspense fallback={<p role="status">{t('加载中…', 'Loading…')}</p>}>
       <WorkCenter key={viewerId} policy={{ canManage: canManageChannels, busy, commit }} view={center} changeView={changeCenter} projects={projects} devices={directDevices} viewerId={viewerId}
         request={request} online={relayOnline} error={readError} refresh={() => setRefresh(value => value + 1)}
@@ -447,9 +466,10 @@ function RoomResponderSettings({ project, agents, busy, canManage, commit }: {
   </section>;
 }
 
-function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, canApproveRoomTools, canContinueCourt, refresh, connectAgent, connectPersonal }: Devices & {
+function ProjectWorkspace({ replyOptions, project, space, researchPanel, flowOwner, writeError, openSpace, requestedMessage, messageOpened, createWorkspace, viewerId, deviceIds, onlineIds, labels, busy, commit, request, revision, directRevisions, relayOnline, nativeWorkspace, hostRequest, channels, botArkMode, botArkNodes, catalog, canManageChannels, canApproveRoomTools, canContinueCourt, refresh, connectAgent, connectPersonal }: Devices & {
   researchPanel?: ResearchPanel;
   hostRequest?: HostRequest;
+  replyOptions?: Record<string, 'confirm' | 'ready'>;
   flowOwner: boolean;
   writeError: string;
   space?: NamedWorkspace; openSpace(id: string, messageId?: string): void; createWorkspace(): void;
@@ -688,7 +708,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
     writeLocation(dock.primary, runId, runExecution);
   }
   if (researchPanel) return <div className="workspace-room-pane">
-    <CollaborationRoom project={project} viewerId={viewerId} memberName={name} agents={roomAgents} online={relayOnline} researchPanel={researchPanel}
+    <CollaborationRoom replyOptions={replyOptions} project={project} viewerId={viewerId} memberName={name} agents={roomAgents} online={relayOnline} researchPanel={researchPanel}
       busy={busy} canApproveRoomTools={canApproveRoomTools} commit={commitRoom} loadPatch={loadPatch} request={request} />
   </div>;
   const developerTools = <WorkspaceDeveloperTools key={JSON.stringify([project.id, space?.id])} project={project} space={space} requestHost={hostRequest}
@@ -746,7 +766,7 @@ function ProjectWorkspace({ project, space, researchPanel, flowOwner, writeError
               <button type="button" onClick={connectAgent}>{t('连接执行设备', 'Connect a worker')}</button></div>
           </section>}
         room={<div className="workspace-room-pane">
-          <CollaborationRoom project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} commit={commitRoom}
+          <CollaborationRoom replyOptions={replyOptions} project={project} space={space} viewerId={viewerId} online={relayOnline} memberName={name} loadPatch={loadPatch} busy={busy} canApproveRoomTools={canApproveRoomTools} canContinueCourt={canContinueCourt} commit={commitRoom}
             assign={assignMessage} configure={() => selectTab('settings')} connectPersonal={canManageChannels ? connectPersonal : undefined}
             openRun={openRun} request={request} agents={roomAgents} requestedMention={requestedMention} requestedMessage={requestedMessage} messageOpened={messageOpened}
             useAttachment={file => { setAttachmentForRun(file); if (runId) openRun(runId); else createRun(); }} />

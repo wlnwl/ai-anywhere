@@ -665,6 +665,17 @@ final class AssistantChats {
                 pending |= "pending".equals(state);
                 addAssistantBubble(state, ProcessDisplay.reply(row.optString("reply"), activity.showFullProcess()), row.optString("error"),
                         row.optLong("completedAt", createdAt));
+                if ("failed".equals(state)) {
+                    messages.addView(ChatSurfaceUi.pillButton(activity, palette, "放回输入框", false, false, () -> {
+                        if (input.length() != 0 || drafts.contains("out:" + draftKey)) {
+                            showBanner("请先处理输入框的草稿或待确认的消息。", false);
+                            return;
+                        }
+                        input.setText(ChatDiagnosticSession.visibleText(row.optString("text")));
+                        input.setSelection(input.length());
+                        showBanner("已放回输入框。请核对原会话后再发送，避免重复执行。", false);
+                    }), new LinearLayout.LayoutParams(-2, -2));
+                }
             }
         }
 
@@ -759,7 +770,9 @@ final class AssistantChats {
         long receivedAt = turn.optLong("receivedAt");
         boolean received = receivedAt > 0 || "completed".equals(turn.optString("status"));
         MessageReceipt.append(card, ChatSurfaceUi.formatTime(createdAt), received,
-                received ? (receivedAt > 0 ? receivedAt : turn.optLong("updatedAt")) : createdAt, palette.userMeta);
+                received ? (receivedAt > 0 ? receivedAt : turn.optLong("updatedAt")) : createdAt, palette.userMeta,
+                "completed".equals(turn.optString("status")) ? "已完成" : "failed".equals(turn.optString("status"))
+                ? "⚠ 需要处理" : received ? "◉ 执行中" : "");
 
         LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
         layout.gravity = Gravity.END;

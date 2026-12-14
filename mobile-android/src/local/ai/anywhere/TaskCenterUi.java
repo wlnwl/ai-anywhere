@@ -39,7 +39,8 @@ final class TaskCenterUi {
     private TextView sync;
     private JSONObject directory;
     private List<Run> runs = Collections.emptyList();
-    private boolean deliveries, dirty;
+    private boolean deliveries, dirty, health;
+    private String checkId = "";
     private int limit;
     private final Runnable reload = this::refresh;
 
@@ -66,7 +67,8 @@ final class TaskCenterUi {
 
     private void clear() {
         controls.close();
-        request = query = "";
+        request = query = checkId = "";
+        health = false;
         dirty = false;
         directory = null;
         runs = Collections.emptyList();
@@ -141,6 +143,11 @@ final class TaskCenterUi {
         sync = label("正在读取项目…", 12, palette.muted, false);
         LinearLayout meta = box(true);
         meta.addView(sync, new LinearLayout.LayoutParams(0, -2, 1));
+        tab(meta, "通道健康", false, () -> {
+            health = true;
+            drawTabs();
+            resetList();
+        }, false);
         tab(meta, "项目设置", false, () -> {
             if (directory != null) controls.open(directory, account, origin, null);
         }, false);
@@ -158,11 +165,12 @@ final class TaskCenterUi {
 
     private void drawTabs() {
         tabs.removeAllViews();
-        tab(tabs, "任务指挥", !deliveries, () -> switchTo(false), true);
-        tab(tabs, "成果交付", deliveries, () -> switchTo(true), true);
+        tab(tabs, "任务指挥", !health && !deliveries, () -> switchTo(false), true);
+        tab(tabs, "成果交付", !health && deliveries, () -> switchTo(true), true);
     }
 
     private void switchTo(boolean results) {
+        health = false;
         deliveries = results;
         status = "全部";
         drawTabs();
@@ -185,6 +193,15 @@ final class TaskCenterUi {
         if (exports.event(event, origin) || dialog == null || controls.event(event)) return;
         if ("researchChanged".equals(event.optString("type"))) {
             if (!dirty) { dirty = true; schedule(500); }
+            return;
+        }
+        if (!checkId.isEmpty() && checkId.equals(event.optString("requestId"))) {
+            checkId = "";
+            JSONObject result = event.optJSONObject("data");
+            toast(event.optBoolean("ok") && result != null ? "检查结果 · " + agentState(result.optString("state"))
+                    : ChatSurfaceUi.friendlyError(event.optString("error", "检查失败")));
+            dirty = true;
+            refresh();
             return;
         }
         if (request.isEmpty() || !request.equals(event.optString("requestId"))) return;
@@ -217,6 +234,7 @@ final class TaskCenterUi {
         if (directory == null) return;
         filters.removeAllViews();
         list.removeAllViews();
+        if (health) { drawHealth(); return; }
         String[] options = deliveries ? new String[]{"全部", "文件", "补丁", "测试", "报告"}
                                       : new String[]{"全部", ACTION, RUNNING, BLOCKED, DONE, "直聊"};
         for (String option : options) {
@@ -280,6 +298,72 @@ final class TaskCenterUi {
             case "报告": return !run.state.equals(RUNNING);
             default: return true;
         }
+    }
+
+    static String agentState(String state) {
+        switch (state) {
+            case "connected": return "节点在线";
+            case "offline": return "离线";
+            case "healthy": return "可用";
+            case "expiring": return "登录即将到期";
+            case "login": return "需要重新登录";
+            case "limited": return "请求限流中";
+            case "quota": return "额度不足";
+            case "uncertain": return "送达待核对";
+            case "binding": return "绑定已变更";
+            case "unavailable": return "服务暂不可用";
+            case "busy": return "使用中";
+            case "disabled": return "已停用";
+            default: return "尚未验证";
+        }
+    }
+
+    private void drawHealth() {
+        list.addView(label("Agent 健康中心", 18, palette.text, true));
+        list.addView(label("只读检查不发消息。节点在线仅代表连接正常。", 12, palette.muted, false));
+        java.util.Map<String,JSONObject> checks = new java.util.HashMap<>();
+        for (JSONObject item : rows(directory, "agentHealth")) checks.put(item.optString("id"), item);
+        int count = 0;
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
+        for (JSONObject route : rows(directory, "agentCatalog")) {
+            String id = route.optString("id");
+            String name = route.optString("roomName", route.optString("name", id));
+            if (!(name + " " + route.optString("runtime")).toLowerCase(Locale.ROOT).contains(query)) continue;
+            count++;
+            JSONObject entry = checks.get(id);
+            String state = entry != null ? entry.optString("state") : !route.optBoolean("online") ? "offline"
+                    : id.startsWith("api:") ? "unknown" : "connected";
+            LinearLayout card = box(false);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setBackground(ChatSurfaceUi.rounded(app, palette.panelSurface, palette.rim, DesignTokens.RADIUS_PANEL));
+            card.addView(label(name, 15, palette.text, true));
+            card.addView(label(agentState(state), 13, palette.accent, true));
+            if (entry != null) {
+                StringBuilder info = new StringBuilder();
+                String[] keys = {"checkedAt","lastSuccess","expiresAt","blockedUntil"};
+                String[] titles = {"检查于","最近成功","登录到期","暂停派发至"};
+                for (int i = 0; i < keys.length; i++) if (entry.optLong(keys[i]) > 0)
+                    info.append(titles[i]).append(" ").append(format.format(new java.util.Date(entry.optLong(keys[i])))).append("   ");
+                if (entry.has("latencyMs")) info.append(entry.optLong("latencyMs")).append(" ms   ");
+                if (entry.optInt("failures") > 0) info.append("连续失败 ").append(entry.optInt("failures")).append(" 次");
+                if (info.length() > 0) card.addView(label(info.toString().trim(), 12, palette.muted, false));
+                if ("login".equals(state)) card.addView(label(route.optString("runtime").startsWith("botark-")
+                        ? "请在对应设备的 BotArk 中重新登录，再点检查" : "请检查通道密钥和账号权限", 13, palette.muted, false));
+                if (directory.optBoolean("canManageChannels") && entry.optBoolean("probe") && !"busy".equals(state)) {
+                    card.addView(ChatSurfaceUi.pillButton(app, palette, "立即检查", false, false, () -> {
+                        if (!checkId.isEmpty()) { toast("正在检查，请稍后"); return; }
+                        checkId = UUID.randomUUID().toString();
+                        sync.setText("正在检查…");
+                        app.js("researchRequest('agent.probe',{id:" + JSONObject.quote(id) + "}," + JSONObject.quote(checkId)
+                                + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
+                    }));
+                }
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(8);
+            list.addView(card, lp);
+        }
+        if (count == 0) list.addView(label("没有匹配的 Agent", 14, palette.muted, false));
     }
 
     private void drawDevices() {

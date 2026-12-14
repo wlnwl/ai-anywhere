@@ -17,6 +17,32 @@ const assignment: CollabAssignment = {
   files: [{ id: 'f', name: 'widget.ts', text: 'export const color = 42;' }], previousResults: ['Style handoff'],
 };
 
+test('read-only health checks never send completions, leak a key, or reset an updated channel', async () => {
+  let http = 401;
+  let edit: (() => void) | undefined;
+  const channels = new AgentChannels(null, {fetch: async (url, opts) => {
+    assert.equal(String(url), 'https://api.anthropic.com/v1/models');
+    assert.equal(opts?.redirect, 'manual');
+    assert.equal(opts?.body, undefined);
+    assert.ok(!opts?.method || opts.method === 'GET');
+    edit?.();
+    return Response.json({ data: [{ id: input.model }], extra: secret }, { status: http });
+  }});
+  const { id } = channels.save({ ...input, enabled: true });
+  const check = () => channels.probe(id, new AbortController().signal);
+  const first = await check();
+  assert.equal(first.state, 'login');
+  assert.ok(first.blockedUntil && !JSON.stringify(first).includes(secret));
+  http = 200;
+  const success = await check();
+  assert.equal(success.state, 'healthy');
+  assert.equal(success.lastSuccess, undefined);
+  assert.equal(success.blockedUntil, undefined);
+  http = 429;
+  edit = () => channels.save({ id, name: 'Replaced', apiKey: 'different-key' });
+  assert.equal((await check()).state, 'unknown');
+});
+
 test('channel store encrypts credentials, survives reload and keeps public projections secret-free', t => {
   const root = mkdtempSync(join(tmpdir(), 'agent-channels-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

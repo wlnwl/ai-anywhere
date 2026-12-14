@@ -95,6 +95,7 @@ export type CollabTask = {
   workspaceEdits?: boolean;
   webSearch?: boolean;
   roomMessageId?: string;
+  roomRetries?: Array<{ at: number; name: string; outcome: string }>;
   roomProgress?: { claimedAt: number; events: Array<{ kind: RoomReplyMilestone; at: number }> };
   roomAgentName?: string;
   roomBotId?: string;

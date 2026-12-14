@@ -17,6 +17,38 @@ import java.util.Set;
 final class CommandLedger {
     static final String RUNNING = "进行中", ACTION = "待处理", BLOCKED = "受阻", DONE = "已完成";
 
+    static String roomPhase(List<JSONObject> tasks) {
+        if (tasks == null || tasks.isEmpty()) return "";
+        int round = 1;
+        for (JSONObject task : tasks) round = Math.max(round, task.optInt("roomCourtRun", 1));
+        boolean managed = false, active = false, reconnecting = false, working = false, failed = false, done = false;
+        for (JSONObject task : tasks) {
+            if (task.optInt("roomCourtRun", 1) != round) continue;
+            JSONObject run = task.optJSONObject("roomManaged");
+            String status = task.optString("status");
+            if (run != null) {
+                managed = true;
+                if ("summary".equals(run.optString("phase"))) done = "completed".equals(status) && "passed".equals(run.optString("verdict"));
+            }
+            if ("running".equals(status) || "queued".equals(status)) {
+                active = true;
+                JSONObject approval = task.optJSONObject("approval");
+                if (approval != null && approval.isNull("decision")) return "⚠ 需要处理";
+                if (run != null && run.optLong("reconnectingAt") > 0) reconnecting = true;
+                JSONObject progress = task.optJSONObject("roomProgress");
+                JSONArray events = progress == null ? null : progress.optJSONArray("events");
+                if ("running".equals(status) && events != null) for (int i = 0; i < events.length(); i++) {
+                    JSONObject event = events.optJSONObject(i);
+                    if (event != null && "received".equals(event.optString("kind"))) working = true;
+                }
+            } else if (!"completed".equals(status) || task.optString("result").trim().isEmpty()) failed = true;
+        }
+        if (reconnecting) return "↻ 正在核对";
+        if (!managed && failed) return "⚠ 需要处理";
+        if (active) return working ? "◉ 执行中" : "";
+        return !managed || done ? "已完成" : "⚠ 需要处理";
+    }
+
     static List<JSONObject> rows(JSONObject object, String name) {
         JSONArray list = object.optJSONArray(name);
         if (list == null) return Collections.emptyList();

@@ -2125,12 +2125,16 @@ public class MainActivity extends Activity {
    }
    for(ConversationHistory.Message row:earlierSummary.rows)addMessage(row.kind,row.text,"",row.imagePath,row.imageName);
    List<ConversationHistory.Message> visible=conversationStream.merge(historyMessages,showFullProcess());
+   Set<String> delivered = new HashSet<>();
+   for(ConversationHistory.Message row:visible) if(row.finalReply&&!row.turnId.isEmpty()) delivered.add(row.turnId);
    boolean pendingShown=false;
    for(ConversationHistory.Message row:visible) {
      boolean live=row.id.startsWith("live:");
      if(live&&!pendingShown){showPendingSends();pendingShown=true;}
      String state=conversationStream.running&&live&&"assistant".equals(row.kind)?"正在回复…":"";
-     addMessage(row.kind,row.text,state,row.imagePath,row.imageName);
+     if ("user".equals(row.kind) && delivered.contains(row.turnId))
+       addMessage(row.kind,row.text,state,row.imagePath,row.imageName,3,0);
+     else addMessage(row.kind,row.text,state,row.imagePath,row.imageName);
    }
    if(!pendingShown)showPendingSends();
    if (body.getChildCount() == 0) {
@@ -2200,7 +2204,7 @@ public class MainActivity extends Activity {
    if (user && receipt > 0) {
      LinearLayout footer = new LinearLayout(this);
      footer.setPadding(dp(12), 0, dp(12), dp(6));
-     MessageReceipt.append(footer, "", receipt == 2, changedAt, palette.userMeta);
+     MessageReceipt.append(footer, "", receipt >= 2, changedAt, palette.userMeta, receipt == 3 ? "已完成" : "");
      card.addView(footer);
    }
    colorHistory(card);

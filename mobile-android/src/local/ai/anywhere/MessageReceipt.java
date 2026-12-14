@@ -40,6 +40,12 @@ final class MessageReceipt extends View {
     }
 
     static void append(LinearLayout bubble, String time, boolean received, long changedAt, int ink) {
+        append(bubble, time, received, changedAt, ink, "");
+    }
+
+    static void append(LinearLayout bubble, String time, boolean received, long changedAt, int ink, String phase) {
+        boolean done = "已完成".equals(phase);
+        if (!phase.isEmpty() && !done) time = time.isEmpty() ? phase : time + "  " + phase;
         Context context = bubble.getContext();
         float density = context.getResources().getDisplayMetrics().density;
         LinearLayout footer = new LinearLayout(context);
@@ -53,7 +59,11 @@ final class MessageReceipt extends View {
         }
         LinearLayout.LayoutParams icon = new LinearLayout.LayoutParams(Math.round(20 * density), Math.round(16 * density));
         if (!time.isEmpty()) icon.setMarginStart(Math.round(3 * density));
-        footer.addView(new MessageReceipt(context, received, changedAt, ink), icon);
+        if (!"正在发送".equals(phase)) {
+            MessageReceipt mark = new MessageReceipt(context, done || received, changedAt, done ? 0xff27aa78 : ink);
+            if (done) mark.setContentDescription(phase);
+            footer.addView(mark, icon);
+        }
         bubble.addView(footer, new LinearLayout.LayoutParams(-1, -2));
     }
 

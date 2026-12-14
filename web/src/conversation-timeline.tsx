@@ -256,6 +256,6 @@ function TurnDeliveryNote({ row, receiptOnly, retry, dismiss, recheck }: { row: 
     {row.state !== 'checking' && <button type="button" onClick={() => dismiss?.(row)}>
       {t('收起记录', 'Dismiss receipt')}</button>}
     {receiptOnly && expanded && <div className="turn-delivery-original">{row.visible}</div>}
-    {receiptOnly && row.acknowledged && row.state !== 'rejected' && <MessageReceipt state="sent" />}
+    {receiptOnly && <MessageReceipt stored={!!row.acknowledged && row.state !== 'rejected'} state={row.state === 'checking' ? (row.acknowledged ? 'checking' : 'sending') : 'attention'} />}
   </div>;
 }

@@ -1,0 +1,66 @@
+import type { NativeBotAccount } from './accounts'
+
+type Result = { ok: true; data: unknown } | { ok: false; status: number }
+type Checks = {
+  session: (id: string) => Promise<{ signedIn: boolean } | undefined>
+  dot: (req: { accountId: string; op: 'authStatus' } | { accountId: string; op: 'listDots'; ensureDefault: false }) => Promise<Result>
+  cue: (req: { accountId: string; op: 'listAgents' }) => Promise<Result>
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {}
+}
+
+export function nativeFailure(error: unknown): [number, string] {
+  const message = error instanceof Error ? error.message : ''
+  const status = Number(/^dot_(?:auth|init|send)_failed_(\d+)$/.exec(message)?.[1] ?? object(error).status)
+  if (status === 401 || status === 403 || message === 'dot_login_required' || message === 'botark_native_login_required')
+    return [409, 'botark_native_login_required']
+  if (status === 402 || message === 'botark_native_quota') return [402, 'botark_native_quota']
+  if (status === 429 || message === 'botark_native_limited') return [429, 'botark_native_limited']
+  if (status >= 500 || status === 0 || message === 'botark_native_unavailable') return [503, 'botark_native_unavailable']
+  if (message === 'dot_room_changed' || message === 'botark_native_account_changed') return [409, 'botark_native_account_changed']
+  if (message === 'botark_native_turn_aborted') return [504, message]
+  if (message === 'botark_muse_no_reply' || message === 'botark_cue_no_reply' ||
+      message === 'dot_no_confirmed_reply' || message === 'dot_send_unconfirmed') return [502, 'botark_native_unconfirmed']
+  return [502, 'botark_native_turn_failed']
+}
+
+function read(result: Result) {
+  if (!result.ok) throw Object.assign(new Error('probe'), { status: result.status })
+  return result.data
+}
+
+// Use only the operator-selected account's own SDK. No chat turn, new room, cookies or interactive window.
+export async function probeNative(bot: NativeBotAccount, checks: Checks) {
+  const { accountId } = bot
+  if (bot.platform === 'meta-muse') {
+    const value = await checks.session(accountId)
+    if (!value?.signedIn) throw new Error('botark_native_login_required')
+    return { ok: true }
+  }
+  if (bot.platform === 'cue') {
+    const agents = read(await checks.cue({ accountId, op: 'listAgents' }))
+    const selected = Array.isArray(agents) && bot.cueAgentId && agents.filter(a => object(a).id === bot.cueAgentId)
+    if (!selected || selected.length !== 1 || (bot.sessionId && (selected[0].sessionId ?? selected[0].taskId) !== bot.sessionId))
+      throw new Error('botark_native_account_changed')
+    return { ok: true }
+  }
+  const auth = async () => {
+    const value = object(read(await checks.dot({ accountId, op: 'authStatus' })))
+    if (!value.signedIn || value.accountId !== accountId) throw new Error('dot_login_required')
+    return value
+  }
+  const before = await auth()
+  // BotArk's authenticated read handles supported OAuth refreshes, including within five minutes of expiry.
+  const list = object(read(await checks.dot({ accountId, op: 'listDots', ensureDefault: false })))
+  const selected = object(list.activeDot)
+  if (!selected.id || (before.activeDotId && before.activeDotId !== selected.id) ||
+      (bot.sessionId && bot.sessionId !== selected.messagingRoomId)) throw new Error('dot_room_changed')
+  const after = await auth()
+  if (before.chatgptAccountId !== after.chatgptAccountId || before.activeDotId !== after.activeDotId)
+    throw new Error('dot_room_changed')
+  const expiresAt = typeof after.expiresAtMs === 'number' ? after.expiresAtMs : undefined
+  if (expiresAt && expiresAt <= Date.now()) throw new Error('dot_login_required')
+  return { ok: true, expiresAt }
+}

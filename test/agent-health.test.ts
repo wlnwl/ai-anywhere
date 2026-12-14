@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ChannelHealth } from '../src/server/agent-health.js';
+import { failureCondition } from '../src/shared/agent-health.js';
+import { nativeFailure, probeNative } from '../native-botark/health.js';
+import type { NativeBotAccount } from '../native-botark/accounts.js';
+
+test('health preserves only safe causes, cooldowns and real chat successes', async () => {
+  let now = 100000;
+  const health = new ChannelHealth(() => now);
+  const id = 'api:one';
+  assert.equal(health.read(id).state, 'unknown');
+  await health.observe(id, async () => now += 120);
+  const last = now;
+  health.failure(id, new Error('abcd private text'));
+  assert.equal(health.read(id).latencyMs, 120);
+  assert.equal(health.read(id).failures, 0);
+  for (const why of ['botark_native_turn_failed', 'botark_cloud_unreachable', 'agent_api_http_503']) health.failure(id, why);
+  assert.throws(() => health.checkDispatch(id), /cooling_down/);
+  health.checkDispatch('api:other');
+  assert.equal(health.read(id).blockedUntil, now + 60000);
+  now += 60000;
+  health.checkDispatch(id);
+  health.success(id, now - 5, true, now + 3600000);
+  assert.equal(health.read(id).state, 'expiring');
+  assert.equal(health.read(id).lastSuccess, last);
+  assert.equal(health.read(id).failures, 0);
+  now += 3600000;
+  assert.equal(health.read(id).state, 'login');
+  health.failure(id, new Error('agent_api_http_429'));
+  await assert.rejects(health.observe(id, async () => assert.fail()), /429/);
+  assert.equal(health.read(id).failures, 1);
+  health.success(id, now, true);
+  assert.equal(health.read(id).blockedUntil, undefined);
+  health.failure(id, 'botark_native_login_required');
+  assert.throws(() => health.checkDispatch(id), /login_required/);
+  health.forget(id);
+  assert.equal(health.read(id).state, 'unknown');
+});
+test('Dot and Cue preserve the distinction between auth, rate limits, credit, availability and ambiguous delivery', () => {
+  for (const [code, state] of [[401, 'login'], [403, 'login'], [402, 'quota'], [429, 'limited'], [503, 'unavailable']] as const) {
+    for (const e of [new Error('dot_init_failed_' + code), new Error('dot_send_failed_' + code),
+      Object.assign(new Error('sensitive'), { status: code })]) {
+      assert.equal(failureCondition(nativeFailure(e)[1]), state);
+    }
+  }
+  assert.equal(failureCondition(nativeFailure(new Error('dot_send_unconfirmed'))[1]), 'uncertain');
+  assert.equal(failureCondition(nativeFailure(new Error('private'))[1]), 'uncertain');
+  assert.equal(failureCondition('private with 401 inside'), undefined);
+});
+
+const bot: NativeBotAccount = { botId: 'example', accountId: 'private', platform: 'dot', name: 'demo',
+  accountName: 'local', status: 'online', sessionId: 'room' };
+test('native probe uses the selected account only, refreshes supported reads without creating a room or sending', async () => {
+  const ops: string[] = [];
+  const expires = Date.now() + 7200000;
+  let active = 'dot';
+  const checks: Parameters<typeof probeNative>[1] = {
+    session: async () => ({ signedIn: false }),
+    cue: async () => ({ ok: true, data: [{ id: 'cue', sessionId: 'room' }] }),
+    dot: async req => {
+      assert.equal(req.accountId, bot.accountId);
+      ops.push(req.op);
+      if (req.op === 'listDots') {
+        assert.equal(req.ensureDefault, false);
+        return { ok: true, data: { activeDot: { id: active, messagingRoomId: 'room' } } };
+      }
+      return { ok: true, data: { signedIn: true, accountId: 'private', activeDotId: 'dot',
+        expiresAtMs: ops.length === 1 ? 1000 : expires } };
+    },
+  };
+  assert.deepEqual(await probeNative(bot, checks), { ok: true, expiresAt: expires });
+  assert.deepEqual(ops, ['authStatus', 'listDots', 'authStatus']);
+  active = 'wrong';
+  await assert.rejects(probeNative(bot, checks), /dot_room_changed/);
+  await assert.rejects(probeNative({ ...bot, platform: 'meta-muse' }, checks), /login_required/);
+  assert.deepEqual(await probeNative({ ...bot, platform: 'cue', cueAgentId: 'cue' }, checks), { ok: true });
+  await assert.rejects(probeNative({ ...bot, platform: 'cue', cueAgentId: 'other' }, checks), /account_changed/);
+});

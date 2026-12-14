@@ -53,7 +53,7 @@ for (const [path, { original, target }] of files) {
 }
 const nativeDir = join(root, 'src/main/anywhere-native');
 await mkdir(nativeDir, { recursive: true });
-for (const name of ['host.ts', 'accounts.ts', 'muse.ts', 'dot.ts', 'cue.ts', 'cue.upstream.test.ts']) {
+for (const name of ['host.ts', 'health.ts', 'accounts.ts', 'muse.ts', 'dot.ts', 'cue.ts', 'cue.upstream.test.ts']) {
   await writeFile(join(nativeDir, name), await readFile(join(overlay, name)));
 }
 await writeFile(join(root, 'src/renderer/src/anywhere-native.ts'), await readFile(join(overlay, 'publish-accounts.ts')));

@@ -45,8 +45,14 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
   let canContinueCourt = false;
   const request = async <T,>(action: string, payload: Record<string, unknown>) => {
     if (action === 'collab.list') return { projects, coordinatorRoomTemplate: supported, threeProvincesRoomTemplate: courtSupported,
+      agentHealth: [{ id: 'api:test', state: 'login', failures: 1, probe: true }],
+      replyOptions: { failed: 'ready' },
       canManageChannels: canManage, canContinueCourt, agentCatalog: catalog, viewerId: 'user' } as T;
     if (action === 'collab.files.list') return { files: [] } as T;
+    if (action === 'agent.probe') {
+      assert.deepEqual(payload, { id: 'api:test' });
+      return { id: 'api:test', state: 'healthy', checkedAt: 100, failures: 0 } as T;
+    }
     writes.push({ action, payload });
     if (action === 'collab.createProject' && writes.length === 1) throw Error('request_timeout');
     if (action === 'collab.createProject') {
@@ -360,5 +366,24 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
       projectId: 'court', coordinatorId: lead.id, managed: false,
     } });
     assert.match(element(management).textContent!, /已关闭/);
+    const research = { ...source, members: team.members, roomMessages: [{ id: 'question', text: 'test',
+      createdAt: 1, authorId: 'user', authorName: 'User', targetDeviceIds: ['pc', 'api:test'] }],
+      tasks: [{ ...task, roomMessageId: 'question', id: 'ok', status: 'completed', result: 'Keep' },
+        { ...task, roomMessageId: 'question', id: 'failed', targetDeviceId: 'api:test',
+          status: 'failed', result: 'agent_login_required', updatedAt: 33 }] } as CollabProject;
+    projects[0] = research;
+    address.search = '?project=source&section=room';
+    await open(true);
+    assert.equal(document.querySelectorAll('.room-retry').length, 1);
+    assert.equal(document.querySelectorAll('[data-phase="attention"]').length, 1);
+    await click('.room-retry button');
+    assert.equal(writes.at(-1)?.action, 'collab.room.retry');
+    assert.deepEqual(writes.at(-1)?.payload, { projectId: 'source', messageId: 'question', taskId: 'failed', expectedAt: 33 });
+    await click('[aria-label="Agent 健康中心"]');
+    assert.ok(document.querySelector('.agent-health-sheet[open]'));
+    assert.match(element('.agent-health-sheet [data-state="login"]').textContent!, /需要重新登录/);
+    await click('.agent-health-sheet li[data-state="login"] button');
+    assert.equal(document.querySelectorAll('.agent-health-sheet li[data-state="healthy"]').length, 1);
+    assert.equal(writes.at(-1)?.action, 'collab.room.retry');
   } finally { await act(async () => root.unmount()); }
 });

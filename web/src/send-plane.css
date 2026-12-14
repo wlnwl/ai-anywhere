@@ -34,6 +34,11 @@
   color: var(--appearance-accent, currentColor);
 }
 
+.message-receipt[data-phase="done"] { color: var(--success, #30ad78); }
+.message-receipt[data-phase="working"] { color: var(--appearance-accent, currentColor); }
+.message-receipt[data-phase="attention"] { color: var(--warning, #d08a29); }
+.message-receipt > span { margin-right: 4px; font-size: 11px; line-height: 15px; }
+
 .send-plane-flight {
   position: fixed;
   inset: 0;

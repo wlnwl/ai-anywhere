@@ -39,6 +39,9 @@ function string(value: unknown): value is string {
 function rpcData(result: Awaited<ReturnType<CueRpc>>): unknown {
   if (result.ok) return result.data
   if (result.status === 401 || result.status === 403) throw new Error('botark_native_login_required')
+  if (result.status === 429) throw new Error('botark_native_limited')
+  if (result.status === 402) throw new Error('botark_native_quota')
+  if (result.status >= 500) throw new Error('botark_native_unavailable')
   if (result.status === 404 || result.status === 409) throw new Error('botark_native_account_changed')
   if (result.status === 499) throw new Error('botark_native_turn_aborted')
   throw new Error('botark_native_turn_failed')
