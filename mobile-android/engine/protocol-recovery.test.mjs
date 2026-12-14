@@ -373,6 +373,130 @@ test('unavailable or interrupted inbox reads cannot show a stale approval as cur
   assert.deepEqual(latest().rows,[]);
 });
 
+test('a failed legacy approval read keeps allowed watches and drops removed or restricted sessions', () => {
+  const { h, pc, request, reply, latest } = inboxSession();
+  const sessions = [{id:'a',status:'idle'}, {id:'b',status:'active'}, {id:'c',status:'idle'}, {id:'d',status:'idle'}];
+  const watch = () => pc.frames.filter(frame => frame.action === 'task.notifications.watch').at(-1).payload;
+  h.context.watchTaskNotifications('b');
+  reply(pc, request().requestId, {sessions});
+  reply(pc, request().requestId, {approvals:[{threadId:'a'}, {threadId:'c'}, {threadId:'d'}]});
+  assert.deepEqual([...watch().threadIds], ['b','a','c','d']);
+  h.context.refreshTaskInbox();
+  reply(pc, request().requestId, {sessions:[sessions[0], sessions[1], {...sessions[2],canStartNewSession:false}, {id:'e',status:'active'}]});
+  h.advance(20_000);
+  assert.equal(latest().reason,'read_failed');
+  assert.deepEqual(latest().rows.map(r=>r.threadId), ['b','e']);
+  assert.deepEqual([...(watch().threadIds ?? [])], ['b','a','e']);
+  const notice = {type:'event', event:'task.notification',payload:{threadId:'a',kind:'completed',eventId:'done-a'}};
+  pc.incoming(notice);
+  assert.deepEqual(h.events.at(-1).frame,notice);
+  h.context.refreshTaskInbox();
+  reply(pc, request().requestId, {sessions:[sessions[0], sessions[1]]});
+  reply(pc, request().requestId, {approvals:[]});
+  assert.equal(watch().threadId,'b');
+});
+
+test('an inbox timeout hides stale counts without dropping other chats from the notification watch', () => {
+  const { h, pc, request, reply, latest } = inboxSession();
+  const snapshot = rows => ({ sessions: [], taskInbox: { complete: true, rows } });
+  const watch = () => pc.frames.filter(frame => frame.action === 'task.notifications.watch').at(-1);
+  const notice = { type: 'event', event: 'task.notification',
+    payload: { threadId: 'a', kind: 'completed', eventId: 'turn:1' } };
+  h.context.watchTaskNotifications('b');
+  reply(pc, request().requestId, snapshot([{ threadId: 'a', state: 'running' }]));
+  assert.deepEqual([...watch().payload.threadIds], ['b', 'a']);
+
+  h.context.refreshTaskInbox();
+  h.advance(20_000);
+  assert.equal(latest().status, 'unavailable');
+  assert.equal(latest().reason, 'read_failed');
+  assert.deepEqual(latest().rows, []);
+  h.context.setForeground(false);
+  h.advance(15_000);
+  assert.deepEqual(Array.from(watch().payload.threadIds ?? []), ['b', 'a']);
+  pc.incoming(notice);
+  assert.deepEqual(h.events.at(-1).frame, notice);
+
+  h.context.setForeground(true);
+  reply(pc, request().requestId, snapshot([]));
+  assert.equal(latest().status, 'synced');
+  assert.equal(watch().payload.threadId, 'b');
+  const before = h.events.length;
+  pc.incoming(notice);
+  assert.equal(h.events.length, before);
+});
+
+test('the foreground inbox keeps live approvals with system notifications off and unsubscribes in the background', () => {
+  for (const initiallyEnabled of [false, true]) {
+    const { h, pc, request, reply, latest } = inboxSession();
+    const watch = () => pc.frames.filter(frame => frame.action === 'task.notifications.watch').at(-1);
+    const snapshot = rows => ({ sessions: [], taskInbox: { complete: true, rows } });
+    const notice = threadId => ({ type: 'event', event: 'task.notification',
+      payload: { threadId, kind: 'approval', eventId: 'approval:1' } });
+    if (initiallyEnabled) h.context.watchTaskNotifications('b');
+    reply(pc, request().requestId, snapshot([{ threadId: 'a', state: 'running' }]));
+    h.context.watchTaskNotifications('');
+    assert.equal(watch().payload.threadId, 'a');
+    const before = h.events.length;
+    pc.incoming(notice('b'));
+    assert.equal(h.events.length, before);
+    pc.incoming(notice('a'));
+    assert.deepEqual(h.events.at(-1).frame, notice('a'));
+    const previous = request().requestId;
+    h.advance(400);
+    assert.notEqual(request().requestId, previous);
+    reply(pc, request().requestId, snapshot([{ threadId: 'a', state: 'approval' }, { threadId: 'c', state: 'running' }]));
+    assert.equal(latest().rows[0].state, 'approval');
+    assert.deepEqual([...watch().payload.threadIds], ['a', 'c']);
+
+    h.context.setForeground(false);
+    assert.deepEqual([...watch().payload.threadIds], []);
+    const last = watch();
+    const paused = h.events.length;
+    pc.incoming(notice('c'));
+    h.advance(60_000);
+    assert.equal(h.events.length, paused);
+    assert.equal(watch(), last);
+  }
+});
+
+test('failed inbox reads cannot extend a watch across background opt-out, channel loss, account or device changes', () => {
+  for (const change of ['opt-out', 'disconnect', 'account', 'device']) {
+    const { h, ws, pc, request, reply } = inboxSession();
+    h.context.watchTaskNotifications('b');
+    reply(pc, request().requestId, { sessions: [], taskInbox: { complete: true, rows: [{ threadId: 'a', state: 'approval' }] } });
+    h.context.refreshTaskInbox();
+    pc.incoming({ type: 'response', requestId: request().requestId, ok: false });
+    const watch = () => pc.frames.filter(frame => frame.action === 'task.notifications.watch').at(-1);
+    assert.deepEqual(Array.from(watch().payload.threadIds ?? []), ['b', 'a']);
+
+    if (change === 'opt-out') {
+      h.context.watchTaskNotifications('');
+      assert.equal(watch().payload.threadId, 'a');
+      h.context.setForeground(false);
+      assert.deepEqual([...watch().payload.threadIds], []);
+    } else if (change === 'device') {
+      h.context.selectDevice('other');
+      h.channels.at(-1).becomeReady();
+    } else {
+      ws.close(1006);
+      h.advance(500);
+      h.sockets.at(-1).server({ type: 'auth.ok', teamAuth: { account: { id: change === 'account' ? 'bob' : 'alice' } }, ...h.devices() });
+      h.channels.at(-1).becomeReady();
+    }
+    const current = h.channels.at(-1);
+    const before = h.events.length;
+    for (const channel of new Set([pc, current])) {
+      channel.incoming({ type: 'event', event: 'task.notification', payload: { threadId: 'a', kind: 'approval', eventId: 'approval:1' } });
+    }
+    assert.equal(h.events.length, before, change);
+    const count = current.frames.length;
+    h.advance(15_000);
+    if (change === 'disconnect') assert.equal(current.frames.at(-1).payload.threadId, 'b');
+    else assert.equal(current.frames.length, count, change);
+  }
+});
+
 test('account direct and shared chats work without any paired desktop and keep their reply routes separate', () => {
   const h = harness(), ws = loginForChats(h);
   const ui = h.context, account = 'member-a';

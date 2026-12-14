@@ -57,11 +57,16 @@ let watchRequestId = '';
 let taskWatchTimer: ReturnType<typeof setTimeout> | null = null;
 const inbox = new TaskInbox(
   (requestId, action, payload) => Boolean(canConnectDevice() && channel?.sendFrame({ type: 'request', requestId, action, payload })),
-  (rows, status, reason) => {
+  (rows, status, reason, eligible) => {
     emit('taskInbox', { deviceId: route, teamAccountId, rows, status, reason });
+    // A failed read makes counts unknown. It does not mean the watched tasks ended.
+    if (reason === 'read_failed' && !eligible) return;
     if (status === 'synced' || status === 'unavailable') {
       const previous = watchIds();
-      taskWatchPeers = rows.map(row => row.threadId);
+      const peers = rows.map(row => row.threadId);
+      taskWatchPeers = eligible
+        ? [...new Set([...taskWatchPeers.filter(id => previous.includes(id) && eligible.has(id)), ...peers])]
+        : peers;
       if (previous.join('\n') !== watchIds().join('\n')) renewTaskWatch();
     }
   },

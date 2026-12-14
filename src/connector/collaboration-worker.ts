@@ -54,7 +54,9 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
     task.roomManaged && task.workspaceEdits && worktree
       ? task.roomManaged.recovery === 'verify'
         ? '这是补证任务。只补跑测试和交付所需的证据文件，保持已有代码补丁不变。不得提交、合并、发布、提权或操作外部设备。'
-        : '这是正式托管执行任务。直接在当前独立 Git 工作树实现本次指令并运行相关测试，汇报修改、命令、退出状态和未验证项。不要只提方案。不得提交、合并、发布、提权或操作外部设备。'
+        : task.roomManaged.transfer
+          ? '这是候补接管任务。仅修复移交的文件。若工具允许执行命令，请运行相关测试。若不允许，请列出未验证项，交由原工部补跑测试。不得提交、合并、发布、提权或操作外部设备。'
+          : '这是正式托管执行任务。直接在当前独立 Git 工作树实现本次指令并运行相关测试，汇报修改、命令、退出状态和未验证项。不要只提方案。不得提交、合并、发布、提权或操作外部设备。'
       : 'Reply to the current message in the shared project chat, using the language of the conversation. Answer in text and leave the workspace unchanged.',
     ...(roomToolApprovals ? ['If a tool is unavailable or a request is denied, write a final reply from the available context and explain what could not be verified.'] : []),
     ...(androidEnvironment ? [
@@ -135,6 +137,10 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
         turnId = payload.turnId || turnId;
         switch (frame.event) {
           case 'turn.started': activity?.mark('model'); milestone?.('started'); break;
+          case 'turn.progress': activity?.updateProgress(payload); break;
+          case 'turn.reasoning':
+            if (payload.publicSummary === true && typeof payload.text === 'string') activity?.publicSummary(payload.text);
+            break;
           case 'tool.started':
             activity?.tool(payload.managedStage ?? (payload.runningCheck ? 'test' : 'tool'));
             milestone?.(payload.runningCheck ? 'testing' : 'tool'); break;

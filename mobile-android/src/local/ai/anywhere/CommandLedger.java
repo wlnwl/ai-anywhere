@@ -94,7 +94,9 @@ final class CommandLedger {
         if (mode != null) {
             if (mode.has("reconnectingAt")) return "自动恢复中";
             switch (mode.optString("phase")) {
-                case "work": return mode.optInt("attempt", 1) == 1 ? "执行" : "返工 " + (mode.optInt("attempt") - 1) + "/" + mode.optInt("reworkLimit", 2);
+                case "work":
+                    if ("verify".equals(mode.optString("recovery"))) return "补证";
+                    return mode.optInt("attempt", 1) == 1 ? "执行" : "返工 " + (mode.optInt("attempt") - 1) + "/" + mode.optInt("reworkLimit", 2);
                 case "acceptance": return "独立验收";
                 case "summary": return "总指挥汇总";
             }
@@ -193,6 +195,7 @@ final class CommandLedger {
 
         void resolve() {
             int attempt = 1;
+            Set<String> previousWork = new HashSet<>();
             JSONObject summary = null, current = null;
             boolean pending = false, stopped = false, attention = false, managed = false;
             for (JSONObject task : steps) {
@@ -200,7 +203,10 @@ final class CommandLedger {
                 JSONObject m = task.optJSONObject("roomManaged");
                 if (m == null) continue;
                 managed = true;
-                if ("work".equals(m.optString("phase"))) attempt = Math.max(attempt, m.optInt("attempt"));
+                if ("work".equals(m.optString("phase"))) {
+                    attempt = Math.max(attempt, m.optInt("attempt"));
+                    if (m.has("priorWorkId")) previousWork.add(m.optString("priorWorkId"));
+                }
                 if ("summary".equals(m.optString("phase"))) summary = task;
                 if (m.has("checklist")) checklist = rows(m, "checklist");
             }
@@ -219,7 +225,8 @@ final class CommandLedger {
                 JSONObject m = task.optJSONObject("roomManaged");
                 String role = task.optString("publicationRole");
                 if ((m != null && "work".equals(m.optString("phase")) &&
-                        m.optInt("attempt", 1) < attempt && !retained.contains(task.optString("id"))) ||
+                        (previousWork.contains(task.optString("id")) ||
+                         m.optInt("attempt", 1) < attempt && !retained.contains(task.optString("id")))) ||
                         (publication != null && ("work".equals(role) || "review".equals(role)) &&
                                 task.optInt("publicationRound", 1) < publication.optInt("round", 1))) {
                     replaced.add(task);

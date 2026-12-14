@@ -50,6 +50,9 @@ export function managedInstructions(task: CollabTask, approved: boolean) {
     '这是补证任务。前次交付已在本次独立工作树中恢复。保持代码与补丁不变，只补齐测试记录或缺失的交付文件。' +
     '用单独一条命令原样执行任务要求的测试，不要加前置变量、拼接命令、管道或重定向。若发现代码需要修复，只报告失败，不在本步骤修改代码。' +
     '补证原因：' + mode.reason;
+  if (mode.phase === 'work' && mode.transfer) return common +
+    '这是受限的候补接管。只能修复指定文件，禁止扩大权限。有执行权限时提交实际测试记录；不允许执行命令时明确说明，由原工部单独补证。' +
+    '退回原因：' + mode.reason;
   if (mode.phase === 'work') return common + (task.workspaceEdits
     ? '当前工作目录是连接器分配的唯一可写交付树，以此为准。必须实际完成当前改动并执行相关测试。' +
       '中继只认连接器记录的测试退出码。请用单独一条命令运行对应的测试，如 node --test test/example.test.cjs、npm test、./gradlew :app:testDebugUnitTest 或 python -m pytest。' +
@@ -200,13 +203,17 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
       return stop('execution', '已保存中断前补丁，但未取得门下省退回返工结论，禁止开始新写入。');
     const issue = receiptIssue(worker, prior(worker), required, artifactRequired);
     if (issue?.recovery === 'manual') return stop(issue.failureKind, issue.reason);
-    if (issue) remedies.set(worker.id, issue);
+    const targeted = target && target[2].split(/[、，,]/).some(name => name.trim() === worker.roomAgentName?.split(/[（(]/)[0].trim());
+    // Missing receipts must not downgrade an explicit code defect to a proof-only task.
+    if (target && targeted && target[1] === '返工' && (!issue || issue.recovery === 'verify')) {
+      remedies.set(worker.id, { failureKind: 'implementation', recovery: 'repair', reason });
+    } else if (issue) remedies.set(worker.id, issue);
     else if (worker === writer && missing.length) {
       remedies.set(worker.id, { failureKind: 'evidence', recovery: 'verify',
         reason: '请保留本轮代码，仅补齐验收证据：' + missing.map(item => item.label).join('、').slice(0, 400) });
     }
-    else if (target && target[2].split(/[、，,]/).some(name => name.trim() === worker.roomAgentName?.split(/[（(]/)[0].trim())) {
-      const verify = target[1] === '补证' && worker.workspaceEdits;
+    else if (targeted) {
+      const verify = worker.workspaceEdits;
       remedies.set(worker.id, { failureKind: verify ? 'evidence' : 'implementation', recovery: verify ? 'verify' : 'repair', reason });
     }
   }
@@ -244,7 +251,7 @@ export function managedCheckpoint(project: CollabProject, summary: CollabTask) {
   const mode = summary.roomManaged!;
   const workers = project.tasks.filter(row => row.roomManaged?.phase === 'work' &&
     row.roomParentTaskId === summary.roomReturnForTaskId && row.roomMessageId === summary.roomMessageId &&
-    (row.roomManaged.attempt === mode.attempt || mode.retainedWorkIds?.includes(row.id)));
+    summary.roomSummaryTaskIds?.includes(row.id) && (row.roomManaged.attempt === mode.attempt || mode.retainedWorkIds?.includes(row.id)));
   return {
     round: summary.roomCourtRun ?? 1, verdict: mode.verdict, failureKind: mode.failureKind, reason: mode.reason,
     workers: workers.map(row => ({ name: row.roomAgentName, status: row.status, worktree: row.worktree,
@@ -253,8 +260,11 @@ export function managedCheckpoint(project: CollabProject, summary: CollabTask) {
   };
 }
 
-export function managedRework(check: CollabTask, workers: CollabTask[], dispatch: CollabTask, remedies: Map<string, Remedy>) {
-  const attempt = check.roomManaged!.attempt + 1;
+export function managedRework(check: CollabTask, workers: CollabTask[], dispatch: CollabTask, remedies: Map<string, Remedy>,
+    verifyTransfer: boolean) {
+  // AGY may edit the handed-off files but cannot run commands. The original
+  // writer verifies that same patch once, within the existing repair attempt.
+  const attempt = check.roomManaged!.attempt + (verifyTransfer ? 0 : 1);
   if (attempt > (check.roomManaged!.reworkLimit ?? 2) + 1) return;
   const revisions: CollabTask[] = [];
   const retained: string[] = [];

@@ -334,12 +334,21 @@ async function dispatchAction({
     }
     const desktopStatuses = getDesktopStatuses();
     refreshDesktopThreads(sessions[0]?.id);
+    const ownedTurns = new Set([...codex.activeTurns.values()].map(turn => turn.threadId));
     const listed = mergeDesktopSessionStatuses(
       sessions.map(session => mode === 'desktop' && codex.ownsManagedSession?.(session?.id) === true
         ? { ...session, executionRoute: 'appServer' } : session),
       desktopStatuses?.threads || [],
-      [...codex.activeTurns.values()].map(turn => turn.threadId),
+      ownedTurns,
     );
+    if (payload.sidebar === true && payload.includeApprovalState === true && ownedTurns.size) {
+      // Only read the local queue once. Looking up a specific thread here can take over its event stream.
+      const { approvals } = await codex.listApprovals(undefined);
+      const waiting = new Set(approvals.map((item: Payload) => item.threadId));
+      for (const row of listed) {
+        if (ownedTurns.has(row.id) && codex.canOwnSession(row.id)) row.waitingOnApproval = waiting.has(row.id);
+      }
+    }
     return {
       sessions: payload.sidebar === true ? listed.map(sidebarSession) : listed,
       ...(paginated && { nextCursor }),

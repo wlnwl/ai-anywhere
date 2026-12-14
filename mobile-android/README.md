@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.9.1 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.1)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.9.2 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.2)
 
 ## 任务指挥与成果交付
 
@@ -9,6 +9,12 @@
 打开三省六部的任务可以跳回原帖。管理员在「继续原帖」里补充要求。托管会分清补证、修复和执行失败，保留已经通过的部门结果。要求执行指定 Node 测试文件时，将类似 `node --test test/example.test.cjs` 的命令单独写一行。
 
 「成果交付」可查看交付文件、代码补丁、测试及报告。选择文件后使用系统文件选择器保存。请保持已登录且在线。仅在本机工作树中存在的旧文件不会自动上传。需要电脑连接器和中继均升级后才能收到新的托管文件。
+
+### 0.9.2 使用提示
+
+- 从会话抽屉或通知打开待审批任务，即可查看具体请求。另一台设备处理了当前请求时，手机会自动检查同一会话还有没有下一条。
+- 列表读取超时会提示状态暂时不可用，保留原有会话的通知订阅。切换账号、设备或断开连接后会清空旧订阅。
+- 总指挥托管的任务会区分补跑测试和修改代码。验收时，指挥中心只统计这一轮实际采用的交付。
 
 ### 0.9.1 使用提示
 

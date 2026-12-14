@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
 import { CollaborationWorker, type CollaborationRuntime } from '../src/connector/collaboration-worker.js';
 import { agyPublicationFailure, observedPublicationTest, publicationAccess, publicationAgyArgs, publicationEnvironment } from '../src/connector/publication-execution.js';
+import { activityWarning, nextPulse } from '../src/server/managed-control.js';
 import type { CollabAssignment } from '../src/shared/collaboration.js';
 import type { BridgeFrame } from '../src/shared/protocol.js';
 
@@ -71,6 +73,58 @@ test('room progress uses observed events, sends no command or text and reports e
   await worker.run();
   assert.deepEqual(reports.map(report => report.kind), ['received', 'started', 'tool', 'testing', 'reply']);
   for (const report of reports) assert.deepEqual(Object.keys(report).sort(), ['claimId', 'kind', 'projectId', 'taskId']);
+});
+
+test('managed pulses count changed public progress without forwarding content or mistaking repeats for activity', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const job = assignment('managed-progress', process.cwd());
+  job.managedControl = { remainingMs: 1_200_000, preserveWork: false };
+  job.task.roomManaged = { phase: 'office', attempt: 1,
+    activity: { stage: 'model', sequence: 0, progressAt: 0, heartbeatAt: 0 } };
+  Object.assign(job.task, { roomMessageId: 'post', workspaceEdits: false, worktreeMode: 'off' });
+  const runtime = new Runtime(emit => runtime.emit('ready', emit));
+  const ready = once(runtime, 'ready');
+  const reports: BridgeFrame[] = [];
+  let now = 0;
+  const worker = new CollaborationWorker({
+    allowedRoots: [process.cwd()], collaborationRoots: [process.cwd()], runtimeName: 'codex',
+    isBusy: () => false, createRuntime: () => runtime,
+    send(frame) {
+      if (frame.action === 'collab.managedPulse') {
+        reports.push(frame.payload);
+        const mode = job.task.roomManaged!;
+        mode.activity = nextPulse(mode.activity, frame.payload, now) ?? mode.activity;
+      }
+      queueMicrotask(() => {
+        worker.accept({ type: 'relay.response', requestId: frame.requestId, ok: true,
+          data: frame.action === 'collab.claim' ? { assignment: job } : {} });
+        if (frame.action === 'collab.finish') worker.close();
+      });
+      return true;
+    },
+  });
+  t.after(() => worker.close());
+  const run = worker.run();
+  const [emit] = await ready;
+  emit('turn.started');
+  for (let i = 1; i <= 40; i++) {
+    const step = Math.min(i, 20);
+    emit('turn.progress', { plan: { current: step, total: 20 }, extra: 'private plan ' + i });
+    emit('turn.progress', { files: { changed: 1, additions: step, deletions: 0 }, path: 'private path ' + i });
+    emit('turn.reasoning', { publicSummary: true, text: 'public summary ' + step });
+    emit('turn.reasoning', { text: 'private reasoning ' + i });
+    emit('turn.reasoning', { publicSummary: true, text: '  ' });
+    now += 15_000;
+    t.mock.timers.tick(15_000);
+    await tick();
+    if (i === 20) assert.equal(activityWarning(job.task, now), undefined);
+  }
+  assert.equal(activityWarning(job.task, now), 'stalled');
+  assert.deepEqual(reports.map(row => row.sequence), Array.from({ length: 40 }, (_, i) => 1 + 3 * Math.min(i + 1, 20)));
+  emit('turn.final', { text: 'Done' });
+  emit('turn.ended', { reason: 'completed' });
+  await run;
+  for (const report of reports) assert.deepEqual(Object.keys(report).sort(), ['claimId', 'projectId', 'sequence', 'stage', 'taskId']);
 });
 
 test('the worker advertises its actual models on first claim, applies bot selections and preserves default runs', async () => {

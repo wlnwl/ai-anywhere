@@ -20,6 +20,8 @@ import type { CodexItemsView } from './history-utils';
 import { BrandMark } from './brand-mark';
 import { AndroidDownloadLink } from './android-download-link';
 
+export type SidebarSession = Session & { waitingOnApproval?: boolean };
+
 type SessionSidebarProps = {
   historyRequest?: BridgeRequest;
   itemsView?: CodexItemsView;
@@ -29,7 +31,7 @@ type SessionSidebarProps = {
   environmentLabels?: EnvironmentLabels;
   onEnvironmentRename?: (id: string, label: string) => Promise<void>;
   onlineEnvironmentIds: string[];
-  sessions: Session[];
+  sessions: SidebarSession[];
   selectedThreadId: string | null;
   executionState: ExecutionState;
   attention: SessionAttentionState;
@@ -103,8 +105,8 @@ export const SessionSidebar = memo(function SessionSidebar({
     const ordered = (query ? sessions.filter(session => fullMatches?.has(session.id) || [session.title, session.cwd, session.preview]
       .some(value => value?.toLocaleLowerCase().includes(query))) : [...sessions])
       .sort((a, b) => sessionUpdatedAt(b.updatedAt) - sessionUpdatedAt(a.updatedAt));
-    const projects = new Map<string, Session[]>();
-    const ungrouped: Session[] = [];
+    const projects = new Map<string, SidebarSession[]>();
+    const ungrouped: SidebarSession[] = [];
     for (const session of ordered) {
       const path = session.cwd?.trim().replace(/[\\/]+$/, '');
       if (!path || !sessionProjectName(path)) { ungrouped.push(session); continue; }
@@ -118,20 +120,22 @@ export const SessionSidebar = memo(function SessionSidebar({
   const runtimeLabel = directChannels?.find(channel => channel.id === directChannelId)?.name
     || environmentDisplayName(environmentId, environmentLabels);
   const today = new Date().toDateString();
-  function chatRow(session: Session) {
+  function chatRow(session: SidebarSession) {
     const active = selectedThreadId === session.id;
-    const running = isSessionRunning(session.status) || attention[session.id] === 'running'
-      || (active && (executionState === 'running' || executionState === 'waiting'));
-    const unread = !running && attention[session.id] === 'unread';
+    const waiting = session.waitingOnApproval ?? session.status === 'waitingOnApproval';
+    const running = !waiting && (isSessionRunning(session.status) || attention[session.id] === 'running'
+      || (active && (executionState === 'running' || executionState === 'waiting')));
+    const unread = !waiting && !running && attention[session.id] === 'unread';
     const updated = sessionUpdatedAt(session.updatedAt);
     return <button type="button" key={session.id}
       className={`session-card ${active ? 'active' : ''} ${running ? 'running' : ''} ${unread ? 'completed-unread' : ''}`}
       aria-current={active ? 'page' : undefined} onClick={() => onSelect(session)}>
       <span className="session-title" title={session.title || session.id}>{session.title || session.id}</span>
       <span className="session-meta">
+        {waiting && <span className="session-approval">{t('待审批', 'Needs approval')}</span>}
         {running && <span className="session-running-dot" aria-label={t('运行中', 'Running')} title={t('运行中', 'Running')} />}
         {unread && <span className="session-unread-dot" aria-label={t('已完成，未读', 'Completed, unread')} title={t('已完成，未读', 'Completed, unread')} />}
-        {!!updated && <time title={formatDate(session.updatedAt)} dateTime={new Date(updated).toISOString()}>
+        {!waiting && !!updated && <time title={formatDate(session.updatedAt)} dateTime={new Date(updated).toISOString()}>
           {(new Date(updated).toDateString() === today ? clock : calendar).format(updated)}</time>}
       </span>
     </button>;

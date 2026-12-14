@@ -97,6 +97,39 @@ test('sidebar supplements local matches, cancels stale searches and leaves legac
   }
 });
 
+test('a background approval opens its own session and does not replace running or unread markers elsewhere', async () => {
+  const env = installDom();
+  const root = createRoot(env.document.getElementById('root')!);
+  let selected = 'b';
+  const show = (waitingOnApproval: boolean) => act(async () => {
+    root.render(createElement(SessionSidebar, {
+      open: true, environmentId: 'pc', environmentIds: ['pc'], onlineEnvironmentIds: ['pc'],
+      selectedThreadId: selected, executionState: 'running', attention: { a: 'running', c: 'unread' },
+      sessions: [{ id: 'a', title: 'Task A', status: 'active', waitingOnApproval },
+        { id: 'b', title: 'Task B' }, { id: 'c', title: 'Task C' }],
+      searchOpen: false, search: '', onSearchChange() {}, onSearchOpenChange() {},
+      onEnvironmentChange() {}, onNewSession() {}, onClose() {}, onSelect(session) { selected = session.id; },
+    }));
+  });
+  try {
+    await show(true);
+    const cards = env.document.querySelectorAll<HTMLButtonElement>('.session-card');
+    assert.match(cards[0].textContent!, /Task A.*待审批/);
+    assert.equal(cards[0].querySelector('.session-running-dot'), null);
+    assert.ok(cards[1].querySelector('.session-running-dot'));
+    assert.ok(cards[2].querySelector('.session-unread-dot'));
+    assert.equal(selected, 'b');
+    await act(async () => cards[0].click());
+    assert.equal(selected, 'a');
+    await show(false);
+    assert.doesNotMatch(cards[0].textContent!, /待审批/);
+    assert.ok(cards[0].querySelector('.session-running-dot'));
+  } finally {
+    await act(async () => root.unmount());
+    env.cleanup();
+  }
+});
+
 test('direct chat defaults to midnight and mist and remembers explicit palettes', () => {
   const env = installDom();
   try {

@@ -19,7 +19,7 @@ export class TaskInbox {
   private approvalHints = new Map<string, number>();
 
   constructor(private send: (id: string, action: string, payload: Data) => boolean,
-    private publish: (rows: InboxRow[], status: Status, reason?: Reason) => void) {}
+    private publish: (rows: InboxRow[], status: Status, reason?: Reason, eligible?: ReadonlySet<string>) => void) {}
 
   private cancel() {
     clearTimeout(this.timer);
@@ -65,8 +65,11 @@ export class TaskInbox {
 
   private finish(rows: InboxRow[], reason?: Reason) {
     const delay = this.dirty ? 400 : POLL_MS;
+    // On legacy connectors the list may succeed even when the separate approval read times out.
+    const eligible = reason === 'read_failed' && this.sessions
+      ? new Set<string>(this.sessions.filter(s => s?.id && s.canStartNewSession !== false).map(s => s.id)) : undefined;
     this.cancel();
-    this.publish(rows, reason ? 'unavailable' : 'synced', reason);
+    this.publish(rows, reason ? 'unavailable' : 'synced', reason, eligible);
     this.timer = setTimeout(() => this.refresh(), delay);
   }
 

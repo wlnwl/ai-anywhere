@@ -200,6 +200,31 @@ test('sidebar refresh bounds long prompts and searches the original title and pr
   assert.equal(sessions[0].preview, title);
 });
 
+test('sidebar refreshes local approval flags without exposing requests or changing active turn ownership', async () => {
+  const lookups: unknown[][] = [];
+  const local = ['one','two','hidden'];
+  const sessions = [...local, 'done'].map(id => ({id,title:id,status:'idle'}));
+  let waiting = true;
+  const handler = createRequestHandler(createDependencies({
+    codex: {
+      listSessions: async () => sessions,
+      activeTurns: new Map(local.map(threadId => [threadId,{threadId}])),
+      canOwnSession: (id:string) => id !== 'hidden',
+      listApprovals: (...args:unknown[]) => {
+        lookups.push(args);
+        return { approvals: waiting ? ['one','hidden','not-listed'].map(threadId => ({threadId,summary:'sensitive'})) : [] };
+      },
+    },
+  }));
+  const read = async () => (await handler(request('sessions.list',{sidebar:true,includeApprovalState:true}))).data.sessions;
+  const rows = await read();
+  assert.deepEqual(rows.map((row:any) => row.waitingOnApproval),[true,false,undefined,undefined]);
+  assert.doesNotMatch(JSON.stringify(rows),/sensitive|not-listed/);
+  waiting = false;
+  assert.equal((await read())[0].waitingOnApproval,false);
+  assert.deepEqual(lookups,[[undefined],[undefined]]);
+});
+
 test('Android inbox reads visible tasks and outstanding approvals without claiming any conversation', async () => {
   const lookups: unknown[][] = [];
   const probes: string[] = [];

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { CollabAssignment } from '../shared/collaboration.js';
 import { transferPaths, type ManagedStage } from '../shared/managed-policy.js';
+import { normalizeTurnProgress, type TurnProgress } from '../shared/turn-progress.js';
 
 export function commandStage(command: unknown, test: boolean): ManagedStage {
   if (test) return 'test';
@@ -14,6 +16,8 @@ export function commandStage(command: unknown, test: boolean): ManagedStage {
 export class ManagedActivity {
   private stage: ManagedStage = 'model';
   private sequence = 0;
+  private progress: TurnProgress = {};
+  private summaryHash?: string;
   private sending = false;
   private readonly timer: NodeJS.Timeout;
   private tools = 0;
@@ -35,6 +39,21 @@ export class ManagedActivity {
     const changed = this.stage !== stage;
     this.stage = stage;
     if (changed) this.send();
+  }
+  updateProgress(payload: unknown) {
+    // Plan and file counts arrive independently. Replaying either snapshot is a heartbeat only.
+    const next = { ...this.progress, ...normalizeTurnProgress(payload) };
+    if (isDeepStrictEqual(next, this.progress)) return;
+    this.progress = next;
+    this.mark();
+  }
+  publicSummary(text: string) {
+    const content = text.trim();
+    if (!content) return;
+    const hash = createHash('sha256').update(content).digest('hex');
+    if (hash === this.summaryHash) return;
+    this.summaryHash = hash;
+    this.mark();
   }
   tool(stage: ManagedStage) { this.tools++; this.mark(stage); }
   toolDone() {

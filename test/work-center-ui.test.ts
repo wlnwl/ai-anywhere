@@ -72,6 +72,17 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     ] };
   const active: CollabProject = { ...bare, tasks: [{ ...base, id: 'waiting', status: 'running', roomMessageId: undefined,
     roomCourtRun: undefined, title: 'Release', approval: { id: 'tool', summary: 'Device access', decision: null } }] };
+  const handoff: CollabTask = { ...base, id: 'handoff', roomManaged: { phase: 'work', attempt: 2 }, worktreePatchHash: 'same' };
+  const proof: CollabTask = { ...handoff, id: 'proof', roomManaged: {
+    phase: 'work', attempt: 2, priorWorkId: handoff.id, recovery: 'verify',
+  }, publicationTests: [{ command: 'node --test', exitCode: 0 }] };
+  const [delivery] = workEntries([{ ...team, tasks: [handoff, proof] }], 'deliveries');
+  assert.deepEqual(delivery.replaced, [handoff]);
+  assert.equal(delivery.patches, 1);
+  assert.equal(delivery.checks, 1);
+  const { RoomThreadReceipt } = await import('../web/src/room-reply-progress.js');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  assert.match(renderToStaticMarkup(createElement(RoomThreadReceipt, {targets:['pc'], replies:[handoff, proof]})), /1\/1/);
   const projects = [active, team];
   const rows = workEntries(projects, 'tasks');
   assert.deepEqual(rows.map(row => row.state), ['completed', 'attention']);

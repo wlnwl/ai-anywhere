@@ -33,6 +33,19 @@ export function sameRound(task: CollabTask, peer: CollabTask) {
     (peer.roomCourtRun ?? 1) === (task.roomCourtRun ?? 1);
 }
 
+// A transferred patch and its proof on the original writer can share the
+// same attempt. Count the department once, using the new evidence.
+export function managedWorkInRound(tasks: readonly CollabTask[]) {
+  const work = tasks.filter(t => t.roomManaged?.phase === 'work');
+  const attempt = Math.max(1, ...work.map(t => t.roomManaged!.attempt));
+  const retained = [...tasks].reverse().find(t => t.roomManaged?.attempt === attempt &&
+    t.roomManaged.retainedWorkIds)?.roomManaged?.retainedWorkIds ?? [];
+  const replaced = new Set(work.map(t => t.roomManaged!.priorWorkId).filter(Boolean));
+  const workers = work.filter(t => !replaced.has(t.id) &&
+    (t.roomManaged!.attempt === attempt || retained.includes(t.id)));
+  return { workers, retained };
+}
+
 // Only existing regular text files in a stopped worker's verified patch may be continued.
 // A path is passed to Git, the filesystem and the backup CLI, so reject shell patterns and metadata.
 export function transferPaths(content: string): string[] | undefined {

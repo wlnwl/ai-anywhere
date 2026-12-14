@@ -4,7 +4,7 @@
 
 **在手机或浏览器上继续你的 AI 编程会话。** AI Anywhere 让团队远程使用电脑和服务器上的 Codex、Antigravity、Claude Code、BotArk 助手和模型 API。中继由你自己部署，开发电脑通过出站连接接入。中继与协议基线为 [v0.4.5](docs/release-0.4.5.zh-CN.md)。
 
-[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.1 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.1) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
+[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.2 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.2) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
 
 ## 连接已有服务
 
@@ -42,6 +42,8 @@
 **0.9.0 通道健康与原帖恢复**　网页打开「Agent 健康中心」，安卓进入「指挥中心 → 通道健康」。节点连接、账号检查、最近成功回复分别显示。云端 BotArk 在空闲时只读检查，连续失败会暂停派发。登录失效时按提示在对应设备完成登录。普通项目聊天室可在原帖下只重试失败的成员，或换一位成员。送达状态不明时先核对原会话。
 
 **0.9.1 总指挥托管 4.0**　三省六部项目管理员可设置整轮时限、并行数、返工上限、相同错误停止次数，默认分别为 120 分钟、4、2、2。原帖与指挥中心会区分模型、工具、编译、下载、测试和连接器心跳。原 Codex 写入进程确认停止、补丁校验成功且门下省退回后，授权候补才可在相同 Git 基线的新工作树接管已有文本文件。执行结果不明时暂停。接管后仍需新测试回执和独立验收。
+
+**0.9.2 审批和任务交接**　网页侧栏会在相应会话旁标出「待审批」。安卓点开会话即可处理，其他设备处理完第一条后，手机会显示下一条。聊天室重试某位成员时保留其他成员的送达回执。候补 agy 没有运行命令的权限时，原 Codex 执行端接回同一份补丁补跑测试，再交给门下省复核。
 
 「任务指挥中心」也列出尚未生成执行步骤的待确认计划。网页在「任务通知与离线提醒」中开启 Web Push，浏览器通过推送服务收取不含正文的提醒。通知历史最多保留 256 条事件，面板显示最近 50 条。Android 在「更多操作 → 通知」中设置定期补收或后台实时提醒。项目提醒包括完成、受阻、审批和待确认，电脑直聊仍沿用加密通道。
 

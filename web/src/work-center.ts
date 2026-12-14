@@ -1,5 +1,6 @@
 import type { CollabProject, CollabPublication, CollabRoomMessage, CollabTask } from '../../src/shared/collaboration';
 import { t } from './i18n';
+import { managedWorkInRound } from '../../src/shared/managed-policy';
 
 export type CenterView = 'tasks' | 'deliveries';
 export type DirectDevice = { deviceId: string; name: string; online: boolean; running?: number; approval?: number; updatedAt?: number; partial?: boolean };
@@ -85,11 +86,9 @@ export function workEntries(projects: CollabProject[], view: CenterView) {
       const message = !run && first?.roomMessageId ? messages.get(first.roomMessageId) : undefined;
       const summary = tasks.find(task => task.roomManaged?.phase === 'summary' || task.roomReturnForTaskId);
       // Rework only replaces the rejected seats. A retained department still contributes its last valid receipt.
-      const attempt = Math.max(1, ...tasks.map(task => task.roomManaged?.phase === 'work' ? task.roomManaged.attempt : 1));
-      const kept = new Set([...tasks].reverse().find(task => task.roomManaged?.attempt === attempt &&
-        task.roomManaged.retainedWorkIds)?.roomManaged?.retainedWorkIds);
+      const kept = new Set(managedWorkInRound(tasks).workers);
       const replaced = tasks.filter(task =>
-        (task.roomManaged?.phase === 'work' && task.roomManaged.attempt < attempt && !kept.has(task.id)) ||
+        (task.roomManaged?.phase === 'work' && !kept.has(task)) ||
         (run && (task.publicationRole === 'work' || task.publicationRole === 'review') &&
           (task.publicationRound ?? 1) < (run.round ?? 1)));
       const removed = new Set(replaced);

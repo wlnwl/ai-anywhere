@@ -35,7 +35,7 @@ const planIntegration = 'Integrate the completed steps using their handoffs and 
 const workflowIntegration = 'Integrate all contributor changes in this workspace. Use the handoffs and patches, resolve overlaps, run the acceptance checks and report outstanding conflicts.';
 const templateRoles = getCoordinatorRoomRoles(1);
 
-type Claim = { managedControl?: true; preserveWork?: true; claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
+type Claim = { managedControl?: true; preserveWork?: true; agyTransfer?: true; claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
 type BoardState = {
   version: 1;
   projects: CollabProject[];
@@ -1260,8 +1260,9 @@ export class CollaborationBoard {
       outcome: failureCondition(task.result) ?? 'unknown' }].slice(-5);
     const replacement = roomTask(message.id, message.authorName, target, message.text, !!message.webSearch);
     if (!message.explicitTargetDeviceIds) message.explicitTargetDeviceIds = [...message.targetDeviceIds];
+    const received = message.receivedAt ? message.targetDeviceIds : message.receivedTargetIds;
+    message.receivedTargetIds = received?.filter(id => id !== prior);
     message.targetDeviceIds[index] = target.id;
-    message.receivedTargetIds = message.receivedTargetIds?.filter(id => id !== prior);
     delete message.receivedAt;
     project.tasks[project.tasks.indexOf(task)] = { ...replacement, id: task.id, createdAt: task.createdAt,
       updatedAt: at, roomRetries: history };
@@ -1907,7 +1908,11 @@ export class CollaborationBoard {
     const managedControl = !!task.roomManaged && capabilities.managedControl === true;
     const preserveWork = managedControl && !!managedFiles && managedPolicy(project).writeTransfer &&
       !!project.failoverRoutes?.length && !task.roomManaged?.transfer && task.roomManaged?.recovery !== 'verify';
+    // The backup may disconnect before review. Remember the runner that actually accepted its patch.
+    const agyTransfer = task.roomManaged?.transfer &&
+      this.roomDirectory?.agents(project.id).find(agent => agent.id === deviceId)?.runtime === 'antigravity';
     state.claims[task.id] = { claimId, deviceIdentity, ...(managedControl && { managedControl: true }),
+      ...(agyTransfer && { agyTransfer: true }),
       ...(preserveWork && { preserveWork: true }), ...(allowConflictResolution && { allowConflictResolution: true }),
       ...(workerReplies && { workerReplies: true }), ...(workerArtifacts && { workerArtifacts: true }) };
     task.status = 'running';
@@ -2093,7 +2098,7 @@ export class CollaborationBoard {
       delete assignedTask.botReasoningEffort;
       if (task.roomManaged?.transfer) {
         assignedTask.gitBaseline = task.roomManaged.transfer.base;
-        previous.push(JSON.stringify({ handover: task.handover, rule: '补丁已在新工作树恢复。只能继续修改所列文件，并重新提交测试结果。',
+        previous.push(JSON.stringify({ handover: task.handover, rule: '补丁已在新工作树恢复。只能继续修改所列文件，测试受限时交由原节点补证。',
           paths: task.roomManaged.transfer.paths }));
       } else previous.push(JSON.stringify({ handover: task.handover, rule: 'Resume this read-only step within the existing scope.' }));
     }
@@ -2367,7 +2372,10 @@ export class CollaborationBoard {
         [dispatch, check, ...workers].every(source => !source.botBindingRevoked &&
           project.bots?.some(bot => bot.id === source.roomBotId && bot.routeId === source.targetDeviceId) &&
           state.bindings[project.id]['route:' + (source.handover?.to ?? source.targetDeviceId)] === state.claims[source.id]?.deviceIdentity);
-      const revisions = canRepeat && managedRework(check, workers, dispatch, remedies);
+      const backup = workers.find(w => w.roomManaged?.transfer && remedies.get(w.id)?.recovery === 'verify');
+      const verifyTransfer = remedies.size === 1 && !!backup && !backup.publicationTests?.length &&
+        state.claims[backup.id]?.agyTransfer === true;
+      const revisions = canRepeat && managedRework(check, workers, dispatch, remedies, verifyTransfer);
       if (revisions) {
         if (transfer) {
           const next = revisions.find(row => row.roomManaged?.priorWorkId === transfer.sourceId);
@@ -2377,10 +2385,11 @@ export class CollaborationBoard {
         const index = project.tasks.indexOf(summary);
         project.tasks.splice(index, 0, ...revisions);
         const earlier = summary.roomSummaryTaskIds;
-        summary.roomSummaryTaskIds = [...earlier, ...revisions.map(t => t.id)];
+        const previous = verifyTransfer ? earlier.filter(id => id !== check.id && !remedies.has(id)) : earlier;
+        summary.roomSummaryTaskIds = [...previous, ...revisions.map(t => t.id)];
         if (roomSize(project, project.tasks.filter(t => t.roomMessageId)) <= ROOM_BYTES &&
             this.boardSize(state) <= MAX_FRAME_BYTES * 0.9) {
-          summary.roomManaged.attempt++;
+          summary.roomManaged.attempt = revisions.at(-1)!.roomManaged!.attempt;
           summary.roomManaged.retainedWorkIds = revisions.at(-1)!.roomManaged!.retainedWorkIds;
           summary.roomManaged.failureKind = decision.failureKind;
           summary.roomManaged.recovery = decision.recovery;

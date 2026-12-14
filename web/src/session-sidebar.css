@@ -133,6 +133,15 @@ details[open] > .chat-nav-row > .chat-nav-chevron { transform: translateY(-2px) 
 .chat-sidebar .session-card::before { content: none; }
 .chat-sidebar .session-title { color: inherit; font-size: 13px; font-weight: 400; line-height: 1.45; }
 .chat-sidebar .session-meta { flex: none; gap: 4px; font-size: 10.5px; color: var(--appearance-muted); }
+.chat-sidebar .session-approval {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #ed9c21 22%, var(--appearance-card));
+  color: var(--appearance-text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .chat-sidebar .session-running-dot, .chat-sidebar .session-unread-dot { width: 6px; height: 6px; }
 .chat-sidebar .empty-list { margin: 6px 8px; text-align: start; color: var(--appearance-muted); font-size: 12px; }
 .chat-nav-theme-controls {

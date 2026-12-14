@@ -665,6 +665,68 @@ test('only a verified stopped writer and independent return can move a patch to 
   assert.equal(c.claim(0).task.roomManaged?.verdict, 'passed');
 });
 
+test('an AGY handoff with no command execution gets one same-round proof on the original writer', () => {
+  for (const outcome of ['passed', 'changed', 'missing', 'failed'] as const) {
+    const {c} = supervised({writeTransfer:true, maxReworks:1});
+    c.send(true, [], '修复现有文件\nnode --test');
+    const original = c.dispatch();
+    c.change(c.claim(8),1,'node --test','draft',{status:'failed',writerStopped:true});
+    c.finish(c.claim(2),'退回返工\n返工：工部\n补上失败测试');
+    const backup = c.claim(6);
+    assert.deepEqual(checkedTransfer(backup),['file']);
+    // The restricted AGY runner can return edits but cannot run shell commands.
+    c.change(backup,0,'node --test','repair',{publicationTests:[]});
+    // A completed transfer remains eligible for proof if the backup goes offline before review.
+    if (outcome === 'passed') Object.assign(c.agents[6], { online:false,runtime:'',managedControl:false,publicationWrite:false });
+    c.finish(c.claim(2),'退回返工\n补证：工部\n缺少测试记录');
+    assert.equal(c.take(0),null,'no summary before verification');
+    assert.equal(c.take(6),null,'never reassign the proof to a command-restricted writer');
+    const proof = c.claim(8);
+    assert.equal(proof.task.roomManaged?.recovery, 'verify');
+    assert.equal(proof.task.roomManaged?.attempt, 2);
+    assert.equal(proof.task.roomMessageId, original.task.roomMessageId);
+    assert.equal(proof.task.roomManaged?.priorWorkId,backup.task.id);
+    assert.equal(proof.managedControl?.preserveWork,false);
+    assert.equal(proof.task.handover,undefined);
+    assert.match(proof.patches![0].content,/\+repair/);
+    c.change(proof,outcome === 'failed' ? 1 : 0,'node --test',outcome === 'changed' ? 'altered' : 'repair',
+      outcome === 'missing' ? { publicationTests: [] } : {});
+    const review = c.claim(2);
+    assert.deepEqual(review.task.roomSummaryTaskIds,[proof.task.id]);
+    c.finish(review,'验收通过\n已复查本轮交付');
+    assert.equal(c.take(8),null,'a proof cannot create free rework');
+    assert.equal(c.take(6),null);
+    const summary = c.claim(0);
+    assert.equal(summary.task.roomManaged?.verdict,outcome === 'passed' ? 'passed' : 'blocked');
+    assert.equal(summary.task.roomManaged?.attempt,2);
+    assert.equal(summary.previousResults.filter(s=>s.includes('/trees/'+proof.task.id)).length,1);
+    assert.equal(summary.previousResults.filter(s=>s.includes('/trees/'+backup.task.id)).length,0);
+  }
+});
+
+test('an explicit implementation defect in an AGY handoff uses the normal rework budget', () => {
+  for (const maxReworks of [1, 2]) {
+    const {c} = supervised({writeTransfer:true, maxReworks});
+    c.send(true, [], '修复现有文件\nnode --test');
+    c.dispatch();
+    c.change(c.claim(8),1,'node --test','draft',{status:'failed',writerStopped:true});
+    c.finish(c.claim(2),'退回返工\n返工：工部\n补上失败测试');
+    const backup = c.claim(6);
+    c.change(backup,0,'node --test','repair',{publicationTests:[]});
+    c.finish(c.claim(2),'退回返工\n返工：工部\n修复硬编码返回值');
+    if (maxReworks === 1) {
+      assert.equal(c.take(8),null);
+      assert.equal(c.claim(0).task.roomManaged?.verdict,'blocked');
+    } else {
+      const work = c.claim(8);
+      assert.equal(work.task.roomManaged?.attempt,3);
+      assert.equal(work.task.roomManaged?.recovery,'repair');
+      assert.match(work.task.instructions,/修复硬编码返回值/);
+      assert.equal(work.task.roomManaged?.priorWorkId,backup.task.id);
+    }
+  }
+});
+
 test('missing stop, different baseline, revoked grant, or premature acceptance cannot authorize a backup write', () => {
   for (const fault of ['uncertain','different','revoked','premature','unavailable','declined']) {
     const {c, save} = supervised({writeTransfer:true});

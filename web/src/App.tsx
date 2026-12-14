@@ -93,7 +93,7 @@ import { useConversationScroll } from './use-conversation-scroll';
 import { useTimelineImages } from './timeline-images';
 import { loadHistoryPage, mergeReplyViewPage } from './history-page-loader';
 import { useConversationExecution } from './conversation-execution';
-import { SessionSidebar } from './session-sidebar';
+import { SessionSidebar, type SidebarSession } from './session-sidebar';
 import { AndroidDownloadLink } from './android-download-link';
 import { useDirectChannels } from './direct-channels';
 import { ApprovalNotice, ArchivedSessionNotice } from './session-notices';
@@ -267,7 +267,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const [connecting, setConnecting] = useState(false);
   const [online, setOnline] = useState(false);
   const [statusText, setStatusText] = useState(t('正在连接服务器…', 'Connecting to the server…'));
-  const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<SidebarSession[]>([]);
   const [sessionAttention, setSessionAttention] = useState<SessionAttentionState>(() => (
     loadSessionAttention(initialEnvironmentIdRef.current)
   ));
@@ -730,20 +730,32 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     `${environmentId}:${threadId}:${selectedRequestRef.current}`, timelineAttachments, online, connectionEpoch, request,
   );
 
-  const refreshSessions = useCallback(async () => {
+  const refreshSessions = useCallback(async (recoverApprovals = false) => {
     const refresh = { environment: environmentIdRef.current, channel: secureChannelRef.current };
     if (sessionRefreshInFlightRef.current?.environment === refresh.environment
       && sessionRefreshInFlightRef.current?.channel === refresh.channel) return [];
     sessionRefreshInFlightRef.current = refresh;
+    const overlay = sessionStatusesRef.current;
+    const started = overlay.approvalRevision;
     try {
-      const data = await request<{ sessions: Session[]; desktopStatuses?: SessionStatusSnapshot | null }>('sessions.list', { sidebar: true });
+      const data = await request<{ sessions: SidebarSession[]; desktopStatuses?: SessionStatusSnapshot | null }>('sessions.list', { sidebar: true, includeApprovalState: true });
       if (sessionRefreshInFlightRef.current !== refresh || environmentIdRef.current !== refresh.environment
         || secureChannelRef.current !== refresh.channel) return [];
-      sessionStatusesRef.current.accept(data.desktopStatuses);
-      const nextSessions = sessionStatusesRef.current.apply((data.sessions || []).filter(session => !deletedSessionsRef.current.get(refresh.environment)?.has(session.id)),
+      overlay.acceptList(data.sessions || [], started);
+      overlay.accept(data.desktopStatuses, Date.now(), started);
+      const nextSessions = overlay.apply((data.sessions || []).filter(session => !deletedSessionsRef.current.get(refresh.environment)?.has(session.id)),
         runningRef.current ? ownedTurnThreadIdRef.current || '' : '');
       setSessions(nextSessions);
       setSessionsInitialized(true);
+      if (recoverApprovals && nextSessions.some(row => row.id !== threadIdRef.current
+        && isSessionRunning(row.status) && row.waitingOnApproval === undefined)) {
+        // An unscoped read recovers missed app-server approvals without taking over another chat's events.
+        const { approvals } = await request<PendingApprovals>('approval.pending', {}, { timeoutMs: 4_000 });
+        if (approvals.length && secureChannelRef.current === refresh.channel && environmentIdRef.current === refresh.environment) {
+          overlay.restoreApprovals(approvals);
+          setSessions(current => overlay.apply(current, runningRef.current ? ownedTurnThreadIdRef.current || '' : ''));
+        }
+      }
       return nextSessions;
     } catch {
       // Session refreshes are background synchronization. Connection status and
@@ -752,7 +764,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     } finally {
       if (sessionRefreshInFlightRef.current === refresh) sessionRefreshInFlightRef.current = null;
     }
-  }, [request, updateSessionAttention]);
+  }, [request]);
 
   useEffect(() => {
     if (!sessionsInitialized) return;
@@ -780,7 +792,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         setOnline(true);
         setStatusText(environmentOnlineLabel(routeDeviceId, environmentLabelsRef.current));
         replayPendingRequests();
-        void refreshSessions();
+        void refreshSessions(true);
       },
       onError: () => {
         if (secureChannelRef.current !== channel || environmentIdRef.current !== routeDeviceId) return;
@@ -793,6 +805,13 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     secureChannelRef.current = channel;
     return channel.start();
   }, [refreshSessions, replayPendingRequests]);
+
+  const updateSidebarApproval = useCallback((event: string, payload: Record<string, unknown>) => {
+    const overlay = sessionStatusesRef.current;
+    if (overlay.observeApproval(event, payload)) {
+      setSessions(current => overlay.apply(current, runningRef.current ? ownedTurnThreadIdRef.current || '' : ''));
+    }
+  }, []);
 
   const handleBridgeMessage = useCallback((message: BridgeMessage) => {
     if (message.type === 'direct.changed' && message.channelId) {
@@ -935,6 +954,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       return;
     }
     const eventThreadId = String(payload.threadId || '');
+    // Mark the owning row before filtering events for the open conversation.
+    updateSidebarApproval(message.event || '', payload);
     if (message.event === 'desktop.state') {
       if (eventThreadId === threadIdRef.current && eventThreadId !== managedThreadIdRef.current) {
         const state = payload as NativeDesktopState;
@@ -1072,7 +1093,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         if (viewport.following) viewport.forceBottom = true;
       }
     } else if (message.event === 'approval.resolved') {
-      setApproval(null);
+      // A sibling approval may still be open in this thread.
+      if (!payload.approvalId || approvalRef.current?.approvalId === payload.approvalId) setApproval(null);
+      void approvalPollRef.current?.refresh();
       addTimelineNotice({
         kind: 'approval',
         decision: payload.approved === true ? 'approved' : 'rejected',
@@ -1118,7 +1141,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     }
   }, [
     addTimelineNotice, adoptNewThreadDraft, appendStream, beginSecureChannel, finishAssistant, finishInitialBootstrap,
-    refreshSessions, resetExecution, updateExecution, updateSessionAttention, workspacePage, requestCollaboration, researchPanel,
+    refreshSessions, resetExecution, updateExecution, updateSessionAttention, updateSidebarApproval, workspacePage, requestCollaboration, researchPanel,
   ]);
 
   useEffect(() => { messageHandlerRef.current = handleBridgeMessage; }, [handleBridgeMessage]);
@@ -2554,6 +2577,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
   const answerApproval = useCallback(async (approved: boolean) => {
     if (!approval || approval.actionable === false) return;
     const current = approval;
+    const overlay = sessionStatusesRef.current;
     const selectionVersion = selectedRequestRef.current;
     setApproval(null);
     try {
@@ -2562,13 +2586,14 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         threadId: current.threadId,
         approved,
       });
+      if (overlay === sessionStatusesRef.current) updateSidebarApproval('approval.resolved', current);
     } catch (error) {
       if (selectionVersion === selectedRequestRef.current) {
         setApproval(current);
         reportTimelineError(error);
       }
     }
-  }, [approval, reportTimelineError, request]);
+  }, [approval, reportTimelineError, request, updateSidebarApproval]);
 
   useEffect(() => {
     setApprovalStatusError('');
@@ -2594,6 +2619,9 @@ export default function App({ initialPairingInput = null, workspacePage = false,
         if (result.desktopState?.threadId) setNativeState({ environmentId: targetEnvironment, value: result.desktopState as NativeDesktopState });
         const previous = approvalRef.current;
         const pending = result.approvals?.[0] || result.externalApproval || null;
+        if (pending || result.desktopState?.status !== 'unknown') {
+          updateSidebarApproval(pending ? 'approval.requested' : 'approval.resolved', { threadId });
+        }
         if (pending) {
           setApproval(pending);
           const webOwned = pending.actionable !== false && pending.source !== 'desktop';
@@ -2632,7 +2660,7 @@ export default function App({ initialPairingInput = null, workspacePage = false,
       poller.stop();
       if (approvalPollRef.current === poller) approvalPollRef.current = null;
     };
-  }, [authenticated, connectionEpoch, environmentId, isManagedSession, online, request, threadId, updateExecution]);
+  }, [authenticated, connectionEpoch, environmentId, isManagedSession, online, request, threadId, updateExecution, updateSidebarApproval]);
 
   const refreshApprovalStatus = useCallback(async () => {
     setRefreshingApproval(true);

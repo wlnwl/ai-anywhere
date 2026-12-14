@@ -1034,9 +1034,10 @@ public class MainActivity extends Activity {
          taskInbox.refresh();
          if (!thread.equals(target) || requestGeneration == null || requestGeneration != generation) return;
          if(frame.optBoolean("ok")) {
-           activeApproval=null;promptedApprovalId="";dismissApprovalDialog();showApprovalStatus(false,null);
+           JSONObject decision=frame.optJSONObject("data");
+           if(activeApproval!=null)approvalResolved(decision);
            notice("已处理审批，正在继续执行…");
-           refreshApprovalStatus();scheduleHistory(200);
+           scheduleHistory(200);
          } else {
            notice("审批提交失败："+frame.optString("error","请重试"));
          }
@@ -1123,7 +1124,8 @@ public class MainActivity extends Activity {
      if((historyRead||action.startsWith("session.permissions.")||action.equals("approval.pending"))&&!thread.equals(target))return;
      if(action.equals("approval.pending")) {
        JSONObject state=frame.optJSONObject("data");
-       if(id.equals(approvalStatusRequest)&&frame.optBoolean("ok")&&state!=null&&!state.optBoolean("desktopStatusUnavailable")){
+       if(id.equals(approvalStatusRequest)&&selectedDeviceId.equals(device)&&requestGeneration!=null&&requestGeneration==generation
+           &&frame.optBoolean("ok")&&state!=null&&!state.optBoolean("desktopStatusUnavailable")){
          JSONArray approvals=state.optJSONArray("approvals");
          JSONObject first=approvals!=null&&approvals.length()>0?approvals.optJSONObject(0):null;
          boolean actionable=first!=null&&first.optBoolean("actionable",true)&&!first.optString("approvalId").isEmpty();
@@ -1441,6 +1443,15 @@ public class MainActivity extends Activity {
    approvalStatus.setVisibility(View.VISIBLE);
  }
 
+ void approvalResolved(JSONObject payload) {
+   String resolvedId=payload==null?"":payload.optString("approvalId");
+   if(activeApproval!=null&&!resolvedId.isEmpty()&&!resolvedId.equals(activeApproval.optString("approvalId")))return;
+   approvalStatusRequest="";
+   activeApproval=null;promptedApprovalId="";dismissApprovalDialog();showApprovalStatus(false,null);
+   // Another client can resolve the first request while others in this thread are still pending.
+   refreshApprovalStatus();
+ }
+
  void refreshApprovalStatus(){
    if(!ready||!foreground||thread.isEmpty())return;
    try{approvalStatusRequest=call("approval.pending",new JSONObject().put("threadId",thread));}
@@ -1490,7 +1501,7 @@ public class MainActivity extends Activity {
      if(item!=null&&threadId.equals(item.optString("id"))){selected=item;break;}
    }
    if(selected==null){selected=new JSONObject();try{selected.put("id",threadId);selected.put("title",fallbackTitle);}catch(JSONException ignored){return;}}
-   openConversation(selected);refreshApprovalStatus();
+   openConversation(selected);
  }
 
  void handleNotificationEvent(String relay,JSONObject frame){
@@ -1879,6 +1890,7 @@ public class MainActivity extends Activity {
    cancelHistoryPoll();forceHistoryBottom=true;
    updateNotificationWatch();
    showHistoryPlaceholder("正在加载会话…","正在从电脑读取最新记录");readHistory(true);
+   refreshApprovalStatus();
  }
 
  String composerScope() {
@@ -1986,7 +1998,8 @@ public class MainActivity extends Activity {
    if(thread.isEmpty())return;
    if(event.equals("approval.requested")&&payload!=null) {
      String approvalId=payload.optString("approvalId");
-     if(!approvalId.isEmpty()){
+     if(!approvalId.isEmpty()&&(activeApproval==null||approvalId.equals(activeApproval.optString("approvalId")))){
+       approvalStatusRequest="";
        try {
          JSONObject item=new JSONObject().put("approvalId",approvalId).put("threadId",target.isEmpty()?thread:target)
              .put("kind",payload.optString("kind","action")).put("summary",payload.optString("summary","")).put("actionable",true);
@@ -1995,7 +2008,7 @@ public class MainActivity extends Activity {
        } catch(JSONException ignored){}
      }
    } else if(event.equals("approval.resolved")) {
-     activeApproval=null;promptedApprovalId="";dismissApprovalDialog();showApprovalStatus(false,null);
+     approvalResolved(payload);
    } else if((event.equals("task.notification")&&payload!=null&&"approval".equals(payload.optString("kind")))
       ||(event.equals("desktop.state")&&approvalStatus.getVisibility()==View.VISIBLE))refreshApprovalStatus();
    if(conversationStream.update(event,payload,"codex".equals(agentId))) {

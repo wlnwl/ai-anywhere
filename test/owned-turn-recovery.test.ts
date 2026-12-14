@@ -3,6 +3,7 @@ import test from 'node:test';
 import { CodexAppServer } from '../src/connector/codex-app-server.js';
 import { createRequestHandler } from '../src/connector/request-handler.js';
 import { buildQuestionReply } from '../src/shared/async-questions.js';
+import { SessionStatusOverlay } from '../src/shared/session-status.js';
 import { BrowserSessionBroker } from '../src/browser-control/session-broker.js';
 import { canSteerOwnedTurn } from '../web/src/app-utils.js';
 import { initialConversationExecution, patchConversationExecution } from '../web/src/conversation-execution.js';
@@ -114,6 +115,29 @@ test('ownership snapshots are task-scoped and omit process, client and workspace
   assert.deepEqual(selected.data.activeTurn, { threadId: 'task-a', turnId: 'turn-a', state: 'running' });
   codex.activeTurns.clear();
   assert.equal((await request('approval.pending', { threadId: 'task-a' })).data.activeTurn, null);
+});
+
+test('reconnecting in B recovers the approval marker for A without redirecting its events until A opens', async () => {
+  const { codex, request } = fixture();
+  codex.handleServerRequest({
+    jsonrpc: '2.0', id: 41, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'task-a', turnId: 'turn-a', command: 'npm test' },
+  });
+  const overlay = new SessionStatusOverlay();
+  const overview = await request('approval.pending', {});
+  assert.equal(overview.data.approvals.length, 1);
+  assert.equal(codex.getActiveTurn()!.clientId, 'old-browser');
+  overlay.restoreApprovals(overview.data.approvals);
+  const rows = [{ id: 'task-a', status: 'active', waitingOnApproval: false }, { id: 'task-b', status: 'idle' }];
+  const waiting = overlay.apply(rows);
+  assert.equal(waiting[0].waitingOnApproval, true);
+  assert.equal(waiting[1], rows[1]);
+  const selected = await request('approval.pending', { threadId: 'task-a' });
+  assert.equal(selected.data.approvals[0].approvalId, '41');
+  assert.equal(codex.getActiveTurn()!.clientId, 'new-browser');
+  overlay.observeApproval('approval.resolved', { threadId: 'task-a' });
+  overlay.restoreApprovals(overview.data.approvals);
+  assert.equal(overlay.apply(waiting)[0].waitingOnApproval, false, 'a late overview cannot restore a resolved approval');
 });
 
 test('late snapshots cannot resurrect completed turns or overwrite newer sends and approvals', () => {

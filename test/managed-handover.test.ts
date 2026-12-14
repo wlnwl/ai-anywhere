@@ -83,7 +83,7 @@ test('after a stopped turn the connector snapshots the work under lock and resum
   };
   const trees = new Set<string>();
   let exitConfirmed = false;
-  async function execute(assignment:CollabAssignment, step:'stop'|'repair'|'unknown'|'extra') {
+  async function execute(assignment:CollabAssignment, step:'stop'|'repair'|'unknown'|'extra'|'verify') {
     let finished: BridgeFrame | undefined;
     let claimed = false;
     const worker = new CollaborationWorker({
@@ -103,8 +103,14 @@ test('after a stopped turn the connector snapshots the work under lock and resum
               await writeFile(join(cwd,'file.txt'),'partial\n');
               emit('turn.ended',{reason:'failed',error:'HTTP 429'});
             } else {
-              assert.equal(await readFile(join(cwd,'file.txt'),'utf8'),'partial\n');
-              await writeFile(join(cwd,'file.txt'),'repaired\n');
+              if (step === 'verify') {
+                assert.match(turn.text,/补证任务/);
+                assert.equal(await readFile(join(cwd,'file.txt'),'utf8'),'repaired\n');
+              } else {
+                assert.match(turn.text,/候补接管/);
+                assert.equal(await readFile(join(cwd,'file.txt'),'utf8'),'partial\n');
+                await writeFile(join(cwd,'file.txt'),'repaired\n');
+              }
               if (step === 'extra') await writeFile(join(cwd,'other.txt'),'out of scope');
               emit('tool.started',{runningCheck:true});
               const probe = spawnSync(process.execPath,['--test','proof.test.cjs'],{cwd,windowsHide:true,encoding:'utf8'});
@@ -153,10 +159,16 @@ test('after a stopped turn the connector snapshots the work under lock and resum
   assert.equal(backup.status,'completed',backup.result);
   assert.match(backup.worktreePatch, /-baseline\n\+repaired/);
   assert.equal(backup.publicationTests[0].exitCode,0);
+  const proof = await execute({...original,claimId:'proof',managedControl:{remainingMs:60_000,preserveWork:false},
+    patches:[{taskId:next.task.id,base,content:backup.worktreePatch}],
+    task:{...original.task,id:'proof',roomManaged:{phase:'work',attempt:2,recovery:'verify',priorWorkId:next.task.id}}},'verify');
+  assert.equal(proof.status,'completed',proof.result);
+  assert.equal(proof.worktreePatchHash,backup.worktreePatchHash);
+  assert.equal(proof.publicationTests[0].exitCode,0);
   const extra = await execute({...next,claimId:'extra'},'extra');
   assert.equal(extra.status,'failed');
   assert.ok(!extra.worktreePatch);
   assert.equal(git('rev-parse','HEAD'),base);
   assert.equal(await readFile(join(root,'file.txt'),'utf8'),'personal draft\n');
-  assert.equal(trees.size,4);
+  assert.equal(trees.size,5);
 });

@@ -4721,8 +4721,9 @@ ${visibleText}` };
     }
     finish(rows, reason) {
       const delay = this.dirty ? 400 : POLL_MS;
+      const eligible = reason === "read_failed" && this.sessions ? new Set(this.sessions.filter((s) => s?.id && s.canStartNewSession !== false).map((s) => s.id)) : void 0;
       this.cancel();
-      this.publish(rows, reason ? "unavailable" : "synced", reason);
+      this.publish(rows, reason ? "unavailable" : "synced", reason, eligible);
       this.timer = setTimeout(() => this.refresh(), delay);
     }
     failed() {
@@ -5167,11 +5168,13 @@ ${visibleText}` };
   var taskWatchTimer = null;
   var inbox = new TaskInbox(
     (requestId, action, payload) => Boolean(canConnectDevice() && channel?.sendFrame({ type: "request", requestId, action, payload })),
-    (rows, status, reason) => {
+    (rows, status, reason, eligible) => {
       emit("taskInbox", { deviceId: route, teamAccountId, rows, status, reason });
+      if (reason === "read_failed" && !eligible) return;
       if (status === "synced" || status === "unavailable") {
         const previous = watchIds();
-        taskWatchPeers = rows.map((row) => row.threadId);
+        const peers = rows.map((row) => row.threadId);
+        taskWatchPeers = eligible ? [.../* @__PURE__ */ new Set([...taskWatchPeers.filter((id) => previous.includes(id) && eligible.has(id)), ...peers])] : peers;
         if (previous.join("\n") !== watchIds().join("\n")) renewTaskWatch();
       }
     }

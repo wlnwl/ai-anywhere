@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { elapsedLabel } from './live-activity';
+import { managedWorkInRound } from '../../src/shared/managed-policy';
 import type { CollabTask, RoomReplyMilestone } from '../../src/shared/collaboration';
 import { roomReplyAuthorId } from '../../src/shared/room-reply-palette';
 import { dateLocale, t } from './i18n';
@@ -67,6 +68,7 @@ export function managedStatus(task: CollabTask) {
     }[a.warning];
     return [issue, label].filter(Boolean).join(' · ');
   }
+  if (managed.phase === 'work' && managed.recovery === 'verify') return t('正在补证', 'Verifying');
   if (managed.phase === 'work') return managed.attempt > 1 ? t('正在返工', 'Reworking') : t('正在执行', 'Executing');
   if (managed.phase === 'acceptance') return t('正在自动验收', 'Checking results');
   if (managed.phase === 'summary') return t('正在汇总', 'Summarizing');
@@ -80,8 +82,7 @@ export function RoomThreadReceipt({ targets, replies }: { targets: readonly stri
   if (current.length) {
     const active = current.filter(task => task.status === 'running' || task.status === 'queued');
     const attempt = Math.max(...current.map(task => task.roomManaged!.attempt));
-    const retained = current.find(task => task.roomManaged?.attempt === attempt && task.roomManaged.retainedWorkIds?.length)?.roomManaged?.retainedWorkIds ?? [];
-    const workers = current.filter(task => task.roomManaged?.phase === 'work' && (task.roomManaged.attempt === attempt || retained.includes(task.id)));
+    const { workers, retained } = managedWorkInRound(current);
     const count = workers.filter(task => task.status === 'completed').length + '/' + workers.length;
     const latest = current.filter(task => task.roomManaged?.attempt === attempt && task.roomManaged.verdict).at(-1)?.roomManaged;
     const warning = active.find(task => task.roomManaged?.activity?.warning || task.roomManaged?.queueIssue === 'offline');

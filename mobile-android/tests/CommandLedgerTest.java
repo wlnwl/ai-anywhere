@@ -96,6 +96,13 @@ public final class CommandLedgerTest {
         check(CommandLedger.continuable(latest.steps)==dispatch);
         check(CommandLedger.continuable(Arrays.asList(dispatch,bad))==null);
         check(CommandLedger.verdict(work).equals("仅补验证"));
+        JSONObject handoff = stage("transfer",2,"work",2,"completed").put("worktreePatchHash","a");
+        work.getJSONObject("roomManaged").put("priorWorkId","transfer");
+        JSONObject verified = project("C",dispatch,handoff,work,summary);
+        CommandLedger.Run transferRun = CommandLedger.collect(new JSONObject()
+                .put("projects",new JSONArray().put(verified))).get(0);
+        check(transferRun.replaced.contains(handoff) && transferRun.patches == 1 && transferRun.tests == 1);
+        check(CommandLedger.phase(work).equals("补证"));
         old.getJSONObject("roomManaged").put("verdict","passed");
         check(!CommandLedger.collect(directory).get(1).latestAccepted);
         summary.put("status","running");
