@@ -1208,6 +1208,15 @@ final class ResearchRoomUi {
         JSONObject managed = task.optJSONObject("roomManaged");
         if (managed != null) {
             String label = "第 " + task.optInt("roomCourtRun", 1) + " 轮 · " + CommandLedger.phase(task);
+            String state = CommandLedger.activity(task);
+            if (!state.isEmpty()) label += " · " + state;
+            JSONObject pulse = managed.optJSONObject("activity");
+            if (pulse != null && CommandLedger.active(task)) {
+                label += "\n最近进展 " + ChatSurfaceUi.formatTime(pulse.optLong("progressAt"))
+                        + " · 心跳 " + ChatSurfaceUi.formatTime(pulse.optLong("heartbeatAt"));
+                if (managed.has("deadline")) label += " · 截止 " + ChatSurfaceUi.formatTime(managed.optLong("deadline"));
+            }
+            if (managed.has("stoppedAt")) label += "\n原进程已停止，已保存补丁";
             String verdict = CommandLedger.verdict(task);
             if (!verdict.isEmpty()) label += " · " + verdict;
             JSONObject transfer = task.optJSONObject("handover");
@@ -1255,7 +1264,7 @@ final class ResearchRoomUi {
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
             rLp.topMargin = dp(6);
             content.addView(replyBody, rLp);
-        } else if (active) {
+        } else if (active && CommandLedger.activity(task).isEmpty()) {
             TextView pendingHint = new TextView(activity);
             pendingHint.setText("queued".equals(taskStatusCode) ? "已进入队列，等待助手响应…" : "正在整理资料并生成回复…");
             pendingHint.setTextSize(13.5f);

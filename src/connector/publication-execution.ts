@@ -125,9 +125,10 @@ export function agyPublicationFailure(detail: unknown) {
   return 'collab_agy_publication_process_failed';
 }
 
-export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal, model?: BotTurnModel) {
+export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal, model?: BotTurnModel, onProgress?: () => void) {
   const command = run(await resolveAntigravityExecutable(bin), publicationAgyArgs(cwd, paths, model),
     { cwd, signal, env: publicationEnvironment(), encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+  if (onProgress) command.child.stdout?.on('data', onProgress);
   command.child.stdin?.on('error', () => {});
   command.child.stdin?.end(JSON.stringify({ event: 'user', message: { content: prompt +
     '\nPut your complete response in the text field. When the task requests JSON, put that JSON document in text.' } }) + '\n');

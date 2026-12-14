@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.8.59 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.8.59) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.1 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.1) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -37,7 +37,11 @@ To deliver a build, ask the worker to place shareable files directly in `.aianyw
 
 In a managed room, explicitly name the required files, device and screenshots. The acceptance list checks patch and test receipts, uploaded files and supported file formats. A device check requires the same single matching Android device before and after a successful Gradle `connected…AndroidTest` run. A screenshot alone cannot prove that an interaction works.
 
-In Project settings, an owner can save up to 32 shared rules, facts or lessons of 1,200 characters each. Review excerpts before saving them and keep credentials out. Managed read-only steps can use up to four authorized backup Codex or agy connectors, in order, using the backup’s default model. No backup is selected by default. Worktree writes stay with the original executor.
+In Project settings, an owner can save up to 32 shared rules, facts or lessons of 1,200 characters each. Review excerpts before saving them and keep credentials out. Managed read-only steps can use up to four authorized backup Codex or agy connectors, in order, using the backup’s default model. No backup is selected by default. Write transfer requires a separate grant and defaults to off.
+
+**Agent health and reply recovery (0.9.0).** Open Agent health in the workspace or the task center on Android. A connection, an authenticated account check and a successful reply are separate signals. Cloud BotArk checks idle accounts without sending a message. Temporary failures pause dispatch. Sign in on the host if the provider requires it. In a normal project room, retry one failed reply or select another member on the same post. Check the original conversation before repeating any unconfirmed request.
+
+**Managed execution 4.0 (0.9.1).** In a Three Departments project, owners can adjust the round deadline (120 minutes), worker limit (4), rework limit (2) and repeated-error threshold (2). Task cards distinguish model, build, download and test activity from the connector heartbeat. A stopped Codex writer can transfer a verified text patch only after a review requests rework. The authorized backup needs the same Git base and a new isolated worktree. Uncertain writes remain on hold. Independent acceptance still requires fresh test receipts.
 
 Pending plans appear in the task center before the first worker starts. Use Task notifications there for browser push and recent project events. Web Push carries no chat content. On Android, enable notifications for scheduled catch-up and optionally enable the persistent live service. Direct messages keep their existing encrypted notification path.
 

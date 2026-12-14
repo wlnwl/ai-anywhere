@@ -1,3 +1,4 @@
+import { managedPolicy } from '../shared/managed-policy.js';
 import { randomUUID } from 'node:crypto';
 import type { CollabProject, CollabTask } from '../shared/collaboration.js';
 import { botSelectionIssue } from '../shared/project-bots.js';
@@ -67,6 +68,32 @@ export function backupFor(project: CollabProject, bindings: Bindings, directory:
     if (!fallback?.online || fallback.publicationRead === false ||
         !['codex','antigravity'].includes(fallback.runtime ?? '')) continue;
     return { from, to, at: Date.now(), reason: force ? '原节点执行中断' : primary.online === false ? '原节点离线' : '原模型不可用' };
+  }
+}
+
+// A failed edit stays in its original checkout. A reviewed handoff can only replay
+// a verified patch on an independently registered checkout at exactly the same HEAD.
+export function writeBackup(project: CollabProject, bindings: Bindings, directory: Directory | undefined,
+    source: CollabTask, selected?: string) {
+  const mode = source.roomManaged;
+  if (!project.coordinatorRoom?.managed || !managedPolicy(project).writeTransfer || !directory ||
+      !mode?.stoppedAt || mode.transfer || mode.phase !== 'work' || !source.workspaceEdits ||
+      source.status !== 'failed' || !source.worktree || !source.storedWorktreePatch || !source.worktreePatchHash ||
+      source.botBindingRevoked || source.publicationId || source.worktreeMode !== 'required' ||
+      !source.targetDeviceId || source.targetDeviceId !== source.deviceId || !source.roomBotId ||
+      project.coordinatorRoom.managedWorkspace !== mode.workspace ||
+      !project.bots?.some(b => b.id === source.roomBotId && b.routeId === source.targetDeviceId) ||
+      !eligible(project, bindings, directory, source.deviceId)) return;
+  const agents = directory.agents(project.id);
+  for (const id of project.failoverRoutes ?? []) {
+    if ((selected && selected !== id) || id === source.deviceId || !eligible(project, bindings, directory, id)) continue;
+    const backup = agents.find(a => a.id === id);
+    if (!backup?.managedControl || !backup.online || !backup.publicationWrite ||
+        backup.publicationBaseline !== source.worktree.base || backup.publicationBlocker ||
+        !['codex', 'antigravity'].includes(backup.runtime ?? '')) continue;
+    const member = project.members.find(m => m.deviceId === id);
+    if (!member?.workspace || (mode.workspace && mode.workspace !== member.workspace)) continue;
+    return { from: source.deviceId, to: id, at: Date.now(), reason: '原执行进程已停止，门下省退回后在新工作树接管补丁' };
   }
 }
 

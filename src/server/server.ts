@@ -75,7 +75,7 @@ type ReportedWorkspace = { projectId: string; workspace: string; head?: string; 
 type WorkerSettings = {
   phoneModelInference: boolean;
   runtime: string; botHost?: string; botModels?: BotModelOption[]; collaborationPermissionMode?: string; webSearch: boolean;
-  publicationRead: boolean; publicationWrite: boolean; publicationDelivery: boolean; baselines: ReportedWorkspace[];
+  managedControl: boolean; publicationRead: boolean; publicationWrite: boolean; publicationDelivery: boolean; baselines: ReportedWorkspace[];
 };
 // The model menu is advertised by a signed connector and belongs to this socket.
 function readBotModels(value: unknown): BotModelOption[] | undefined {
@@ -221,7 +221,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       if (settings?.runtime === 'antigravity') aliases.add('agy');
       if (name.includes(' · ')) aliases.add(name.split(' · ')[0]);
       return [{ id, name, ...(includeReusableWorkspace && { reusableWorkspace: workspaces[0] ?? null }), ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
-        online: !!socket, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
+        online: !!socket, managedControl: settings?.managedControl === true, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
         publicationDelivery: settings?.publicationDelivery === true,
         ...(baseline?.head && { publicationBaseline: baseline.head }), ...(baseline?.blocker && { publicationBlocker: baseline.blocker }),
         ...(settings?.collaborationPermissionMode ? { collaborationPermissionMode: settings.collaborationPermissionMode } : {}) }];
@@ -276,6 +276,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   }
   const healthStop = new AbortController();
   let healthTimer: NodeJS.Timeout | undefined;
+  let managedTimer: NodeJS.Timeout | undefined;
   const nextProbe = new Map<string, number>();
   // A read-only check must not turn an incoming direct message into a failed, busy turn.
   const probing = new Set<string>();
@@ -559,7 +560,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     if (typeof head === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) baselines.push({ projectId, workspace, head });
                     else if (blocker === 'git_baseline_missing' || blocker === 'workspace_unavailable') baselines.push({ projectId, workspace, blocker });
                   }
-                  const settings = { runtime: payload.runtimeName, phoneModelInference: payload.phoneModelInference === true, botHost, botModels: botModelsPending ? previous?.botModels : botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
+                  const settings = { runtime: payload.runtimeName, managedControl: payload.managedControl === true, phoneModelInference: payload.phoneModelInference === true, botHost, botModels: botModelsPending ? previous?.botModels : botModels, collaborationPermissionMode: mode, webSearch: payload.webSearch === true,
                     publicationRead, publicationWrite, publicationDelivery: publicationWrite && payload.publicationDelivery === true, baselines };
                   if (!isDeepStrictEqual(previous, settings)) { workerSettings.set(socket, settings); changed = true; }
                 }
@@ -578,7 +579,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                   data = { state };
                 } else {
                   const result = current?.private ? { assignment: null } : board.claim(meta.deviceId, meta.device.id, payload.worktrees === true, {
-                    managedResume: payload.managedResume === true,
+                    managedResume: payload.managedResume === true, managedControl: payload.managedControl === true,
                     botModels, botModelsPending, taskReview: payload.runtimeName === 'antigravity' && payload.taskReview === true,
                     largePatches: payload.largePatches === true, resumeWorktree: payload.resumeWorktree === true,
                     conflictResolution: payload.conflictResolution === true, webSearch: payload.webSearch === true, publicationRead, publicationWrite,
@@ -603,6 +604,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               } else if (action === 'collab.worktreeReady') {
                 if (!activeClaim.has(socket) || activeClaim.get(socket)?.id !== payload.claimId) throw new Error('collab_claim_mismatch');
                 changed = board.recordWorktree(meta.deviceId, meta.device.id, payload);
+                data = { ok: true };
+              } else if (action === 'collab.managedPulse') {
+                const current = activeClaim.get(socket);
+                if (!current?.managed || current.id !== payload.claimId) throw new Error('collab_claim_mismatch');
+                changed = board.managedPulse(meta.deviceId, meta.device.id, payload);
                 data = { ok: true };
               } else if (action === 'collab.roomMilestone') {
                 const current = activeClaim.get(socket);
@@ -818,7 +824,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
               data = board.manageFlow(action, payload, { id: meta.account?.accountId ?? meta.device.id,
                 name: meta.account?.username ?? meta.device.id, owner: meta.account?.role === 'owner' });
               changed = true;
-            } else if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover') {
+            } else if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover' || action === 'collab.setManagedPolicy') {
               if (meta.account?.role !== 'owner') throw new Error('account_forbidden');
               data = board.edit(action, payload, approvedIdentityForRoute, [], meta.account.username, true);
               changed = true;
@@ -987,6 +993,12 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       apiWorkers?.wake();
       activityTimer = setInterval(() => deviceActivity.flush(), ACTIVITY_INTERVAL_MS);
       activityTimer.unref?.();
+      managedTimer = setInterval(() => {
+        if (shuttingDown) return;
+        try { if (board.checkManagedActivity()) notifyCollaborators(); }
+        catch { console.error('Unable to record managed status, check the relay state directory.'); }
+      }, 20_000);
+      managedTimer.unref();
       if (channels) {
         healthTimer = setInterval(() => void checkIdleChannel(), 45_000);
         healthTimer.unref();
@@ -999,6 +1011,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       for (const held of managedClaims.values()) clearTimeout(held.timer);
       clearInterval(heartbeat);
       clearInterval(activityTimer);
+      clearInterval(managedTimer);
       clearInterval(healthTimer);
       healthStop.abort();
       await Promise.all([apiWorkers?.close(), directChats?.close()]);

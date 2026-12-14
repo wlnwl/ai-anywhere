@@ -61,6 +61,8 @@ const roomPageSize = 50;
 const legacyEmptyReply = 'Task finished without a final message.';
 
 function roomReplyError(code: string, runtime?: string) {
+  if (code.startsWith('collab_managed_budget_reached')) return t('本轮已到时。先核对已交付的结果，再继续原帖。', 'Time limit reached. Check the results before continuing this post.');
+  if (code.startsWith('collab_managed_invalid_handoff')) return t('接管条件已改变，未启动新的写入。请核对授权、基线和原补丁。', 'Handoff changed. Check the grant, baseline and original patch before writing.');
   if (code === 'collab_managed_unavailable') {
     return t('托管执行不可用。请确认工部已绑定电脑上的 Codex，且该连接器已获准在指定仓库写入。', 'Managed work is unavailable. Bind the Ministry of Works to a computer running Codex and check the connector’s repository write access.');
   }

@@ -15,7 +15,7 @@
             const vm = this.vm = new this.V86({wasm_path: assets.wasm, bios: image('bios'), vga_bios: image('vgabios'),
                 bzimage: image('kernel'), memory_size: 192 * 1024 * 1024, vga_memory_size: 1024 * 1024,
                 filesystem: {basefs:assets.fs,baseurl:assets.files}, net_device: {type:'none'}, disable_speaker: true, disable_keyboard: true, disable_mouse: true,
-                cmdline: 'console=ttyS0 tsc=reliable random.trust_cpu=on', autostart: true});
+                cmdline: 'console=ttyS0 tsc=reliable random.trust_cpu=on root=host9p rootfstype=9p rootflags=trans=virtio,version=9p2000.L rw init=/init', autostart: true});
             const startup = new Promise((resolve,reject) => { this.booting = {resolve,reject}; });
             vm.add_listener('serial0-output-byte', byte => this.serial(byte));
             this.bootTimer = setTimeout(() => {if(this.booting){this.booting.reject(Error('离线系统启动超时。'));this.booting=null;this.close();}},180000);
@@ -32,11 +32,6 @@
         serial(byte) {
             const ch = String.fromCharCode(byte); this.line += ch;
             if (this.line.length > 131072) this.line = this.line.slice(-65536);
-            if(this.booting&&!this.bootstrap&&this.line.endsWith('~% ')){
-                this.bootstrap=true;this.line='';
-                this.vm.serial0_send('stty -echo; mount --bind /dev /mnt/dev; mount --bind /proc /mnt/proc; chroot /mnt /bin/sh -c \'export PATH=/usr/local/bin:/usr/bin:/bin HOME=/root TERM=dumb PS1="" PS2=""; cd /work; printf "\\nAIA_GUEST_READY\\n"; exec /bin/sh\'\n');
-                return;
-            }
             if (ch !== '\n') return;
             const bytes=Uint8Array.from(this.line.replace(/\r?\n$/, ''),ch=>ch.charCodeAt(0));
             const line = new TextDecoder().decode(bytes); this.line = '';

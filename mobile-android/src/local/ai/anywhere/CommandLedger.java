@@ -32,8 +32,7 @@ final class CommandLedger {
             }
             if ("running".equals(status) || "queued".equals(status)) {
                 active = true;
-                JSONObject approval = task.optJSONObject("approval");
-                if (approval != null && approval.isNull("decision")) return "⚠ 需要处理";
+                if (requiresAction(task)) return "⚠ 需要处理";
                 if (run != null && run.optLong("reconnectingAt") > 0) reconnecting = true;
                 JSONObject progress = task.optJSONObject("roomProgress");
                 JSONArray events = progress == null ? null : progress.optJSONArray("events");
@@ -60,13 +59,42 @@ final class CommandLedger {
         return result;
     }
 
+    static String activity(JSONObject task) {
+        JSONObject mode = task.optJSONObject("roomManaged");
+        if (mode == null || !active(task) || mode.has("reconnectingAt")) return "";
+        switch (mode.optString("queueIssue")) {
+            case "capacity": return "等待并行名额";
+            case "offline": return "执行节点离线";
+            case "waiting": return "等待可用节点或执行条件";
+        }
+        JSONObject last = mode.optJSONObject("activity");
+        if (last == null) return "";
+        String issue = "";
+        switch (last.optString("warning")) {
+            case "stalled": issue = "长时间没有新进展 · "; break;
+            case "heartbeat": issue = "未收到连接器心跳 · "; break;
+            case "deadline": issue = "本轮已到时，核对结果中 · "; break;
+        }
+        switch (last.optString("stage")) {
+            case "model": return issue + "等待模型回复";
+            case "tool": return issue + "执行工具";
+            case "build": return issue + "正在编译";
+            case "test": return issue + "运行测试";
+            case "download": return issue + "下载依赖";
+            case "reply": return issue + "正在输出";
+            case "approval": return issue + "核对工具权限";
+            case "delivery": return issue + "保存执行成果";
+            default: return "";
+        }
+    }
+
     static String phase(JSONObject task) {
         JSONObject mode = task.optJSONObject("roomManaged");
         String stage = task.optString("roomCourtStage");
         if (mode != null) {
             if (mode.has("reconnectingAt")) return "自动恢复中";
             switch (mode.optString("phase")) {
-                case "work": return mode.optInt("attempt", 1) == 1 ? "执行" : "返工 " + (mode.optInt("attempt") - 1);
+                case "work": return mode.optInt("attempt", 1) == 1 ? "执行" : "返工 " + (mode.optInt("attempt") - 1) + "/" + mode.optInt("reworkLimit", 2);
                 case "acceptance": return "独立验收";
                 case "summary": return "总指挥汇总";
             }
@@ -101,6 +129,11 @@ final class CommandLedger {
     }
 
     static boolean requiresAction(JSONObject t) {
+        JSONObject mode = t.optJSONObject("roomManaged");
+        if (mode != null && active(t)) {
+            JSONObject activity = mode.optJSONObject("activity");
+            if ("offline".equals(mode.optString("queueIssue")) || (activity != null && activity.has("warning"))) return true;
+        }
         JSONObject approval = t.optJSONObject("approval");
         if (approval != null && approval.isNull("decision")) return true;
         JSONObject gate = t.optJSONObject("decisionGate");
@@ -194,7 +227,7 @@ final class CommandLedger {
                 }
                 if (active(task)) {
                     pending = true;
-                    if (current == null || "running".equals(task.optString("status"))) current = task;
+                    if (current == null || requiresAction(task) || (!requiresAction(current) && "running".equals(task.optString("status")))) current = task;
                     attention |= requiresAction(task);
                 }
                 if (!"completed".equals(task.optString("status"))) stopped = true;
@@ -220,7 +253,9 @@ final class CommandLedger {
                 String role = phase(current), action = verdict(current);
                 if (!role.isEmpty()) detail += " · " + role;
                 if (!action.isEmpty()) detail += " · " + action;
-                if ("queued".equals(current.optString("status"))) detail += " · 排队中";
+                String status = activity(current);
+                if (!status.isEmpty()) detail += " · " + status;
+                else if ("queued".equals(current.optString("status"))) detail += " · 排队中";
             } else if (managed) detail = stopped ? "托管未通过" : "总指挥已汇总 · 验收通过";
             if (managed && !pending && !stopped) { reason = ""; latestAccepted = true; }
             if (publication != null) {

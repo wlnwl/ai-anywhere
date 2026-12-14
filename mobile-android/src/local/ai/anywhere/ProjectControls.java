@@ -1,6 +1,7 @@
 package local.ai.anywhere;
 
 import android.text.InputFilter;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -86,6 +87,8 @@ final class ProjectControls {
             String label = room.optBoolean("managed") ? "候补节点顺序" : "候补节点顺序（开启托管后生效）";
             if (owner) view.content.addView(app.popupUi.actionLink(label, policy, () -> failover(project, agents)));
             else view.content.addView(app.popupUi.label(label + " · " + policy));
+            if (owner) view.content.addView(app.popupUi.actionLink("托管 4.0 · 执行限额与权限",
+                    "时限、并行、返工与写入接管", () -> limits(project)));
         }
         List<JSONObject> notes = rows(project, "memory");
         view.content.addView(app.popupUi.label("长期记忆 · " + notes.size() + " / 32"));
@@ -172,9 +175,62 @@ final class ProjectControls {
         return devices;
     }
 
+    private CheckBox grant(DialogUi.Sheet view, String label, boolean checked) {
+        CheckBox box = new CheckBox(app);
+        box.setText(label);
+        box.setTextColor(app.popupUi.label(label).getCurrentTextColor());
+        box.setChecked(checked);
+        view.content.addView(box);
+        return box;
+    }
+
+    private void limits(JSONObject project) {
+        DialogUi.Sheet view = screen(project.optString("name"), "托管 4.0 · 执行限额与权限",
+                "整轮从拟案到汇总共用时限。到期后停止新派工，已运行的步骤先核对结果。");
+        JSONObject policy = project.optJSONObject("managedPolicy");
+        if (policy == null) policy = new JSONObject();
+        String[] keys = {"maxMinutes", "maxParallel", "maxReworks", "maxRepeated"};
+        String[] names = {"整轮时限（分钟）", "同时执行数", "最多返工次数", "相同错误停止次数"};
+        int[] defaults = {120, 4, 2, 2}, min = {5, 1, 0, 2}, max = {480, 6, 3, 4};
+        EditText[] fields = new EditText[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            view.content.addView(app.popupUi.label(names[i] + " · " + min[i] + "–" + max[i]));
+            EditText field = app.popupUi.field(names[i], String.valueOf(policy.optInt(keys[i], defaults[i])), false);
+            field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            fields[i] = field;
+            view.content.addView(field);
+        }
+        CheckBox diagnostics = grant(view, "自动检查 Android SDK、Java 和 ADB（只读）", policy.optBoolean("diagnostics", true));
+        CheckBox transfer = grant(view, "允许候补接管已停止的写入", policy.optBoolean("writeTransfer"));
+        transfer.setEnabled(project.optJSONObject("coordinatorRoom").optBoolean("managed") && !routes(project).isEmpty());
+        view.content.addView(app.popupUi.label(transfer.isEnabled()
+                ? "原进程已停止且门下省退回后，候补只在同一基线的新工作树接收可核对的文本补丁。结果不明时暂停。"
+                : "先开启托管并保存候补节点，再授权写入接管。"));
+        view.setPrimary("保存托管设置", () -> {
+            try {
+                JSONObject values = new JSONObject().put("diagnostics", diagnostics.isChecked())
+                        .put("writeTransfer", transfer.isEnabled() && transfer.isChecked());
+                for (int i = 0; i < keys.length; i++) {
+                    int value;
+                    try { value = Integer.parseInt(fields[i].getText().toString()); }
+                    catch (NumberFormatException invalid) { value = -1; }
+                    if (value < min[i] || value > max[i]) {
+                        fields[i].requestFocus();
+                        view.setError(names[i] + "请输入 " + min[i] + "–" + max[i] + " 的整数");
+                        return;
+                    }
+                    values.put(keys[i], value);
+                }
+                save("collab.setManagedPolicy", new JSONObject().put("projectId", projectId).put("policy", values));
+            } catch (JSONException error) { view.setError("无法保存托管设置，请刷新后重试"); }
+        });
+        view.setSecondary("返回", () -> { if (pending.isEmpty()) overview(project); });
+        view.show();
+    }
+
     private void failover(JSONObject project, Map<String, String> agents) {
         DialogUi.Sheet view = screen(project.optString("name"), "候补节点顺序",
-                "仅托管中的三省六部只读步骤可接管，不接管写入。按点选顺序候补，最多 4 个。再点移除，全部移除即关闭。");
+                "默认仅托管只读步骤可接管。写入接管须另行授权。按点选顺序候补，最多 4 个。再点移除，全部移除即关闭。");
         List<String> order = routes(project);
         drawRoutes(view, agents, order);
         view.setPrimary("保存", () -> send("collab.setFailover", null, null, null, order));
@@ -211,11 +267,16 @@ final class ProjectControls {
             if (note != null) payload.put("id", note.getString("id")).put("expectedAt", note.getLong("updatedAt"));
             if (kind != null) payload.put("kind", kind).put("text", text);
             if (routes != null) payload.put("routes", new JSONArray(routes));
-            pending = UUID.randomUUID().toString();
-            sheet.setBusy(true, "正在保存…");
-            app.js("researchRequest(" + JSONObject.quote(command) + "," + payload + "," + JSONObject.quote(pending)
-                    + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
+            save(command, payload);
         } catch (JSONException e) { sheet.setError("项目记录不完整，请刷新后重试"); }
+    }
+
+    private void save(String command, JSONObject payload) {
+        if (sheet == null || !owner || !pending.isEmpty()) return;
+        pending = UUID.randomUUID().toString();
+        sheet.setBusy(true, "正在保存…");
+        app.js("researchRequest(" + JSONObject.quote(command) + "," + payload + "," + JSONObject.quote(pending)
+                + "," + JSONObject.quote(account) + "," + JSONObject.quote(origin) + ")");
     }
 
     boolean event(JSONObject event) {

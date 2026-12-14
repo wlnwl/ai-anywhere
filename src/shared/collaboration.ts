@@ -53,7 +53,7 @@ export type PublicationStep = {
 };
 export type PublicationPlan = { steps: PublicationStep[]; reviewerId: string; baseline?: string; layout?: Record<string, { x: number; y: number }>;
   brief?: { constraints: string; acceptance: string } };
-export type PublicationAgent = { runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean; publicationDelivery?: boolean;
+export type PublicationAgent = { managedControl?: boolean; runtime?: string; online?: boolean; publicationRead?: boolean; publicationWrite?: boolean; publicationDelivery?: boolean;
   publicationBaseline?: string; publicationBlocker?: string };
 export type CollabPublication = {
   workspaceId?: string;
@@ -112,6 +112,14 @@ export type CollabTask = {
     reason?: string;
     reconnectingAt?: number;
     reconnectAttempts?: number;
+    activity?: import('./managed-policy.js').ManagedActivity;
+    startedAt?: number;
+    deadline?: number;
+    reworkLimit?: number;
+    repeated?: number;
+    stoppedAt?: number;
+    transfer?: { hash: string; sourceId: string; routeId: string; paths: string[]; base: string };
+    queueIssue?: 'offline' | 'waiting' | 'capacity';
     priorWorkId?: string;
     summaryRetry?: true;
     dispatchRetry?: true;
@@ -180,6 +188,7 @@ export type CollabTask = {
 export type CollabProject = {
   memory?: Array<{ id: string; kind: 'rule' | 'fact' | 'lesson'; text: string; updatedAt: number; author: string }>;
   failoverRoutes?: string[];
+  managedPolicy?: import('./managed-policy.js').ManagedPolicy;
   id: string;
   name: string;
   context: string;
@@ -219,6 +228,7 @@ export type CollabAssignment = {
   workerArtifacts?: true;
   previousResults: string[];
   requestedChecks?: string[];
+  managedControl?: { remainingMs: number; preserveWork: boolean };
   review?: CollabReviewEvidence & { taskId: string; title: string; instructions: string; scope?: string; expectedOutput?: string; workflowId?: string };
   resumeWorktree?: CollabTask['worktree'];
   patches?: Array<{ taskId: string; base: string; content: string }>;

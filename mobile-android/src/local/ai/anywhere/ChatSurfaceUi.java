@@ -310,6 +310,8 @@ final class ChatSurfaceUi {
             return "工具调用未获批准，本轮没有生成回复";
         if ("collab_room_no_final_reply".equals(code))
             return "助手已结束本轮，但没有生成回复正文";
+        if (code.startsWith("collab_managed_budget_reached")) return "本轮已到时，核对已有成果后可继续原帖";
+        if (code.startsWith("collab_managed_invalid_handoff")) return "接管条件已改变，请核对授权、基线和原补丁";
         if ("agent_probe_unavailable".equals(code)) return "这个服务不支持只读检查，请核对最近的回复";
         if ("agent_probe_model_missing".equals(code)) return "服务的模型列表里找不到当前模型";
         if ("agent_probe_upgrade_required".equals(code)) return "请更新对应设备的 BotArk 原生服务";

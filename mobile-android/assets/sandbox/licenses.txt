@@ -20,11 +20,10 @@ Upstream: https://git.seabios.org/seabios.git
 The exact upstream build script/config and license are bundled as
 bios-source-build.txt, bios-source-config.txt and bios-license.txt.
 
-Kernel: Linux 6.8.12, copy.sh Buildroot image, GPL-2.0.
-Pinned binary source: https://i.copy.sh/buildroot-bzimage68.bin
-Its full corresponding build source/config must be supplied/verified before
-public redistribution of this upstream prebuilt kernel. This repository's
-script reproduces the package assembly, not a Linux kernel compilation.
+Kernel: Linux 6.8.12, GPL-2.0-only, unmodified kernel.org sources.
+The release includes linux-6.8.12.tar.xz, linux-6.8.12.config and
+build-sandbox-kernel.sh alongside the kernel.bin guest image.
+https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.1
 
 Userland: Alpine Linux 3.22 x86 binary packages. Per-package version, license,
 source repository commit, artifact URL and SHA-256 are in sources.json.

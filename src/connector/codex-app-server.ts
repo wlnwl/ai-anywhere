@@ -1,3 +1,4 @@
+import { commandStage } from './managed-activity.js';
 import { editIdentifier, editText, editToken, messageEditInput } from './message-edit.js';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -1339,6 +1340,18 @@ export class CodexAppServer extends EventEmitter {
     return { stopped: true };
   }
 
+  async closeForHandoff() {
+    const child = this.child;
+    if (!child) return false;
+    // A successful kill request is not confirmation of process exit or closed stdio.
+    const stopped = new Promise<boolean>(resolve => {
+      const timer = setTimeout(() => resolve(false), 5000);
+      child.once('close', () => { clearTimeout(timer); resolve(true); });
+    });
+    await this.close();
+    return stopped;
+  }
+
   async close() {
     this.activeTurns.clear();
     this.approvals.clear();
@@ -1523,7 +1536,8 @@ export class CodexAppServer extends EventEmitter {
       }
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const check = item.type === 'commandExecution' && observedCheckCommand(item.command);
-        emit('tool.started', { ...summarizeItem(item), ...(check && { runningCheck: true }) });
+        emit('tool.started', { ...summarizeItem(item), ...(check && { runningCheck: true }),
+          ...(this.publication && { managedStage: commandStage(item.command, !!check) }) });
       }
       return;
     }

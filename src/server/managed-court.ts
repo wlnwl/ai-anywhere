@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { managedChecklist, ownerRequirements } from './managed-checklist.js';
 import { isNamedNodeCheck, type CollabProject, type CollabTask } from '../shared/collaboration.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
+import { managedPolicy } from '../shared/managed-policy.js';
 
-type Court = NonNullable<CollabProject['coordinatorRoom']>;
-const MAX_ATTEMPTS = 3;
-
-export function startManagedCourt(task: CollabTask, court: Court) {
-  if (!court.managed || court.template !== 'three-provinces' || court.leadBotId !== task.roomBotId) return;
+export function startManagedCourt(task: CollabTask, project: CollabProject) {
+  const court = project.coordinatorRoom;
+  if (!court?.managed || court.template !== 'three-provinces' || court.leadBotId !== task.roomBotId) return;
   task.roomManaged = { phase: 'office', attempt: 1, workspace: court.managedWorkspace,
+    deadline: task.createdAt + managedPolicy(project).maxMinutes * 60_000,
     checklist: managedChecklist(task.instructions, namedManagedChecks(task.instructions)) };
   if (/android|安卓|adb|sdk|java|小米|apk/i.test(task.instructions) || task.roomManaged.checklist?.some(item => item.kind === 'device'))
     task.roomAndroidDiagnostics = true;
@@ -136,6 +136,10 @@ function sameEvidence(prior: CollabTask, current: CollabTask) {
 }
 
 function receiptIssue(worker: CollabTask, prior: CollabTask | undefined, required: string[], artifactRequired: boolean): Remedy | undefined {
+  if (worker.result === 'collab_managed_invalid_handoff')
+    return blockedWork('external', worker.roomManaged?.reason || '接管条件已变更，请核对授权和原补丁。');
+  if (worker.workspaceEdits && worker.status === 'failed' && worker.worktree && worker.roomManaged?.stoppedAt)
+    return { failureKind: 'execution', recovery: 'repair', reason: '原进程已停止。仅在核实授权、基线及补丁后，接管未完成的文件并重新执行验收。' };
   if (worker.workspaceEdits && worker.status === 'failed' && worker.worktree)
     return blockedWork('execution', '工部执行中断，工作树已保留。请先核实本地结果，避免重复写入。');
   if (worker.status === 'failed') {
@@ -184,11 +188,16 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
   if (!writer && missing.length)
     return stop('evidence', '本轮没有获授权的工部执行任务，不能验收以下项目：' + missing.map(item => item.label).join('、').slice(0, 400));
   const target = line.trim() === '退回返工' && /^(补证|返工)[：:](.+)$/.exec(notes[0]?.trim());
-  const prior = (worker: CollabTask) => worker.roomManaged?.priorWorkId
-    ? project.tasks.find(task => task.id === worker.roomManaged!.priorWorkId) : undefined;
+  const prior = (worker: CollabTask) => {
+    const id = worker.roomManaged?.priorWorkId ?? worker.roomSummaryTaskIds?.[0];
+    return id ? project.tasks.find(task => task.id === id && task.roomManaged?.phase === 'work' &&
+      task.roomBotId === worker.roomBotId && task.roomMessageId === worker.roomMessageId) : undefined;
+  };
   for (const worker of workers) {
     const artifactRequired = !!worker.workspaceEdits && project.tasks.some(row => row.roomParentTaskId === worker.roomParentTaskId &&
       row.roomBotId === worker.roomBotId && row.artifactIssue);
+    if (worker.roomManaged?.stoppedAt && line.trim() !== '退回返工')
+      return stop('execution', '已保存中断前补丁，但未取得门下省退回返工结论，禁止开始新写入。');
     const issue = receiptIssue(worker, prior(worker), required, artifactRequired);
     if (issue?.recovery === 'manual') return stop(issue.failureKind, issue.reason);
     if (issue) remedies.set(worker.id, issue);
@@ -217,8 +226,13 @@ export function managedDecision(check: CollabTask, workers: CollabTask[], projec
   for (const worker of workers) {
     const fix = remedies.get(worker.id);
     const previous = prior(worker);
-    if (previous && fix && fix.failureKind === worker.roomManaged?.failureKind && sameEvidence(previous, worker))
-      return stop('stalled', '补丁和测试证据没有变化，已停止重复返工。请核对测试记录和交付要求后继续原帖。' + fix.reason);
+    if (!fix || !worker.roomManaged) continue;
+    const repeated = previous && fix.failureKind === worker.roomManaged.failureKind &&
+      (sameEvidence(previous, worker) || (worker.status === 'failed' && worker.result === previous.result));
+    worker.roomManaged.repeated = repeated ? (previous.roomManaged?.repeated ?? 1) + 1 : 1;
+    if (worker.roomManaged.repeated >= managedPolicy(project).maxRepeated)
+      return stop('stalled', (worker.workspaceEdits ? '补丁和测试证据没有变化，' : '连续遇到相同错误，') +
+        '已停止重复返工。请核对测试记录和交付要求后继续原帖。' + fix.reason);
   }
   const first = [...remedies.values()][0];
   return { decision: { verdict: 'rework', ...first }, remedies };
@@ -241,7 +255,7 @@ export function managedCheckpoint(project: CollabProject, summary: CollabTask) {
 
 export function managedRework(check: CollabTask, workers: CollabTask[], dispatch: CollabTask, remedies: Map<string, Remedy>) {
   const attempt = check.roomManaged!.attempt + 1;
-  if (attempt > MAX_ATTEMPTS) return;
+  if (attempt > (check.roomManaged!.reworkLimit ?? 2) + 1) return;
   const revisions: CollabTask[] = [];
   const retained: string[] = [];
   const sources = workers.map(worker => {

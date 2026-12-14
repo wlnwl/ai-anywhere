@@ -1,5 +1,7 @@
+import { managedPolicy, sameRound, transferPaths } from '../shared/managed-policy.js';
+import { configureManagedPolicy, activityWarning, blockExpired, nextPulse, queueIssue, roundDeadline, startActivity } from './managed-control.js';
 import { failureCondition, singleRoomReply, needsDeliveryCheck } from '../shared/agent-health.js';
-import { updateMemory, setBackups, backupFor, claimHandover, projectContext } from './project-continuity.js';
+import { updateMemory, setBackups, backupFor, writeBackup, claimHandover, projectContext } from './project-continuity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, win32 } from 'node:path';
@@ -33,7 +35,7 @@ const planIntegration = 'Integrate the completed steps using their handoffs and 
 const workflowIntegration = 'Integrate all contributor changes in this workspace. Use the handoffs and patches, resolve overlaps, run the acceptance checks and report outstanding conflicts.';
 const templateRoles = getCoordinatorRoomRoles(1);
 
-type Claim = { claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
+type Claim = { managedControl?: true; preserveWork?: true; claimId: string; deviceIdentity: string; allowConflictResolution?: true; workerReplies?: true; workerArtifacts?: true };
 type BoardState = {
   version: 1;
   projects: CollabProject[];
@@ -288,6 +290,19 @@ function getTask(project: CollabProject, id: unknown) {
   return task;
 }
 
+function withdrawTransfers(project: CollabProject) {
+  for (const task of project.tasks) {
+    const mode = task.roomManaged;
+    if (task.status !== 'queued' || !mode?.transfer) continue;
+    if (managedPolicy(project).writeTransfer && project.failoverRoutes?.includes(mode.transfer.routeId)) continue;
+    failTask(task, 'collab_managed_invalid_handoff');
+    mode.verdict = 'blocked';
+    mode.recovery = 'manual';
+    mode.reason = '写入接管授权已撤回，候补未开始写入。原工作树和补丁已保留。';
+    delete mode.queueIssue;
+  }
+}
+
 function failTask(task: CollabTask, reason: string) {
   delete task.approval;
   if (task.roomManaged) delete task.roomManaged.reconnectingAt;
@@ -450,7 +465,14 @@ export class CollaborationBoard {
     let recovered = false;
     for (const project of saved.projects) {
       const legacyReceipts: { task: CollabTask; at: number }[] = [];
+      // Open rounds predating managed limits have no clock. Migrate once, never expire them by historic message age.
+      const migratedDeadline = Date.now() + managedPolicy(project).maxMinutes * 60_000;
       for (const task of project.tasks) {
+        if (task.roomManaged && (task.status === 'running' || task.status === 'queued') &&
+            !project.tasks.some(peer => peer.roomManaged?.deadline && sameRound(task, peer))) {
+          task.roomManaged.deadline = migratedDeadline;
+          recovered = true;
+        }
         // Older API workers reported "received" while locally claiming. Only their
         // successful reply proves delivery; native milestones came from the connector.
         const at = (!task.targetDeviceId?.startsWith('api:') && task.roomProgress?.events[0]?.at)
@@ -980,7 +1002,8 @@ export class CollaborationBoard {
   taskPatch(projectId: unknown, taskId: unknown) {
     const task = getTask(getProject(this.state, projectId), taskId);
     const hash = task.worktreePatchHash;
-    if (task.status !== 'completed' || !task.worktree || !hash) throw new Error('collab_task_patch_unpublished');
+    if ((task.status !== 'completed' && !task.roomManaged?.stoppedAt) || !task.worktree || !hash)
+      throw new Error('collab_task_patch_unpublished');
     let content: string | undefined;
     if (task.storedWorktreePatch) {
       try { content = this.path ? readFileSync(join(this.path + '.patches', task.id), 'utf8') : this.transientPatches.get(task.id); }
@@ -1139,7 +1162,7 @@ export class CollaborationBoard {
         if (task.scope === templateRoles.workers[0].instructions) task.scope = templateRoles.lead.instructions;
         const room = project.coordinatorRoom!;
         if (room.template === 'three-provinces' && agent.id === room.leadBotId) {
-          if (author.isOwner) startManagedCourt(task, room);
+          if (author.isOwner) startManagedCourt(task, project);
           project.tasks.push(...prepareCourtOffices(task, room, task.roomManaged ? this.withBackups(state, project, members) : members, author.name));
         }
       }
@@ -1181,7 +1204,7 @@ export class CollaborationBoard {
     const dispatch = roomTask(message.id, message.authorName, lead, instructions, false);
     dispatch.roomCourtRun = (prior.roomCourtRun ?? 1) + 1;
     dispatch.roomCourtPreviousDispatchId = prior.id;
-    startManagedCourt(dispatch, court);
+    startManagedCourt(dispatch, project);
     if (payload.androidDiagnostics === true) dispatch.roomAndroidDiagnostics = true;
     dispatch.roomWorkerBotIds = team.workerBotIds;
     const [draft, review] = prepareCourtOffices(dispatch, court, members, message.authorName);
@@ -1385,10 +1408,15 @@ export class CollaborationBoard {
       return { project };
     }
     const project = getProject(state, payload.projectId);
-    if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover') {
+    if (action === 'collab.saveMemory' || action === 'collab.deleteMemory' || action === 'collab.setFailover' || action === 'collab.setManagedPolicy') {
       if (!canApproveRoomTools || !authenticatedActorId) throw new Error('account_forbidden');
-      if (action === 'collab.setFailover') setBackups(project, state.bindings[project.id], this.roomDirectory, payload.routes);
+      if (action === 'collab.setManagedPolicy') configureManagedPolicy(project, payload.policy);
+      else if (action === 'collab.setFailover') {
+        setBackups(project, state.bindings[project.id], this.roomDirectory, payload.routes);
+        if (!project.failoverRoutes?.length && project.managedPolicy) project.managedPolicy.writeTransfer = false;
+      }
       else updateMemory(project, payload, action === 'collab.deleteMemory', authenticatedActorId);
+      if (action === 'collab.setManagedPolicy' || action === 'collab.setFailover') withdrawTransfers(project);
       this.commit(state);
       return { project };
     }
@@ -1508,7 +1536,10 @@ export class CollaborationBoard {
           ? textField(payload.managedWorkspace, 4096, true) : '';
         if (workspace && ((!posix.isAbsolute(workspace) && !win32.isAbsolute(workspace)) ||
             /[\x00-\x1f\x7f]/.test(workspace))) throw new Error('collab_workspace_absolute_required');
+        if (project.managedPolicy && (!payload.managed || (room.managedWorkspace ?? '') !== workspace))
+          project.managedPolicy.writeTransfer = false;
         room.managed = payload.managed;
+        withdrawTransfers(project);
         if (workspace) room.managedWorkspace = workspace;
         else delete room.managedWorkspace;
       }
@@ -1753,7 +1784,7 @@ export class CollaborationBoard {
     return { project };
   }
 
-  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { managedResume?: boolean; botModels?: BotModelOption[]; botModelsPending?: boolean; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
+  claim(deviceId: string, deviceIdentity: string, supportsWorktrees = true, capabilities: { managedControl?: boolean; managedResume?: boolean; botModels?: BotModelOption[]; botModelsPending?: boolean; taskReview?: boolean; largePatches?: boolean; resumeWorktree?: boolean; conflictResolution?: boolean; webSearch?: boolean; publicationRead?: boolean; publicationWrite?: boolean; workerReplies?: boolean; workerArtifacts?: boolean; publicationDelivery?: boolean } = {}): { assignment: CollabAssignment | null; changed?: boolean } {
     const refreshed = this.refreshPublications();
     const { taskReview: canReview, largePatches: supportsLargePatches = true, resumeWorktree: supportsResume = true } = capabilities;
     let selected: { project: CollabProject; task: CollabTask; workspace: string; handover?: CollabTask['handover'] } | undefined;
@@ -1762,12 +1793,17 @@ export class CollaborationBoard {
       if (this.state.bindings[project.id]['route:' + deviceId] !== deviceIdentity) continue;
       const member = project.members.find(entry => entry.deviceId === deviceId && entry.enabled);
       if (!member) continue;
+      const running = project.tasks.filter(row => row.roomManaged && row.status === 'running').length;
       let pubMembers: PubMember[] | undefined;
       for (const task of project.tasks) {
         if (task.status !== 'queued' && !(task.status === 'failed' && task.roomManaged &&
             retryManagedLead(project, task, task.roomCourtStage === 'dispatch' && courtApproved(project, task)))) continue;
-        const handover = project.failoverRoutes?.length
-          ? claimHandover(project, this.state.bindings[project.id], this.roomDirectory, task) : undefined;
+        if (task.roomManaged && (running >= managedPolicy(project).maxParallel || roundDeadline(project, task) <= Date.now())) continue;
+        const transfer = task.roomManaged?.transfer;
+        const handover = transfer
+          ? writeBackup(project, this.state.bindings[project.id], this.roomDirectory, getTask(project, transfer.sourceId), transfer.routeId)
+          : project.failoverRoutes?.length ? claimHandover(project, this.state.bindings[project.id], this.roomDirectory, task) : undefined;
+        if (transfer && (!handover || !capabilities.managedControl || !supportsLargePatches || !capabilities.publicationWrite)) continue;
         if (task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
             (task.targetDeviceId && (handover?.to ?? task.targetDeviceId) !== deviceId)) continue;
         if (task.roomManaged && !deviceId.startsWith('api:') && !capabilities.managedResume) continue;
@@ -1844,7 +1880,7 @@ export class CollaborationBoard {
     }
     if (task.roomManaged && task.workspaceEdits && (!project.coordinatorRoom?.managed ||
         project.coordinatorRoom.managedWorkspace !== task.roomManaged.workspace || !capabilities.publicationWrite ||
-        this.roomDirectory?.agents(project.id).find(agent => agent.id === deviceId)?.runtime !== 'codex' ||
+        (!task.roomManaged.transfer && this.roomDirectory?.agents(project.id).find(agent => agent.id === deviceId)?.runtime !== 'codex') ||
         deviceId.startsWith('api:'))) {
       failTask(task, 'collab_managed_unavailable');
       this.commit(state);
@@ -1868,13 +1904,18 @@ export class CollaborationBoard {
     const workerReplies = capabilities.workerReplies === true && worktreeTask;
     const managedFiles = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.worktreeMode === 'required';
     const workerArtifacts = !!(workerReplies || managedFiles) && capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
-    state.claims[task.id] = { claimId, deviceIdentity, ...(allowConflictResolution && { allowConflictResolution: true }),
+    const managedControl = !!task.roomManaged && capabilities.managedControl === true;
+    const preserveWork = managedControl && !!managedFiles && managedPolicy(project).writeTransfer &&
+      !!project.failoverRoutes?.length && !task.roomManaged?.transfer && task.roomManaged?.recovery !== 'verify';
+    state.claims[task.id] = { claimId, deviceIdentity, ...(managedControl && { managedControl: true }),
+      ...(preserveWork && { preserveWork: true }), ...(allowConflictResolution && { allowConflictResolution: true }),
       ...(workerReplies && { workerReplies: true }), ...(workerArtifacts && { workerArtifacts: true }) };
     task.status = 'running';
     if (task.schedule) task.schedule.startedAt ??= Date.now();
     task.deviceId = deviceId;
     task.updatedAt = Date.now();
     if (task.roomMessageId) task.roomProgress = { claimedAt: task.updatedAt, events: [] };
+    if (task.roomManaged) startActivity(project, task, task.updatedAt, managedControl);
     if (worktreeTask || workerArtifacts) task.workerAttempt = (task.workerAttempt ?? 0) + 1;
     let patches: NonNullable<CollabAssignment['patches']> = [];
     if (materializesPatches || task.publicationRole==='review' || (task.publicationRole==='work' && task.workspaceEdits===false)) {
@@ -1885,7 +1926,10 @@ export class CollaborationBoard {
         if (task.roomManaged?.priorWorkId) {
           const prior = getTask(project, task.roomManaged.priorWorkId);
           if (!prior.worktree || prior.roomMessageId !== task.roomMessageId || prior.roomBotId !== task.roomBotId ||
-              prior.roomCourtRun !== task.roomCourtRun || prior.targetDeviceId !== deviceId)
+              prior.roomCourtRun !== task.roomCourtRun ||
+              (task.roomManaged.transfer ? prior.id !== task.roomManaged.transfer.sourceId ||
+                prior.worktree.base !== task.roomManaged.transfer.base || !task.handover ||
+                prior.deviceId !== task.handover.from || deviceId !== task.handover.to : prior.targetDeviceId !== deviceId))
             throw new Error('collab_saved_patch_unavailable');
           patches.push({ taskId: prior.id, base: prior.worktree.base, ...this.taskPatch(project.id, prior.id) });
         }
@@ -2047,7 +2091,11 @@ export class CollaborationBoard {
       // The new executor uses its own model inventory. Keep the original bot snapshot for the next claim.
       delete assignedTask.botModel;
       delete assignedTask.botReasoningEffort;
-      previous.push(JSON.stringify({ handover: task.handover, rule: 'Resume this read-only step within the existing scope.' }));
+      if (task.roomManaged?.transfer) {
+        assignedTask.gitBaseline = task.roomManaged.transfer.base;
+        previous.push(JSON.stringify({ handover: task.handover, rule: '补丁已在新工作树恢复。只能继续修改所列文件，并重新提交测试结果。',
+          paths: task.roomManaged.transfer.paths }));
+      } else previous.push(JSON.stringify({ handover: task.handover, rule: 'Resume this read-only step within the existing scope.' }));
     }
     if (task.roomBotId) {
       assignedTask.instructions = [
@@ -2065,9 +2113,11 @@ export class CollaborationBoard {
       ? namedManagedChecks(getTask(project, task.roomParentTaskId).instructions)
       : undefined;
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
+      ...(managedControl && { managedControl: { remainingMs: Math.max(1, task.roomManaged!.deadline! - Date.now()), preserveWork } }),
       ...(requestedChecks?.length && { requestedChecks }),
       ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
-      ...(task.roomAndroidDiagnostics && !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
+      ...(task.roomAndroidDiagnostics && (!task.roomManaged || managedPolicy(project).diagnostics) &&
+        !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
       ...(workerArtifacts && { workerArtifacts: true }), context: projectContext(project), task: assignedTask, claimId, files, ...(patches.length ? { patches } : {}),
       ...(review && { review }), ...(resumeWorktree && { resumeWorktree }), previousResults: previous };
     if (Buffer.byteLength(JSON.stringify(assignment)) + 256 > MAX_FRAME_BYTES) {
@@ -2125,6 +2175,50 @@ export class CollaborationBoard {
     if (task.status !== 'running' || !claim || claim.claimId !== payload.claimId ||
         claim.deviceIdentity !== deviceIdentity || task.deviceId !== deviceId) throw new Error('collab_claim_mismatch');
     return task;
+  }
+
+  managedPulse(deviceId: string, deviceIdentity: string, payload: Payload) {
+    const task = this.runningClaim(deviceId, deviceIdentity, payload);
+    const old = task.roomManaged?.activity;
+    if (!old || !this.state.claims[task.id]?.managedControl) throw new Error('collab_managed_invalid_progress');
+    const activity = nextPulse(old, payload, Date.now());
+    if (!activity) return false;
+    const state = structuredClone(this.state);
+    getTask(getProject(state, payload.projectId), task.id).roomManaged!.activity = activity;
+    this.commit(state);
+    return old.stage !== activity.stage || old.warning !== activity.warning || old.progressAt !== activity.progressAt;
+  }
+
+  checkManagedActivity(now = Date.now()) {
+    let state: BoardState | undefined;
+    for (const project of this.state.projects) {
+      if (!project.coordinatorRoom?.managed) continue;
+      const active = project.tasks.filter(row => row.roomManaged && row.status === 'running').length;
+      for (const task of project.tasks) {
+        const mode = task.roomManaged;
+        if (!mode || (task.status !== 'queued' && task.status !== 'running')) continue;
+        if (task.status === 'running') {
+          const warning = activityWarning(task, now);
+          if (!mode.activity || mode.activity.warning === warning) continue;
+          state ??= structuredClone(this.state);
+          const copy = getTask(getProject(state, project.id), task.id);
+          copy.roomManaged!.activity!.warning = warning;
+          copy.updatedAt = now;
+        } else {
+          const expired = now >= roundDeadline(project, task);
+          let issue: typeof mode.queueIssue = queueIssue(project, task, active, now);
+          if (issue === 'waiting' && this.roomDirectory?.agents(project.id).find(a =>
+              a.id === (mode.transfer?.routeId ?? task.targetDeviceId))?.online === false) issue = 'offline';
+          if (!expired && issue === mode.queueIssue) continue;
+          state ??= structuredClone(this.state);
+          const copy = getTask(getProject(state, project.id), task.id);
+          if (expired) blockExpired(copy, now);
+          else copy.roomManaged!.queueIssue = issue;
+        }
+      }
+    }
+    if (state) this.commit(state);
+    return !!state;
   }
 
   roomMilestone(deviceId: string, deviceIdentity: string, payload: Payload) {
@@ -2247,6 +2341,16 @@ export class CollaborationBoard {
         catch { decision = { verdict: 'blocked', failureKind: 'evidence', recovery: 'manual', reason: '已登记的 Git 补丁不可用，无法复核' }; }
       }
     }
+    let transfer: NonNullable<CollabTask['roomManaged']>['transfer'];
+    const interrupted = workers.find(w => w.roomManaged?.stoppedAt);
+    if (interrupted && decision.verdict === 'rework') {
+      const handover = writeBackup(project, state.bindings[project.id], this.roomDirectory, interrupted);
+      const paths = transferPaths(this.taskPatch(project.id, interrupted.id).content);
+      if (handover && paths) {
+        transfer = { hash: interrupted.worktreePatchHash!, sourceId: interrupted.id, routeId: handover.to, base: interrupted.worktree!.base, paths };
+      } else decision = { verdict: 'blocked', failureKind: 'external', recovery: 'manual',
+        reason: !paths ? '补丁含有无法安全移交的文件，已保留原工作树。' : '没有同基线、已授权且在线的候补节点，已保留原工作树和补丁。' };
+    }
     if (decision.verdict === 'blocked' && check.roomManaged!.checklist) {
       for (const item of check.roomManaged!.checklist) {
         if (item.kind === 'review' || (item.kind === 'patch' && decision.failureKind === 'evidence')) {
@@ -2265,6 +2369,11 @@ export class CollaborationBoard {
           state.bindings[project.id]['route:' + (source.handover?.to ?? source.targetDeviceId)] === state.claims[source.id]?.deviceIdentity);
       const revisions = canRepeat && managedRework(check, workers, dispatch, remedies);
       if (revisions) {
+        if (transfer) {
+          const next = revisions.find(row => row.roomManaged?.priorWorkId === transfer.sourceId);
+          if (!next?.roomManaged) throw new Error('collab_managed_invalid_handoff');
+          next.roomManaged.transfer = transfer;
+        }
         const index = project.tasks.indexOf(summary);
         project.tasks.splice(index, 0, ...revisions);
         const earlier = summary.roomSummaryTaskIds;
@@ -2285,7 +2394,9 @@ export class CollaborationBoard {
       check.roomManaged!.verdict = 'blocked';
       check.roomManaged!.recovery = 'manual';
       if (!canRepeat || revisions) check.roomManaged!.failureKind = 'external';
-      check.roomManaged!.reason = (!canRepeat ? '授权或执行节点已变化。' : revisions ? '聊天室空间不足。' : '两次返工后仍未达标。') + decision.reason;
+      const limit = check.roomManaged!.reworkLimit ?? 2;
+      check.roomManaged!.reason = (!canRepeat ? '授权或执行节点已变化。' : revisions ? '聊天室空间不足。' :
+        limit === 2 ? '两次返工后仍未达标。' : '已达到自动返工上限（' + limit + ' 次）。') + decision.reason;
     }
     summary.roomManaged.failureKind = check.roomManaged!.failureKind;
     summary.roomManaged.recovery = check.roomManaged!.recovery;
@@ -2383,7 +2494,10 @@ export class CollaborationBoard {
     if (detached !== undefined && (typeof detached !== 'string' || !existing.worktree || !detached.startsWith('diff --git ') ||
         Buffer.byteLength(detached) > COLLAB_PATCH_MAX_BYTES || typeof hash !== 'string' ||
         createHash('sha256').update(detached).digest('hex') !== hash)) throw new Error('collab_invalid_worktree_patch');
-    if (hash !== undefined && (status !== 'completed' || deviceId.startsWith('api:') ||
+    const stopped = status === 'failed' && payload.writerStopped === true && claim.preserveWork &&
+      existing.roomManaged?.phase === 'work' && !!existing.workspaceEdits && !existing.approval &&
+      !!existing.worktree && !!detached && !!hash && !existing.roomManaged.transfer;
+    if (hash !== undefined && ((!stopped && status !== 'completed') || deviceId.startsWith('api:') ||
         typeof hash !== 'string' || (detached === undefined && !handoffPatch(existing, result, hash)))) throw new Error('collab_invalid_worktree_patch');
     if (existing.publicationId && status === 'completed') {
       if (existing.workspaceEdits && existing.publicationRole !== 'delivery' && (!existing.worktree || !hash || existing.worktree.base !== existing.gitBaseline)) {
@@ -2430,6 +2544,7 @@ export class CollaborationBoard {
       return { ok: true };
     }
     task.result = result;
+    if (stopped) task.roomManaged!.stoppedAt = Date.now();
     if (artifacts) task.publicationArtifacts = artifacts;
     if (artifactIssue) task.artifactIssue = artifactIssue;
     if (deviceMatched && task.roomManaged) task.roomManaged.deviceTestMatched = true;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { t, dateLocale } from './i18n';
 import { RoomAttachmentList, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
-import { managedRole, managedVerdict, recoveryLabel, RoomReplyProgress } from './room-reply-progress';
+import { managedStatus, managedRole, managedVerdict, recoveryLabel, RoomReplyProgress } from './room-reply-progress';
 import { rememberDirectDevice } from './direct-channels';
 import { reportText, stateLabels, workEntries, type CenterView, type DirectDevice, type WorkEntry } from './work-center';
 import { ProjectMemory, type ProjectPolicy } from './project-memory';
@@ -132,7 +132,7 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
         : <p>{t('打开作业，添加分工并确认后开始执行。', 'Open the run, assign steps and confirm the plan to start.')}</p>}
     </section>}
     {checklist?.length ? <AcceptanceChecklist items={checklist} /> : null}
-    {focus?.roomManaged?.reconnectingAt && <p role="status">{t('连接已中断，等待自动恢复', 'Waiting to resume after disconnect')}</p>}
+    {focus && managedStatus(focus) && <p role="status">{managedStatus(focus)}</p>}
     {focus?.approval?.decision === null && <pre>{focus.approval.summary}</pre>}
     {focus?.workerEvents?.filter(e => !e.repliedAt).map(event => <pre key={event.id}>{event.message}</pre>)}
     {receipt?.result && <section className="center-report">

@@ -179,7 +179,9 @@ for (const mode of ['disconnect', 'timeout', 'close', 'host-error', 'wrong-owner
       if (mode === 'invalid-ack') reply(s, r, { result: {} });
     }, async pipe => {
       activePipe = pipe;
-      await assert.rejects(new DesktopUserInput(async () => assert.fail(), 80, pipe).send(message), /desktop_delivery_unknown/);
+      // Owner discovery uses the same deadline as the write. Allow two real IPC round trips
+      // before injecting the failure so this exercises only the ambiguous delivery path.
+      await assert.rejects(new DesktopUserInput(async () => assert.fail(), 1500, pipe).send(message), /desktop_delivery_unknown/);
       assert.equal(mutations, 1);
     });
   });

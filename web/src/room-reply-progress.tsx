@@ -13,7 +13,7 @@ export function recoveryLabel(task: CollabTask) {
     evidence: t('缺少凭据', 'Missing evidence'), tests: t('测试未通过', 'Failed tests'),
     implementation: t('代码需修改', 'Changes needed'), execution: t('执行中断', 'Execution interrupted'),
     review: t('复核异常', 'Review issue'), external: t('等待外部条件', 'External dependency'),
-    stalled: t('重复交付未解决问题', 'No progress'),
+    stalled: task.result === 'collab_managed_budget_reached' ? t('本轮已到时', 'Round timed out') : t('未取得有效进展', 'No progress'),
   }[mode.failureKind];
   const action = mode.recovery && {
     verify: t('仅补验', 'Verify only'), repair: t('修复并复测', 'Fix and retest'),
@@ -35,18 +35,38 @@ export function managedRole(task: CollabTask) {
   if (!managed) return;
   switch (managed.phase) {
     case 'work':
-      if (managed.attempt > 1) return [t(`返工 ${managed.attempt - 1}/2`, `Rework ${managed.attempt - 1}/2`), recoveryLabel(task)].filter(Boolean).join(' · ');
+      if (managed.attempt > 1) return [t(`返工 ${managed.attempt - 1}/${managed.reworkLimit ?? 2}`, `Rework ${managed.attempt - 1}/${managed.reworkLimit ?? 2}`), recoveryLabel(task)].filter(Boolean).join(' · ');
       return task.workspaceEdits ? t('执行 · 独立工作树', 'Work · Isolated worktree') : t('执行 · 只读', 'Work · Read-only');
     case 'acceptance': return t('自动验收', 'Acceptance');
     case 'summary': return t('汇总', 'Summary');
   }
 }
 
-function managedStatus(task: CollabTask) {
+export function managedStatus(task: CollabTask) {
   const managed = task.roomManaged;
   if (!managed || (task.status !== 'queued' && task.status !== 'running')) return;
   if (managed.reconnectingAt != null) return t('连接中断，等待自动恢复', 'Disconnected, waiting to resume');
+  if (managed.queueIssue) return {
+    capacity: t('等待并行名额', 'Waiting for a worker slot'),
+    offline: t('执行节点离线', 'Worker offline'),
+    waiting: t('等待可用节点或执行条件', 'Waiting for an eligible worker'),
+  }[managed.queueIssue];
   if (task.status !== 'running') return;
+  const a = managed.activity;
+  if (a) {
+    const label = {
+      model: t('等待模型回复', 'Waiting for model'), tool: t('执行工具', 'Running tool'),
+      build: t('正在编译', 'Building'), download: t('下载依赖', 'Downloading dependencies'),
+      test: t('运行测试', 'Running tests'), reply: t('正在输出', 'Responding'),
+      approval: t('核对工具权限', 'Checking permissions'), delivery: t('保存执行成果', 'Saving work'),
+    }[a.stage];
+    const issue = a.warning && {
+      stalled: t('长时间没有新进展', 'No recent progress'),
+      heartbeat: t('未收到连接器心跳', 'Missing heartbeat'),
+      deadline: t('本轮已到时，核对结果中', 'Round timed out, checking results'),
+    }[a.warning];
+    return [issue, label].filter(Boolean).join(' · ');
+  }
   if (managed.phase === 'work') return managed.attempt > 1 ? t('正在返工', 'Reworking') : t('正在执行', 'Executing');
   if (managed.phase === 'acceptance') return t('正在自动验收', 'Checking results');
   if (managed.phase === 'summary') return t('正在汇总', 'Summarizing');
@@ -64,8 +84,10 @@ export function RoomThreadReceipt({ targets, replies }: { targets: readonly stri
     const workers = current.filter(task => task.roomManaged?.phase === 'work' && (task.roomManaged.attempt === attempt || retained.includes(task.id)));
     const count = workers.filter(task => task.status === 'completed').length + '/' + workers.length;
     const latest = current.filter(task => task.roomManaged?.attempt === attempt && task.roomManaged.verdict).at(-1)?.roomManaged;
+    const warning = active.find(task => task.roomManaged?.activity?.warning || task.roomManaged?.queueIssue === 'offline');
     const status = active.some(task => task.roomManaged?.reconnectingAt != null) ? t('等待自动恢复', 'Waiting to resume')
       : active.some(task => task.approval?.decision === null) ? t('等待审批', 'Approval needed')
+      : warning ? managedStatus(warning)
       : active.length ? active.map(managedStatus).find(Boolean) ?? t('处理中', 'In progress')
       : latest?.verdict === 'blocked' ? t('托管受阻', 'Blocked')
       : latest?.verdict === 'passed' && current.some(task => task.roomManaged?.phase === 'summary' && task.status === 'completed')
@@ -126,10 +148,14 @@ export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTo
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [ended, expanded]);
+  const mode = task.roomManaged;
   const steps = [
     { text: t('中继收到消息', 'Message reached relay'), at: sentAt },
     ...(progress ? [{ text: t('任务分配给节点', 'Assigned to worker'), at: progress.claimedAt },
       ...progress.events.map(event => ({ text: label(event.kind), at: event.at }))] : []),
+    ...(mode?.activity ? [{ text: t('最近有效进展', 'Last progress'), at: mode.activity.progressAt },
+      { text: t('最近连接器心跳', 'Last heartbeat'), at: mode.activity.heartbeatAt }] : []),
+    ...(mode?.stoppedAt ? [{ text: t('原进程已停止，已保存补丁', 'Writer stopped, patch saved'), at: mode.stoppedAt }] : []),
     ...(ended ? [{ text: finalLabel, at: task.updatedAt }] : []),
   ];
   return <details className="room-reply-progress" onToggle={event => {
@@ -138,6 +164,8 @@ export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTo
   }}>
     <summary>{detailLabel ?? (ended && task.status !== 'cancelled' ? t('查看回复耗时', 'Reply timing') : status)}</summary>
     {children}
+    {mode?.transfer && <p>{t('候补已接收补丁', 'Backup patch')} · {mode.transfer.paths.length} {t('个文件', 'files')} · {mode.transfer.hash.slice(0, 10)}</p>}
+    {!ended && mode?.deadline && <p>{t('本轮截止', 'Round deadline')} · {clock.format(mode.deadline)}</p>}
     {expanded && !ended && <p>{t('距发送', 'Time since sending')} {elapsedLabel(sentAt, now)}</p>}
     <ol>{clientSentAt && <li><span>{t('发送设备时间', 'Sent on device')}</span>
       <time dateTime={new Date(clientSentAt).toISOString()}>{clock.format(clientSentAt)}</time></li>}

@@ -30,7 +30,7 @@ import { BrandMark } from './brand-mark';
 import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
 import { CreateProjectForm } from './create-project-form';
-import { ProjectMemory, ProjectFailover } from './project-memory';
+import { ProjectMemory, ProjectFailover, ManagedLimits } from './project-memory';
 import { CoordinatorOptions } from './coordinator-options';
 import type { DirectDraft } from './direct-chat';
 const AgentHealthPanel = lazy(() => import('./agent-health-panel'));
@@ -103,6 +103,8 @@ function errorLabel(err: unknown) {
   if (code === 'collab_room_busy') return t('聊天室正在处理多条回复，请稍候重试。', 'Several replies are still pending. Retry in a moment.');
   if (code === 'collab_memory_conflict') return t('项目记忆已更新，请刷新后重新编辑。', 'This entry changed. Refresh and edit it again.');
   if (code === 'collab_memory_invalid') return t('每条记忆需填写 1 至 1200 字，每个项目最多 32 条。', 'Use 1–1,200 characters per entry and up to 32 entries per project.');
+  if (code === 'collab_managed_backup_required') return t('请先启用托管并设置候补节点。', 'Enable managed mode and add a backup first.');
+  if (code === 'collab_managed_policy_invalid') return t('托管限额无效，请检查输入范围。', 'Review the managed limits and try again.');
   if (code === 'collab_failover_invalid') return t('候补节点不可用，请重新选择项目中已启用的 Codex 或 agy。', 'Choose an enabled Codex or agy worker in this project.');
   if (code === 'collab_managed_unavailable') return t('无法启用托管。请检查尚书省是否为总指挥，以及执行节点和 Git 仓库配置。', 'Managed mode is unavailable. Check the default coordinator, workers and Git repository.');
   if (code === 'collab_court_offices_unavailable') return t('请在项目设置中检查中书省、门下省是否已启用，并确认它们的 Agent 通道在线后再发送。', 'Check that the Secretariat and Chancellery are enabled in project settings and that their agent channels are online, then send again.');
@@ -874,6 +876,9 @@ function ProjectWorkspace({ replyOptions, project, space, researchPanel, flowOwn
         project={project} busy={busy} canManage={flowOwner && canManageChannels} commit={commit} />}
     {project.coordinatorRoom?.template === 'three-provinces' &&
       <ProjectFailover key={JSON.stringify([project.id, project.failoverRoutes])} project={project} agents={projectAgents} name={name}
+        busy={busy} canManage={canManageChannels} commit={commit} />}
+    {project.coordinatorRoom?.template === 'three-provinces' &&
+      <ManagedLimits key={'limits:' + JSON.stringify([project.id, project.managedPolicy])} project={project}
         busy={busy} canManage={canManageChannels} commit={commit} />}
     <ProjectMemory key={project.id} project={project} busy={busy} canManage={canManageChannels} commit={commit} />
     {project.context && <details className="collab-section collab-context"><summary>{t('项目上下文', 'Project context')}</summary><pre>{project.context}</pre></details>}

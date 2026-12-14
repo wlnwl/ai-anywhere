@@ -51,7 +51,7 @@ def create_lock(cache):
         {'name':'v86.tgz', 'url':'https://registry.npmjs.org/v86/-/v86-0.5.494.tgz'},
         {'name':'wabt.tgz', 'url':'https://registry.npmjs.org/wabt/-/wabt-1.0.39.tgz',
          'sha256':'a10d4f4b15b91de8ab2ccb4700ef12185736f0bc96ee809e53ab17f7ea743fd2', 'build_tool':True},
-        {'name':'kernel.bin', 'url':'https://i.copy.sh/buildroot-bzimage68.bin', 'sha256':'507a759c70ab7a490a233be454d0b5b88bc667956a410b531cb4edc091e2eb1c'},
+        {'name':'kernel.bin', 'url':'https://github.com/wlnwl/ai-anywhere/releases/download/android-v0.9.1/kernel.bin', 'sha256':'8f7ff17222fafb85f3926932d1f1aad578dbb614d095b5f168e485e9f64d6489'},
         {'name':'seabios.bin', 'url':f'https://raw.githubusercontent.com/copy/v86/{REV}/bios/seabios.bin'},
         {'name':'vgabios.bin', 'url':f'https://raw.githubusercontent.com/copy/v86/{REV}/bios/vgabios.bin'},
         {'name':'bios-source-build.txt', 'url':f'https://raw.githubusercontent.com/copy/v86/{REV}/bios/fetch-and-build-seabios.sh'},
@@ -134,11 +134,9 @@ def rebuild(lock, cache, output):
     put('etc/profile', b'export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin\ncd /work\n')
     put('usr/local/bin/node', b'#!/bin/sh\nexec /usr/bin/node --jitless --no-expose-wasm "$@"\n',0o755)
     put('init', b'''#!/bin/busybox sh
-export PATH=/usr/local/bin:/usr/bin:/bin HOME=/root TERM=dumb
-/bin/busybox mount -t devtmpfs dev /dev
+export PATH=/usr/local/bin:/usr/bin:/bin HOME=/root TERM=dumb PS1="" PS2=""
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mkdir -p /bridge
-/bin/busybox mount -t 9p -o trans=virtio,version=9p2000.L host9p /bridge
 /bin/busybox stty -echo
 cd /work
 printf '\\nAIA_GUEST_READY\\n'

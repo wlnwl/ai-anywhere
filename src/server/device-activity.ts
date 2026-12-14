@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { replaceFileSync } from './replace-file.js';
 import { dirname } from 'node:path';
 import type { AuthRole } from '../shared/auth.js';
 import { DEVICE_ID_PATTERN } from '../shared/device-auth.js';
@@ -104,7 +105,7 @@ export class DeviceActivity {
       mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${process.pid}.tmp`;
       writeFileSync(temporary, JSON.stringify(snapshot) + '\n', { mode: 0o600 });
-      renameSync(temporary, this.path);
+      replaceFileSync(temporary, this.path);
       this.warned = false;
     } catch {
       // Observability failures must not interrupt authentication or E2E routing.

@@ -395,6 +395,7 @@ test('account direct and shared chats work without any paired desktop and keep t
     ['collab.saveMemory', { projectId: 'group', kind: 'rule', text: '保留五个预览窗口' }],
     ['collab.deleteMemory', { projectId: 'group', id: 'rule-1', expectedAt: 1234 }],
     ['collab.setFailover', { projectId: 'group', routes: ['pc1','pc2'] }],
+    ['collab.setManagedPolicy', { projectId: 'group', policy: { maxReworks: 1, maxParallel: 2, maxMinutes: 60, maxRepeated: 2, diagnostics: true, writeTransfer: false } }],
     ['collab.alertRegister', {}],
     ['collab.alertDisable', {}],
     ['collab.configureMember', { projectId: 'group', deviceId: 'api:dot', workspace: '', enabled: true }],

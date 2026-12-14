@@ -108,7 +108,7 @@ const chatActions = {
   direct: ['direct.channels', 'direct.history', 'direct.send'],
   research: ['collab.list', 'collab.room.send', 'collab.room.received', 'collab.createProject', 'collab.configureMember', 'collab.decideApproval',
     'collab.room.continueCourt', 'collab.room.retry', 'agent.probe', 'collab.configureCoordinator', 'collab.roomAttachmentGrant', 'collab.taskPatch',
-    'collab.saveMemory', 'collab.deleteMemory', 'collab.setFailover', 'collab.alertRegister', 'collab.alertDisable'],
+    'collab.saveMemory', 'collab.deleteMemory', 'collab.setFailover', 'collab.setManagedPolicy', 'collab.alertRegister', 'collab.alertDisable'],
   phoneAgent: ['phoneAgent.models', 'phoneAgent.complete'],
 };
 

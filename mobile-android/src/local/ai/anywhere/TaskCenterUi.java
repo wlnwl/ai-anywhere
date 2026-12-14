@@ -349,6 +349,16 @@ final class TaskCenterUi {
                 if (info.length() > 0) card.addView(label(info.toString().trim(), 12, palette.muted, false));
                 if ("login".equals(state)) card.addView(label(route.optString("runtime").startsWith("botark-")
                         ? "请在对应设备的 BotArk 中重新登录，再点检查" : "请检查通道密钥和账号权限", 13, palette.muted, false));
+                if (directory.optBoolean("canManageChannels") && id.startsWith("api:") &&
+                        ("login".equals(state) || "binding".equals(state) || "quota".equals(state))) {
+                    boolean nativeHost = route.optString("runtime").startsWith("botark-");
+                    card.addView(ChatSurfaceUi.pillButton(app, palette, nativeHost ? "管理 BotArk" : "通道设置", false, false, () -> {
+                        Uri dest = Uri.parse(origin).buildUpon().path("/workspace").clearQuery()
+                                .appendQueryParameter("view", nativeHost ? "botark" : "api").build();
+                        try { app.startActivity(new Intent(Intent.ACTION_VIEW, dest)); }
+                        catch (android.content.ActivityNotFoundException e) { toast("请安装浏览器以管理通道"); }
+                    }));
+                }
                 if (directory.optBoolean("canManageChannels") && entry.optBoolean("probe") && !"busy".equals(state)) {
                     card.addView(ChatSurfaceUi.pillButton(app, palette, "立即检查", false, false, () -> {
                         if (!checkId.isEmpty()) { toast("正在检查，请稍后"); return; }

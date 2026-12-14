@@ -123,7 +123,7 @@ export async function prepareTaskWorktree(cwd: string, assignment: CollabAssignm
   const checkout = await registeredGitBase(cwd, signal, mode === 'auto');
   if (!checkout) return null;
   const { root, initial } = checkout;
-  const expected = assignment.task.publicationId ? assignment.task.gitBaseline : undefined;
+  const expected = assignment.task.publicationId || assignment.task.roomManaged?.transfer ? assignment.task.gitBaseline : undefined;
   if (expected && initial !== expected) throw new Error('collab_publication_baseline_mismatch');
   const baseRef = 'refs/aianywhere/bases/' + key(assignment.projectId, assignment.task.workflowId ?? assignment.task.id);
   // The first connector to claim a task pins the local workflow base; parallel claims read the winner.

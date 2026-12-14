@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { managedBounds, managedPolicy } from '../../src/shared/managed-policy';
 import type { CollabProject } from '../../src/shared/collaboration';
 import { dateLocale, t } from './i18n';
 
@@ -98,6 +99,56 @@ export function ProjectMemory({ project, canManage, busy, commit, suggestion }: 
   </details>;
 }
 
+
+export function ManagedLimits({ project, busy, canManage, commit }: ProjectPolicy) {
+  const initial = managedPolicy(project);
+  const [values, setValues] = useState(initial);
+  const [error, setError] = useState('');
+  const labels = {
+    maxMinutes: t('整轮时限（分钟）', 'Round limit (minutes)'),
+    maxParallel: t('同时执行数', 'Parallel workers'),
+    maxReworks: t('最多返工次数', 'Rework limit'),
+    maxRepeated: t('相同错误停止次数', 'Stop after repeated errors'),
+  };
+  const changed = Object.keys(values).some(k => values[k as keyof typeof values] !== initial[k as keyof typeof values]);
+  const eligible = !!project.coordinatorRoom?.managed && !!project.failoverRoutes?.length;
+  return <details className="collab-section managed-limits">
+    <summary>{t('托管 4.0 · 执行限额与权限', 'Managed 4.0 · Limits and permissions')}</summary>
+    <p className="collab-help">{t('一轮从拟案到汇总共用时限。到期后停止新派工，已运行的步骤先核对结果。', 'One deadline covers drafting through summary. Stop new assignments at the limit and reconcile running work.')}</p>
+    <div className="collab-fields">
+      {(Object.keys(labels) as (keyof typeof labels)[]).map(key => {
+        const [min, max] = managedBounds[key];
+        return <label key={key}>{labels[key]} · {min}–{max}
+          <input name={key} type="number" inputMode="numeric" min={min} max={max} step={1} disabled={!canManage || busy}
+            value={Number.isNaN(values[key]) ? '' : values[key]}
+            onChange={e => setValues({ ...values, [key]: e.currentTarget.value === '' ? NaN : Number(e.currentTarget.value) })} />
+        </label>;
+      })}
+      <label><input name="diagnostics" type="checkbox" disabled={!canManage || busy} checked={values.diagnostics}
+        onChange={e => setValues({ ...values, diagnostics: e.currentTarget.checked })} />
+        {t('自动检查 Android SDK、Java 和 ADB（只读）', 'Allow read-only Android SDK, Java and ADB checks')}</label>
+      <label><input name="writeTransfer" type="checkbox" disabled={!canManage || busy || !eligible} checked={values.writeTransfer}
+        onChange={e => setValues({ ...values, writeTransfer: e.currentTarget.checked })} />
+        {t('允许候补接管已停止的写入', 'Allow backups to resume a stopped write')}</label>
+      <p className="collab-help">{eligible ? t('原进程已停止且门下省退回后，候补只在同一基线的新工作树接收可核对的文本补丁。结果不明时暂停。', 'After a confirmed stop and review, only a verified text patch may move to a fresh worktree on the same baseline. Uncertain runs stay paused.') :
+        t('先开启托管并保存候补节点，再授权写入接管。', 'Enable managed mode and save backup workers before granting write transfer.')}</p>
+      {error && <p role="alert" className="collab-error">{error}</p>}
+      {canManage && <div className="collab-channel-actions">
+        <button type="button" className="collab-primary" disabled={!changed || busy}
+          onClick={() => {
+            for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+              const [min, max] = managedBounds[key];
+              if (!Number.isInteger(values[key]) || values[key] < min || values[key] > max)
+                return setError(labels[key] + t(' 请输入整数 ', ' must be an integer ') + min + '–' + max);
+            }
+            void commit('collab.setManagedPolicy', { projectId: project.id, policy: values }, setError);
+          }}>{t('保存托管设置', 'Save managed settings')}</button>
+        {changed && <button type="button" disabled={busy} onClick={() => { setValues(initial); setError(''); }}>{t('取消', 'Cancel')}</button>}
+      </div>}
+    </div>
+  </details>;
+}
+
 export function ProjectFailover({ project, canManage, busy, commit, agents, name }: ProjectPolicy & {
   agents: { id: string; runtime: string; name: string; availability: string }[];
   name: (id: string) => string;
@@ -117,8 +168,8 @@ export function ProjectFailover({ project, canManage, busy, commit, agents, name
   return <details className="collab-section project-failover">
     <summary>{t('Agent 故障接管', 'Agent failover')} · {initial.length ?
       t(initial.length + ' 个候补', initial.length + ' backups') : t('已关闭', 'Off')}</summary>
-    <p className="collab-help">{t('三省六部托管中的只读步骤遇到节点或模型故障时，按顺序尝试其他已启用的电脑。原节点自动跳过，写入任务不转移。',
-      'When a managed read-only step loses its worker or model, try other enabled computers in order. Skip the original worker. Never transfer writes.')}</p>
+    <p className="collab-help">{t('三省六部托管中的只读步骤遇到节点或模型故障时，按顺序尝试其他已启用的电脑。自动跳过原节点。写入接管须在托管设置另行授权。',
+      'When a managed read-only step loses its worker or model, try other enabled computers in order. Skip the original worker. Write transfer requires a separate grant.')}</p>
     {routes.map((id, index) => {
       const agent = available.find(row => row.id === id);
       return <div className="collab-channel-actions" key={id}>

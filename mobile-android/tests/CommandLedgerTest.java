@@ -107,6 +107,15 @@ public final class CommandLedgerTest {
         check(CommandLedger.continuable(latest.steps)==dispatch);
         summary.getJSONObject("roomManaged").put("reconnectingAt",1000);
         check(CommandLedger.phase(summary).equals("自动恢复中"));
+        JSONObject build = stage("b", 1, "work", 2, "running");
+        JSONObject lastProgress = new JSONObject().put("stage", "build");
+        build.getJSONObject("roomManaged").put("activity", lastProgress).put("reworkLimit",3);
+        check(CommandLedger.phase(build).equals("返工 1/3"));
+        check(CommandLedger.activity(build).equals("正在编译") && !CommandLedger.requiresAction(build));
+        lastProgress.put("warning","stalled");
+        check(CommandLedger.activity(build).contains("没有新进展") && CommandLedger.requiresAction(build));
+        build.put("status","failed");
+        check(CommandLedger.activity(build).isEmpty() && !CommandLedger.requiresAction(build));
         JSONObject file = new JSONObject().put("projectId","A").put("id","file-1");
         String grant = "/api/room-attachments/A";
         check(DeliveryTransfer.location("https://example.org:8443","A",file,grant).toString().equals("https://example.org:8443/api/room-attachments/A/file-1"));

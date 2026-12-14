@@ -5230,6 +5230,7 @@ ${visibleText}` };
       "collab.saveMemory",
       "collab.deleteMemory",
       "collab.setFailover",
+      "collab.setManagedPolicy",
       "collab.alertRegister",
       "collab.alertDisable"
     ],

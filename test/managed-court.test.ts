@@ -1,3 +1,5 @@
+import { managedDefaults } from '../src/shared/managed-policy.js';
+import { checkedTransfer } from '../src/connector/managed-activity.js';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +28,7 @@ function setup(file: string | null = null, uploads: Record<string, { name: strin
     { projectId, coordinatorId: project.coordinatorId, managed, managedWorkspace }, identity, agents).project;
   const send = (isOwner = true, to: string[] = [], text = 'Android 新增回归测试') => board.sendRoomMessage({ projectId, text,
     messageId: randomUUID(), targetDeviceIds: to, managed: true }, { id: 'user', name: 'User', isOwner }, agents, identity).project;
-  const take = (n: number) => board.claim(agents[n].id, identity(agents[n].id), true, { managedResume: true, publicationWrite: true, workerArtifacts: true }).assignment;
+  const take = (n: number) => board.claim(agents[n].id, identity(agents[n].id), true, { managedResume: true, managedControl: true, publicationWrite: true, workerArtifacts: true }).assignment;
   const claim = (n: number) => {
     const a = take(n);
     assert.ok(a, 'expected work for ' + n);
@@ -34,11 +36,11 @@ function setup(file: string | null = null, uploads: Record<string, { name: strin
   };
   const receipt = (a: CollabAssignment) => ({ projectId, taskId: a.task.id, claimId: a.claimId });
   const finish = (a: CollabAssignment, result: string, extras = {}) => {
-    const id = a.task.targetDeviceId!;
+    const id = a.task.deviceId ?? a.task.targetDeviceId!;
     board.finish(id, identity(id), { ...receipt(a), status: 'completed', result, ...extras });
   };
   const change = (a: CollabAssignment, exitCode: number, command = 'node --test', replacement = 'b', extras = {}) => {
-    const id = a.task.targetDeviceId!;
+    const id = a.task.deviceId ?? a.task.targetDeviceId!;
     board.recordWorktree(id, identity(id), { ...receipt(a), path: '/trees/' + a.task.id, base: 'e'.repeat(40), branch: 'worker' });
     const worktreePatch = 'diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-a\n+' + replacement + '\n';
     finish(a, '改动', { worktreePatch, worktreePatchHash: createHash('sha256').update(worktreePatch).digest('hex'),
@@ -569,4 +571,132 @@ test('explicit PDF delivery and requested npm checks cannot be replaced by an un
   const summary = c.claim(0).task.roomManaged!;
   assert.equal(summary.verdict, 'passed');
   assert.ok(!summary.checklist!.some(row => /APK|截图/.test(row.label)));
+});
+
+function supervised(options: Partial<typeof managedDefaults> = {}) {
+  const c = setup();
+  Object.assign(c.agents[6], { runtime: 'antigravity', publicationWrite: true, publicationBaseline: 'e'.repeat(40), managedControl: true });
+  c.configure(true, '/source');
+  c.board.edit('collab.setFailover', {projectId: c.projectId, routes: ['pc-6', 'pc-8']}, c.identity, [], 'owner', true);
+  const save = (policy: unknown, owner = true) => c.board.edit('collab.setManagedPolicy', { projectId: c.projectId, policy },
+    c.identity, [], 'owner', owner).project.managedPolicy;
+  const current = save({ ...managedDefaults, ...options })!;
+  return { c, current, save };
+}
+
+test('managed limits require owner, integer bounds, explicit backup grant and current enrollment', () => {
+  const { c, save, current } = supervised();
+  assert.throws(() => save(current, false), /account_forbidden/);
+  for (const invalid of [{maxParallel: 7}, {maxMinutes: 3}, {maxMinutes: Infinity}, {maxRepeated: 1},
+    {maxReworks: 0.5}, {diagnostics: 1}, {writeTransfer: 'yes'}])
+    assert.throws(() => save({ ...current, ...invalid }), /policy_invalid/);
+  assert.equal(save({ ...current, writeTransfer: true })?.writeTransfer, true);
+  const project = c.board.edit('collab.setFailover', {projectId: c.projectId, routes: []}, c.identity, [], 'owner', true).project;
+  assert.equal(project.managedPolicy?.writeTransfer, false);
+  assert.throws(() => save({ ...current, writeTransfer: true }), /backup_required/);
+});
+
+test('one managed round shares execution slots, a single deadline and an Android diagnostics choice', () => {
+  const { c } = supervised({maxParallel: 1, maxMinutes: 5, diagnostics: false});
+  c.send(true, [], 'Android 改动并检查 ADB 和 JDK');
+  const dispatch = c.dispatch('@工部 【改动】增加回归测试\n@兵部 核对范围');
+  const writer = c.claim(8);
+  assert.ok(writer.managedControl!.remainingMs > 0 && writer.managedControl!.remainingMs <= 300_000);
+  assert.equal(writer.task.roomManaged!.deadline, dispatch.task.roomManaged!.deadline);
+  assert.ok(!writer.roomAndroidDiagnostics);
+  assert.equal(c.take(6), null);
+  c.board.checkManagedActivity();
+  assert.equal(c.tasks().find(row => row.targetDeviceId === 'pc-6')?.roomManaged?.queueIssue, 'capacity');
+  c.change(writer, 0);
+  assert.equal(c.claim(6).task.roomManaged?.queueIssue, undefined);
+  c.board.checkManagedActivity(dispatch.task.roomManaged!.deadline! + 10);
+  assert.equal(c.take(2), null);
+  assert.ok(c.tasks().some(row => row.result === 'collab_managed_budget_reached'));
+  assert.ok(!c.tasks().some(row => row.roomManaged?.verdict === 'passed'));
+});
+
+test('heartbeat cannot fake progress, carry private data, or continue after a claim ended', () => {
+  const {c} = supervised();
+  c.send();
+  const a = c.claim(1);
+  const id = c.identity('pc-1');
+  const pulse = (stage: string, sequence: number, who = id) => c.board.managedPulse('pc-1', who,
+    {...c.receipt(a), stage, sequence, command: 'PRIVATE-NEVER-STORE'});
+  assert.throws(() => pulse('build', 1, 'stranger'), /claim_mismatch/);
+  assert.throws(() => pulse('command', 1), /invalid_progress/);
+  assert.equal(pulse('build', 1), true);
+  const report = () => c.tasks().find(t => t.id === a.task.id)!.roomManaged!.activity!;
+  const first = report();
+  assert.equal(first.stage, 'build');
+  assert.equal(pulse('reply', 0), false);
+  assert.equal(pulse('model', 1), false);
+  assert.doesNotMatch(JSON.stringify(report()), /PRIVATE/);
+  c.board.checkManagedActivity(first.heartbeatAt + 91_000);
+  assert.equal(report().warning, 'heartbeat');
+  assert.ok(pulse('reply', 2));
+  assert.equal(report().warning, undefined);
+  c.finish(a, '拟案');
+  assert.throws(() => pulse('reply', 3), /claim_mismatch/);
+});
+
+test('only a verified stopped writer and independent return can move a patch to another host on the same baseline', () => {
+  const {c} = supervised({writeTransfer:true});
+  c.send(true, [], '改动已有文件并测试');
+  const dispatch = c.dispatch();
+  const first = c.claim(8);
+  assert.equal(first.managedControl?.preserveWork,true);
+  c.change(first, 1, 'node --test','draft',{status:'failed', writerStopped:true});
+  assert.equal(c.take(6),null);
+  c.finish(c.claim(2),'退回返工\n返工：工部\n补上失败测试');
+  assert.equal(c.take(8), null);
+  const backup = c.claim(6);
+  assert.deepEqual(checkedTransfer(backup),['file']);
+  assert.equal(backup.managedControl?.preserveWork,false);
+  assert.equal(backup.task.handover?.from,'pc-8');
+  assert.equal(backup.task.handover?.to,'pc-6');
+  assert.equal(backup.task.roomMessageId, dispatch.task.roomMessageId);
+  const corrupt = structuredClone(backup);
+  corrupt.patches![0].content += 'tampered';
+  assert.throws(() => checkedTransfer(corrupt), /invalid_handoff/);
+  c.change(backup,0,'node --test','repaired');
+  const review = c.claim(2);
+  assert.ok(review.previousResults.some(text => text.includes('repaired')));
+  c.finish(review, '验收通过\n已核对候补的新测试回执');
+  assert.equal(c.claim(0).task.roomManaged?.verdict, 'passed');
+});
+
+test('missing stop, different baseline, revoked grant, or premature acceptance cannot authorize a backup write', () => {
+  for (const fault of ['uncertain','different','revoked','premature','unavailable','declined']) {
+    const {c, save} = supervised({writeTransfer:true});
+    c.send(true, [], '修改已有文件');
+    c.dispatch();
+    const writer = c.claim(8);
+    if (fault === 'uncertain') {
+      c.board.recordWorktree('pc-8', c.identity('pc-8'), {...c.receipt(writer),path:'/trees/keep',base:'e'.repeat(40),branch:'keep'});
+      c.finish(writer,'connection interrupted',{status:'failed'});
+    } else c.change(writer,1,'node --test','draft',{status:'failed',writerStopped:true});
+    if (fault === 'different') Object.assign(c.agents[6],{publicationBaseline:'a'.repeat(40)});
+    if (fault === 'unavailable') c.agents[6].online=false;
+    if (fault === 'declined') save(managedDefaults);
+    c.finish(c.claim(2),fault === 'premature' ? '验收通过\n无需返工' : '退回返工\n返工：工部\n仅修复失败部分');
+    if (fault === 'revoked') save(managedDefaults);
+    assert.equal(c.take(6),null, fault);
+    assert.equal(c.take(8),null, fault);
+    if (fault === 'revoked') {
+      save({...managedDefaults,writeTransfer:true});
+      assert.equal(c.take(6),null,'restoring permission must not replay cancelled transfers');
+      c.finish(c.claim(2), '退回返工\n授权发生变化');
+    }
+    assert.equal(c.claim(0).task.roomManaged?.verdict, 'blocked', fault);
+  }
+});
+
+test('no rework budget stops even a valid return, with no duplicate writer', () => {
+  const {c} = supervised({maxReworks:0});
+  c.send();
+  c.dispatch();
+  c.change(c.claim(8),1);
+  c.finish(c.claim(2),'退回返工\n返工：工部\n仍有测试失败');
+  assert.equal(c.take(8),null);
+  assert.equal(c.claim(0).task.roomManaged?.verdict,'blocked');
 });

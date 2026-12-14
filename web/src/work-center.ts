@@ -36,7 +36,7 @@ export type WorkEntry = {
 
 export function needsAnswer(task: CollabTask) {
   return (task.status === 'running' || task.status === 'queued') &&
-    (task.approval?.decision === null || !!task.workerEvents?.some(event => !event.repliedAt) ||
+    (task.approval?.decision === null || !!task.roomManaged?.activity?.warning || task.roomManaged?.queueIssue === 'offline' || !!task.workerEvents?.some(event => !event.repliedAt) ||
      !!(task.decisionGate && !task.decisionGate.releasedAt));
 }
 

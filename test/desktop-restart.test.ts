@@ -211,7 +211,10 @@ test('production Windows launcher executes a harmless PowerShell job body', {
 $snapshot = Get-Content -LiteralPath $ResultPath -Raw | ConvertFrom-Json
 if ($snapshot.id -cne $OperationId) { exit 1 }
 $result = @{id=$OperationId;status='completed';startedAt=$snapshot.startedAt;finishedAt=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()}
-[IO.File]::WriteAllText($ResultPath, ($result | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+# Publish atomically, as scripts/restart-codex-desktop.ps1 does. The poller must never see a partial JSON file.
+$temporary = $ResultPath + '.tmp'
+[IO.File]::WriteAllText($temporary, ($result | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+[IO.File]::Replace($temporary, $ResultPath, [NullString]::Value)
 `);
   await powerShellRestartRunner.launch(helperPath, resultPath, id);
   for (let attempt = 0; attempt < 100; attempt++) {

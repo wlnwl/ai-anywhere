@@ -66,6 +66,10 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
         status: 'queued', roomSummaryTaskIds: undefined, result: '' }];
       return { project: createdTeam } as T;
     }
+    if (action === 'collab.setManagedPolicy') {
+      createdTeam.managedPolicy = payload.policy as typeof createdTeam.managedPolicy;
+      return { project: createdTeam } as T;
+    }
     if (action === 'collab.configureCoordinator') {
       if (payload.projectId === 'court') {
         createdTeam.coordinatorRoom = { ...createdTeam.coordinatorRoom!, managed: payload.managed === true,
@@ -299,6 +303,20 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
       projectId: 'court', coordinatorId: lead.id, managed: true, managedWorkspace: 'D:/dev/example-app',
     } });
     assert.match(element(management).textContent!, /已开启/);
+    assert.equal(element<HTMLInputElement>('.managed-limits input[name=writeTransfer]').disabled, true);
+    const minutes = element<HTMLInputElement>('.managed-limits input[name=maxMinutes]');
+    assert.equal(minutes.value, '120');
+    const updateMinutes = async (text: string) => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(minutes, text);
+      await act(async () => { minutes.dispatchEvent(new window.Event('input', { bubbles: true })); });
+      await click('.managed-limits button');
+    };
+    await updateMinutes('0');
+    assert.match(element('.managed-limits [role=alert]').textContent!, /5–480/);
+    await updateMinutes('80');
+    assert.deepEqual(writes.at(-1), { action: 'collab.setManagedPolicy', payload: {projectId: 'court',
+      policy: {maxMinutes:80,maxParallel:4,maxReworks:2,maxRepeated:2,diagnostics:true,writeTransfer:false} } });
+    assert.equal(element<HTMLInputElement>('.managed-limits input[name=maxMinutes]').value, '80');
     address.search = '?project=court&section=room';
     canContinueCourt = false;
     await open(false);
@@ -325,6 +343,10 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     await open(true);
     const receipt = () => element('.room-thread .room-thread-receipt').textContent!;
     assert.match(receipt(), /正在执行.*0\/1/);
+    createdTeam.tasks.at(-1)!.roomManaged!.activity = { stage: 'build', sequence: 1,
+      progressAt: 10, heartbeatAt: 13, warning: 'stalled' };
+    await open(true);
+    assert.match(receipt(), /长时间没有新进展.*正在编译/);
     createdTeam.tasks.at(-1)!.roomManaged!.reconnectingAt = 10;
     await open(true);
     assert.match(receipt(), /等待自动恢复/);

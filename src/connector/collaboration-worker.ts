@@ -1,3 +1,4 @@
+import { ManagedActivity, checkedTransfer } from './managed-activity.js';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import type { CodexAppServer } from './codex-app-server.js';
 import type { AntigravityAcpServer } from './antigravity-acp.js';
 import { resolveAllowedWorkspace } from './workspace-policy.js';
 import { boundedUtf8 } from './turn-diffs.js';
-import { applyPrerequisitePatches, prepareTaskWorktree, registeredGitBase, worktreeHandoff, type TaskWorktree } from './git-worktree.js';
+import { applyPrerequisitePatches, prepareTaskWorktree, registeredGitBase, withWorktreeWriteLock, worktreeHandoff, type TaskWorktree } from './git-worktree.js';
 import { runClaudeCode } from './claude-code.js';
 import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
 import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
@@ -23,7 +24,7 @@ import { connectedDeviceTest } from '../shared/managed-checks.js';
 import { localTestDevice, readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
 
 export type CollaborationRuntime = Pick<CodexAppServer | AntigravityAcpServer,
-  'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'>;
+  'on' | 'off' | 'ensureStarted' | 'startTurn' | 'readTurnDiff' | 'respondApproval' | 'stopTurn' | 'close'> & { closeForHandoff?(): Promise<boolean> };
 
 type WorkerOptions = {
   allowedRoots: string[];
@@ -83,7 +84,7 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
 }
 
 async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: CollabAssignment, taskSignal: AbortSignal, worktree: TaskWorktree | null, permissionMode: PermissionMode,
-  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[], milestone?: (kind: RoomReplyMilestone) => void) {
+  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[], milestone?: (kind: RoomReplyMilestone) => void, activity?: ManagedActivity) {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([taskSignal, lifetime.signal]);
   let threadId = '';
@@ -100,6 +101,7 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
       let approvalQueue = Promise.resolve();
       async function handleApproval(payload: BridgeFrame) {
         signal.throwIfAborted();
+        activity?.deny();
         if (!payload.approvalId || !payload.threadId) throw new Error('collaboration_human_input_required');
         if (assignment.task.publicationId || assignment.task.roomManaged || (assignment.task.roomMessageId && !assignment.roomToolApprovals)) {
           await runtime.respondApproval(payload.approvalId, false, payload.threadId);
@@ -132,19 +134,24 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
         threadId = payload.threadId || threadId;
         turnId = payload.turnId || turnId;
         switch (frame.event) {
-          case 'turn.started': milestone?.('started'); break;
-          case 'tool.started': milestone?.(payload.runningCheck ? 'testing' : 'tool'); break;
+          case 'turn.started': activity?.mark('model'); milestone?.('started'); break;
+          case 'tool.started':
+            activity?.tool(payload.managedStage ?? (payload.runningCheck ? 'test' : 'tool'));
+            milestone?.(payload.runningCheck ? 'testing' : 'tool'); break;
           case 'tool.completed':
+            activity?.toolDone();
             if (tests && payload.testEvidence) {
               if (tests.length === 16) tests.shift();
               tests.push(payload.testEvidence);
             }
             break;
           case 'turn.final':
+            activity?.mark('reply');
             answer = String(payload.text || '');
             if (answer.trim()) milestone?.('reply');
             break;
           case 'turn.delta':
+            if (payload.delta?.trim()) activity?.mark('reply');
             if (payload.delta?.trim() && ['commentary', 'final_answer', ''].includes(payload.phase || '')) milestone?.('reply');
             if (payload.phase === 'final_answer') answer = (answer + payload.delta).slice(0, 8193);
             break;
@@ -167,9 +174,10 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
           case 'turn.ended': {
             const stopped = payload.stopReason && payload.stopReason !== 'end_turn';
             const completed = !stopped && payload.reason === 'completed';
+            if (!stopped && (payload.reason === 'failed' || (completed && !answer.trim()))) activity?.fail();
             if (toolDenied && (!completed || !answer.trim())) reject(new Error('collab_room_tool_denied'));
             else if (stopped) reject(new Error(publicError(payload.stopReason)));
-            else if (completed && assignment.roomToolApprovals && !answer.trim()) reject(new Error('collab_room_no_final_reply'));
+            else if (completed && (assignment.roomToolApprovals || activity) && !answer.trim()) reject(new Error('collab_room_no_final_reply'));
             else if (payload.reason === 'completed') resolve(answer || 'Task finished without a final message.');
             else reject(new Error(publicError(payload.error || (payload.reason === 'failed' && errorDetail) || payload.reason)));
             break;
@@ -195,12 +203,14 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
     if (!diff.truncated && diff.size <= 16 * 1024 && Buffer.byteLength(JSON.stringify(withPatch)) <= 32 * 1024) return withPatch;
     return result + '\n\nThis turn’s patch exceeds the sharing limit. Share it as a project file for review.';
   } catch (error) {
-    if (threadId) void runtime.stopTurn(threadId).catch(() => undefined);
+    if (threadId && !activity?.ended) void runtime.stopTurn(threadId).catch(() => undefined);
     throw error;
   } finally {
     cleanup();
     lifetime.abort();
-    await runtime.close();
+    if (activity?.canPreserve && assignment.managedControl?.preserveWork && runtime.closeForHandoff) {
+      activity.stopped = await runtime.closeForHandoff();
+    } else await runtime.close();
   }
 }
 
@@ -293,7 +303,7 @@ export class CollaborationWorker {
             nextCatalogRead = Date.now() + 30_000;
           }
         }
-        const capabilities = { managedResume: this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity',
+        const capabilities = { managedControl: true, managedResume: this.options.runtimeName === 'codex' || this.options.runtimeName === 'antigravity',
           worktrees: true, largePatches: true, resumeWorktree: true, conflictResolution: true,
           botHost: hostname(), ...(botModels === undefined ? { botModelsPending: true } : { botModels }),
           ...(this.options.phoneModelInference && botModels?.length ? { phoneModelInference: true } : {}),
@@ -330,14 +340,21 @@ export class CollaborationWorker {
           let tree: TaskWorktree | null = null;
           let roomDirectory: string | undefined;
           const managed = assignment.task.roomManaged;
+          const control = managed && assignment.managedControl;
+          const activity = control ? new ManagedActivity((stage, sequence) => this.request('collab.managedPulse', {
+            projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId, stage, sequence,
+          })) : undefined;
+          let writerStopped = false;
+          let deadline: AbortSignal | undefined;
           const publicationTests = assignment.task.publicationId || (managed && assignment.task.workspaceEdits) ? [] as {command: string; exitCode: number}[] : undefined;
           try {
             const publication = publicationAccess(assignment.task, publicationWrite);
+            const transferredPaths = checkedTransfer(assignment);
             if (managed && (!assignment.task.roomMessageId || publication || assignment.task.webSearch ||
                 assignment.roomToolApprovals || assignment.task.reviewOfTaskId || assignment.workerReplies ||
                 !['codex', 'antigravity'].includes(this.options.runtimeName ?? '') ||
                 (assignment.task.workspaceEdits
-                  ? managed.phase !== 'work' || this.options.runtimeName !== 'codex' || !publicationWrite || assignment.task.worktreeMode !== 'required'
+                  ? managed.phase !== 'work' || (this.options.runtimeName !== 'codex' && !transferredPaths) || !publicationWrite || assignment.task.worktreeMode !== 'required'
                   : assignment.task.workspaceEdits !== false || assignment.task.worktreeMode !== 'off'))) {
               throw new Error('collab_managed_unavailable');
             }
@@ -348,7 +365,10 @@ export class CollaborationWorker {
             resolveAllowedWorkspace(this.options.allowedRoots, cwd);
             if (!(await stat(cwd)).isDirectory()) throw new Error('project_directory_required');
             signal.throwIfAborted();
-            const taskSignal = AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]);
+            const remaining = control?.remainingMs ?? 30 * 60_000;
+            if (!Number.isSafeInteger(remaining) || remaining < 1) throw new Error('collab_managed_budget_reached');
+            deadline = AbortSignal.timeout(Math.min(remaining, 30 * 60_000));
+            const taskSignal = AbortSignal.any([signal, deadline]);
             const refreshDelivery = assignment.task.publicationRole === 'delivery' && !!assignment.task.deliveryReceipt?.pr;
             if (access === 'read' && !refreshDelivery && assignment.task.gitBaseline &&
                 (await registeredGitBase(cwd, taskSignal))?.initial !== assignment.task.gitBaseline) {
@@ -396,16 +416,16 @@ export class CollaborationWorker {
                 ? managed.deviceTarget : undefined;
               const serial = deviceTarget ? await localTestDevice(deviceTarget, taskSignal) : undefined;
               const run = (prompt: string) => {
-                const writable = publication === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined;
+                const writable = transferredPaths ?? (publication === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined);
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
-                  writable ?? [], taskSignal, botModel);
+                  writable ?? [], taskSignal, botModel, activity && (() => activity.mark('reply')));
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch,
                   !!roomDirectory || access === 'read', !!access, botModel, assignment.roomToolApprovals,
                   managed && assignment.task.workspaceEdits ? assignment.requestedChecks : undefined), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
-                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone);
+                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone, activity);
               };
               if (assignment.patches?.length && access !== 'read') {
                 if (!tree) throw new Error('collab_dependency_requires_git_worktree');
@@ -516,7 +536,9 @@ export class CollaborationWorker {
                 }
               }
               if (tree && !deliveryReceipt) {
-                const handoff = await worktreeHandoff(tree, result, taskSignal, publication === 'write' ? assignment.task.allowedPaths : undefined, !!managed);
+                activity?.mark('delivery');
+                const handoff = await worktreeHandoff(tree, result, taskSignal, transferredPaths ??
+                  (publication === 'write' ? assignment.task.allowedPaths : undefined), !!managed);
                 result = handoff.result;
                 worktreePatchHash = handoff.worktreePatchHash;
                 worktreePatch = handoff.worktreePatch;
@@ -530,16 +552,31 @@ export class CollaborationWorker {
             }
           } catch (error) {
             status = 'failed';
-            result = publicError(error);
+            result = deadline?.aborted && control && control.remainingMs <= 30 * 60_000 ? 'collab_managed_budget_reached' : publicError(error);
+            if (tree && control?.preserveWork && activity?.stopped && !signal.aborted && !deadline?.aborted &&
+                /quota|insufficient.balance|rate.limit|model.unavailable|HTTP.?429|timeout|network|no_final_reply|overloaded|service.unavailable/i.test(result)) {
+              const checkout = tree;
+              const guard = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+              try {
+                const snapshot = await withWorktreeWriteLock(checkout.path, guard, lock =>
+                  worktreeHandoff(checkout, '', lock, undefined, true));
+                if (snapshot.worktreePatch && snapshot.worktreePatchHash && assignment.largePatchesSupported) {
+                  worktreePatch = snapshot.worktreePatch;
+                  worktreePatchHash = snapshot.worktreePatchHash;
+                  writerStopped = true;
+                }
+              } catch { /* No verified snapshot: retain the checkout for manual inspection. */ }
+            }
             if (tree) result += '\n\nGit worktree: ' + tree.path + '\nBranch: ' + tree.branch + '\nBase: ' + tree.base;
           } finally {
+            activity?.close();
             if (roomDirectory) await rm(roomDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
               .catch(() => console.warn('Could not remove temporary room directory:', roomDirectory));
           }
           if (signal.aborted) return;
           await this.request('collab.finish', {
             projectId: assignment.projectId, taskId: assignment.task.id, claimId: assignment.claimId,
-            status, result, ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
+            status, result, ...(writerStopped && { writerStopped: true }), ...(tree?.integrated && status === 'completed' ? { worktreePatchScope: 'integrated' } : {}),
             ...(publicationTests && { publicationTests }), ...(deviceTestMatched && { deviceTestMatched }),
             ...(artifactIds?.length && { artifactIds }), ...(artifactIssue && { artifactIssue }),
             ...(deliveryReceipt && { deliveryReceipt }),

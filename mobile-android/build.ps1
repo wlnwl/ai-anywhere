@@ -7,7 +7,10 @@ $bt="$sdk\build-tools\35.0.0"
 $jar="$sdk\platforms\android-35\android.jar"
 $guestAssets = Join-Path $PSScriptRoot 'assets/sandbox'
 $guestIndex = Join-Path $guestAssets 'fs.json'
-if (!(Test-Path -LiteralPath $guestIndex) -or !(Test-Path -LiteralPath (Join-Path $guestAssets 'v86-fallback.wasm'))) {
+$kernelPath = Join-Path $guestAssets 'kernel.bin'
+$kernel = (Get-Content -Raw -LiteralPath 'sandbox-sources.json' | ConvertFrom-Json).artifacts | Where-Object name -eq 'kernel.bin'
+if (!(Test-Path -LiteralPath $kernelPath) -or (Get-FileHash -LiteralPath $kernelPath).Hash -ne $kernel.sha256 -or
+    !(Test-Path -LiteralPath $guestIndex) -or !(Test-Path -LiteralPath (Join-Path $guestAssets 'v86-fallback.wasm'))) {
     & python (Join-Path $PSScriptRoot 'prepare-sandbox.py')
     if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the offline Linux runtime.' }
 }

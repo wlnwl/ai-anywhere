@@ -81,9 +81,11 @@ test('managed lease survives a relay restart, fences other routes and handles a 
   assert.equal((await rpc(original, 'collab.claim', { runtimeName: 'codex' })).data.assignment, null);
   const { assignment } = (await rpc(original, 'collab.claim', caps)).data;
   assert.equal(assignment.roomToolApprovals, undefined);
+  assert.ok(assignment.task.roomManaged.deadline > Date.now(), 'legacy queued round receives a new deadline');
   const scope = { projectId: 'project', taskId: 'task', claimId: assignment.claimId };
   await restart();
   assert.ok(state().roomManaged.reconnectingAt);
+  assert.equal(state().roomManaged.deadline, assignment.task.roomManaged.deadline, 'restarts must not extend the grant');
   const wrongRoute = await connect('other', createDeviceIdentity());
   assert.equal((await rpc(wrongRoute, 'collab.resumeManaged', { ...caps, ...scope })).error, 'collab_claim_mismatch');
   const resumed = await connect();

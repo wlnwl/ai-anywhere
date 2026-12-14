@@ -25,12 +25,13 @@ function changes(projects: readonly CollabProject[]) {
       let kind: Kind | undefined;
       if (t.status === 'queued' || t.status === 'running') {
         if (t.approval?.decision === null) kind = 'approval';
+        else if (t.roomManaged?.activity?.warning || t.roomManaged?.queueIssue === 'offline') kind = 'input';
         else if ((t.decisionGate && !t.decisionGate.releasedAt) || t.workerEvents?.some(e => !e.repliedAt)) kind = 'input';
       } else if (t.roomManaged) {
         if (t.roomManaged.phase === 'summary') {
           if (t.status === 'completed' && t.roomManaged.verdict === 'passed') kind = 'completed';
           else if (t.status === 'failed' || t.roomManaged.verdict === 'blocked') kind = 'failed';
-        } else if (t.roomDispatchIssue || (t.roomManaged.phase === 'office' && t.status === 'failed')) kind = 'failed';
+        } else if (t.result === 'collab_managed_budget_reached' || t.roomDispatchIssue || (t.roomManaged.phase === 'office' && t.status === 'failed')) kind = 'failed';
       } else if (!t.roomMessageId || t.roomReturnForTaskId) {
         if (t.status === 'failed' || t.status === 'completed') kind = t.status;
       }
