@@ -28,6 +28,24 @@ export function nativeFailure(error: unknown): [number, string] {
   return [502, 'botark_native_turn_failed']
 }
 
+// BotArk catches gateway failures while refreshing a session. Keep only a
+// normalized cause for the current status object, outside renderer IPC.
+const museIssues = new WeakMap<object, { cause: string; code: string; status: number }>()
+
+export function recordMuseConnection(session: object, error?: unknown) {
+  if (!error) {
+    museIssues.delete(session)
+    return
+  }
+  const { code, status } = object(error)
+  const safeCode = typeof code === 'string' && ['cvm_required', 'signed_out', 'handshake_failed', 'timeout', 'closed', 'reset', 'http'].includes(code)
+    ? code : 'unknown'
+  const http = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 0
+  const cause = safeCode === 'cvm_required' || safeCode === 'signed_out' ? 'botark_native_login_required'
+    : nativeFailure({ status: http })[1]
+  museIssues.set(session, { cause: cause === 'botark_native_turn_failed' ? 'botark_native_unavailable' : cause, code: safeCode, status: http })
+}
+
 function read(result: Result) {
   if (!result.ok) throw Object.assign(new Error('probe'), { status: result.status })
   return result.data
@@ -41,9 +59,14 @@ export async function probeNative(bot: NativeBotAccount, checks: Checks) {
     // session after restart, whereas refreshSession alone would never find it.
     const value = await checks.session('muse', accountId)
     if (!value) throw new Error('botark_native_unavailable')
-    if (!value.signedIn || /\bCVM\b|owner verification/i.test(value.phaseDetail ?? ''))
+    if (!value.signedIn || value.phase === 'signed-out' || /\bCVM\b|owner verification/i.test(value.phaseDetail ?? ''))
       throw new Error('botark_native_login_required')
-    if (!value.ready || (value.phase && value.phase !== 'ready')) throw new Error('botark_native_unavailable')
+    if (!value.ready || (value.phase && value.phase !== 'ready')) {
+      const issue = museIssues.get(value)
+      console.warn('[anywhere-native] Muse not ready', issue?.code ?? 'waiting', issue?.status ?? 0)
+      throw new Error(issue?.cause ?? 'botark_native_unavailable')
+    }
+    museIssues.delete(value)
     if (value.pendingApprovals) throw new Error('botark_native_busy')
     return { ok: true }
   }

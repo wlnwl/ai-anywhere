@@ -23,6 +23,30 @@ rewrite('src/main/index.ts', [
   ["import { attachMuseSessionManager,", "import { installNativeHost } from './anywhere-native/host'\nimport { attachMuseSessionManager,"],
   ['  attachMuseSessionManager(win, views)', '  const museManager = attachMuseSessionManager(win, views)\n  installNativeHost(win, museManager)'],
 ]);
+rewrite('src/main/muse/museSessionManager.ts', [
+  ["import { nativeDisplayCopy } from '../nativeDisplayCopy'", "import { nativeDisplayCopy } from '../nativeDisplayCopy'\nimport { recordMuseConnection } from '../anywhere-native/health'"],
+  [`        await this.native.get(accountId).gateway.connect()
+      } catch (error) {
+        signal.throwIfAborted()`,
+    `        await this.native.get(accountId).gateway.connect()
+        recordMuseConnection(session.status)
+      } catch (error) {
+        signal.throwIfAborted()
+        recordMuseConnection(session.status, error)`],
+]);
+// A stale lease can also be rejected during the WebSocket upgrade. Let
+// the next scheduled attempt reacquire it once, with no extra chat or timer.
+rewrite('src/main/muse-native/gateway.ts', [
+  ['  private forceRefresh = false', '  private forceRefresh = false\n  private renewedAfterRejection = false'],
+  ['          if (status === 401 || status === 403) this.forceRefresh = true',
+    `          if (status === 401 || status === 403) this.forceRefresh = true
+          if (status === 400 && !this.renewedAfterRejection) {
+            this.renewedAfterRejection = true
+            this.forceRefresh = true
+          }
+          res.resume()`],
+  ['    this.trusted = true\n    this.lastError = null', '    this.trusted = true\n    this.renewedAfterRejection = false\n    this.lastError = null'],
+]);
 rewrite('src/preload/index.ts', [
   ["  contextBridge.exposeInMainWorld('electron', bridge)", "  contextBridge.exposeInMainWorld('anywhereNative', { publishAccounts: (rows: unknown) => ipcRenderer.send('aianywhere:native-accounts', rows) })\n  contextBridge.exposeInMainWorld('electron', bridge)"],
 ]);
@@ -53,7 +77,7 @@ for (const [path, { original, target }] of files) {
 }
 const nativeDir = join(root, 'src/main/anywhere-native');
 await mkdir(nativeDir, { recursive: true });
-for (const name of ['host.ts', 'health.ts', 'accounts.ts', 'muse.ts', 'dot.ts', 'cue.ts', 'cue.upstream.test.ts']) {
+for (const name of ['host.ts', 'health.ts', 'accounts.ts', 'muse.ts', 'dot.ts', 'cue.ts', 'cue.upstream.test.ts', 'muse.upstream.test.ts']) {
   await writeFile(join(nativeDir, name), await readFile(join(overlay, name)));
 }
 await writeFile(join(root, 'src/renderer/src/anywhere-native.ts'), await readFile(join(overlay, 'publish-accounts.ts')));

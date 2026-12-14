@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChannelHealth } from '../src/server/agent-health.js';
 import { failureCondition } from '../src/shared/agent-health.js';
-import { nativeFailure, probeNative } from '../native-botark/health.js';
+import { nativeFailure, probeNative, recordMuseConnection } from '../native-botark/health.js';
 import type { NativeBotAccount } from '../native-botark/accounts.js';
 
 test('health preserves only safe causes, cooldowns and real chat successes', async () => {
@@ -66,6 +66,21 @@ test('Muse health distinguishes reconnecting, login prompts, pending approval an
   await assert.rejects(probe({ ...connected, ready: false }, 'busy'), /native_unavailable/);
   await assert.rejects(probe({ ...connected, phase: 'connecting' }), /native_unavailable/);
   await assert.rejects(probe({ ...connected, phaseDetail: 'Requires owner verification (CVM)' }), /login_required/);
+  await assert.rejects(probe({ ...connected, phase: 'signed-out' }), /login_required/);
+  const failed = { ...connected, ready: false };
+  for (const [code, status, expected] of [
+    ['signed_out', undefined, 'login_required'], ['cvm_required', undefined, 'login_required'],
+    ['http', 401, 'login_required'], ['http', 429, 'limited'], ['http', 402, 'quota'],
+    ['handshake_failed', 503, 'unavailable'], ['timeout', undefined, 'unavailable'],
+  ] as const) {
+    recordMuseConnection(failed, Object.assign(new Error('private gateway details'), { code, status }));
+    await assert.rejects(probe(failed), { message: 'botark_native_' + expected });
+    assert.deepEqual(failed, { signedIn: true, ready: false });
+    await assert.rejects(probe({ ...failed }), /native_unavailable/);
+  }
+  recordMuseConnection(failed, { code: 'signed_out' });
+  recordMuseConnection(failed);
+  await assert.rejects(probe(failed), /native_unavailable/);
   await assert.rejects(probe({ ...connected, pendingApprovals: 1 }), /native_busy/);
   // The host rechecks the current account after the SDK completes, not the stale busy snapshot.
   assert.deepEqual(await probe(connected, 'busy'), { ok: true });
