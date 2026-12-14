@@ -4,6 +4,7 @@ import { museLoginRequired, type NativeMuseManager } from './muse.js'
 type Result = { ok: true; data: unknown } | { ok: false; status: number }
 type Checks = {
   session: NativeMuseManager['ensure']
+  resumeDot?: (accepts: (workspace: unknown, owner: unknown) => boolean) => Promise<void>
   dot: (req: { accountId: string; op: 'authStatus' } | { accountId: string; op: 'listDots'; ensureDefault: false }) => Promise<Result>
   cue: (req: { accountId: string; op: 'listAgents' }) => Promise<Result>
 }
@@ -83,6 +84,17 @@ export async function probeNative(bot: NativeBotAccount, checks: Checks) {
     return value
   }
   const before = await auth()
+  // A web-only login has no OAuth renewal. Ask the local SDK to resume its
+  // existing signed-in profile, never a different user or workspace.
+  const workspace = before.chatgptAccountId
+  const owner = before.handle
+  if (checks.resumeDot && before.hasRefreshToken === false &&
+      typeof before.expiresAtMs === 'number' && before.expiresAtMs < Date.now() + 5 * 60_000 &&
+      typeof workspace === 'string' && workspace && typeof owner === 'string' && owner.includes('@') &&
+      before.activeDotId && before.roomId && (!bot.sessionId || before.roomId === bot.sessionId)) {
+    await checks.resumeDot((org, address) => org === workspace && typeof address === 'string' &&
+      address.trim().toLowerCase() === owner.trim().toLowerCase())
+  }
   // BotArk's authenticated read handles supported OAuth refreshes, including within five minutes of expiry.
   const list = object(read(await checks.dot({ accountId, op: 'listDots', ensureDefault: false })))
   const selected = object(list.activeDot)

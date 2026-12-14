@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { runDotRpc } from '../dot/dotIpc'
+import { resumeBoundDotLogin } from '../dot/dotLogin'
 import { isDotAckMessage } from '../dot/dotNormalizers'
 import { runCueRpc } from '../cue/cueIpc'
 import { cancelCueNativeTurn } from '../cue/cueChatSocket'
@@ -92,9 +93,17 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
     const muse = bot.platform === 'meta-muse'
     if (active.has(bot.accountId) || (bot.status === 'busy' && !muse)) return fail(409, 'botark_native_busy')
     if (probe) {
+      const check = new AbortController()
+      const stop = () => check.abort()
+      res.once('close', stop)
       try {
         const result = await probeNative(bot, {
-          session: (botId, id) => manager.ensure(botId, id), dot: runDotRpc, cue: runCueRpc
+          session: (botId, id) => manager.ensure(botId, id), dot: runDotRpc, cue: runCueRpc,
+          resumeDot: accepts => resumeBoundDotLogin(bot.accountId, accepts, () => {
+            const row = selectedBot()
+            return !!row && row.sessionId === bot.sessionId && !active.has(bot.accountId) &&
+              row.status !== 'attention' && row.status !== 'busy'
+          }, AbortSignal.any([check.signal, AbortSignal.timeout(9_000)]))
         })
         const selected = selectedBot()
         if (!selected || selected.cueAgentId !== bot.cueAgentId || selected.sessionId !== bot.sessionId)
@@ -104,6 +113,8 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
         return respond(res, 200, result)
       } catch (err) {
         return fail(...nativeFailure(err))
+      } finally {
+        res.off('close', stop)
       }
     }
     if (muse && bot.status === 'attention') return fail(409, 'botark_native_busy')

@@ -23,6 +23,34 @@ rewrite('src/main/index.ts', [
   ["import { attachMuseSessionManager,", "import { installNativeHost } from './anywhere-native/host'\nimport { attachMuseSessionManager,"],
   ['  attachMuseSessionManager(win, views)', '  const museManager = attachMuseSessionManager(win, views)\n  installNativeHost(win, museManager)'],
 ]);
+// A signed-in web profile can outlive its short API session. Keep BotArk's
+// normal revision, proxy and account-partition checks, and pin both identities
+// before the SDK commits anything. Interactive login always takes precedence.
+rewrite('src/main/dot/dotAuth.ts', [
+  ['  ownsLoginAttempt: () => boolean,\n  signal?: AbortSignal',
+   '  ownsLoginAttempt: () => boolean,\n  signal?: AbortSignal,\n  acceptsProfile?: (workspace: unknown, owner: unknown) => boolean'],
+  ['        : {}\n    return upsertDotCredentials(accountId, {',
+   "        : {}\n    if (acceptsProfile && !acceptsProfile(accObj['id'], userObj['email'])) return undefined\n    return upsertDotCredentials(accountId, {"],
+]);
+rewrite('src/main/dot/dotLogin.ts', [
+  ['export async function openDotLoginWindow(',
+   `export async function resumeBoundDotLogin(
+  accountId: string, accepts: (workspace: unknown, owner: unknown) => boolean,
+  selected: () => boolean, signal: AbortSignal
+): Promise<void> {
+  if (loginWindows.has(accountId) || loginAttempts.has(accountId) || !selected() || signal.aborted) return
+  const attempt = Symbol()
+  loginAttempts.set(accountId, attempt)
+  try {
+    const current = () => !signal.aborted && loginAttempts.get(accountId) === attempt && selected()
+    await trySyncFromElectronPartition(accountId, current, signal, accepts)
+  } finally {
+    if (loginAttempts.get(accountId) === attempt) loginAttempts.delete(accountId)
+  }
+}
+
+export async function openDotLoginWindow(`],
+]);
 rewrite('src/main/muse/museSessionManager.ts', [
   ["import { nativeDisplayCopy } from '../nativeDisplayCopy'", "import { nativeDisplayCopy } from '../nativeDisplayCopy'\nimport { recordMuseConnection } from '../anywhere-native/health'"],
   [`        await this.native.get(accountId).gateway.connect()

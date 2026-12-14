@@ -114,3 +114,46 @@ test('native probe uses the selected account only, refreshes supported reads wit
   assert.deepEqual(await probeNative({ ...bot, platform: 'cue', cueAgentId: 'cue' }, checks), { ok: true });
   await assert.rejects(probeNative({ ...bot, platform: 'cue', cueAgentId: 'other' }, checks), /account_changed/);
 });
+
+test('web-only Dot recovery is scoped to the same user, workspace and room before a read-only check', async () => {
+  const now = Date.now();
+  const auth = { signedIn: true, accountId: bot.accountId, chatgptAccountId: 'team',
+    handle: 'member@example.org', hasRefreshToken: false, expiresAtMs: now - 10, roomId: 'room', activeDotId: 'dot' };
+  const ops: string[] = [];
+  const checks: Parameters<typeof probeNative>[1] = {
+    session: async () => assert.fail('not Muse'),
+    cue: async () => assert.fail('not Cue'),
+    dot: async req => {
+      assert.equal(req.accountId, bot.accountId);
+      ops.push(req.op);
+      if (req.op === 'listDots') {
+        assert.equal(req.ensureDefault, false);
+        return { ok: true, data: { activeDot: { id: 'dot', messagingRoomId: 'room' } } };
+      }
+      return { ok: true, data: { ...auth } };
+    },
+    resumeDot: async accepts => {
+      ops.push('resume');
+      assert.equal(accepts('personal', auth.handle), false);
+      assert.equal(accepts('team', 'other@example.org'), false);
+      assert.equal(accepts('team', undefined), false);
+      assert.equal(accepts('team', 'MEMBER@example.org'), true);
+      auth.expiresAtMs = now + 3_600_000;
+    },
+  };
+  assert.deepEqual(await probeNative(bot, checks), { ok: true, expiresAt: now + 3_600_000 });
+  assert.deepEqual(ops, ['authStatus','resume','listDots','authStatus']);
+  checks.resumeDot = async () => assert.fail('valid, unbound or OAuth sessions must not request a web sign-in');
+  await probeNative(bot, checks);
+  auth.hasRefreshToken = true;
+  auth.expiresAtMs = now + 150_000;
+  await probeNative(bot, checks);
+  auth.hasRefreshToken = false;
+  auth.expiresAtMs = now - 1000;
+  await assert.rejects(probeNative({ ...bot, sessionId: 'other' }, checks), /dot_room_changed/);
+  auth.chatgptAccountId = '';
+  await assert.rejects(probeNative(bot, checks), /login_required/);
+  auth.chatgptAccountId = 'team';
+  checks.resumeDot = async () => {};
+  await assert.rejects(probeNative(bot, checks), /login_required/);
+});
