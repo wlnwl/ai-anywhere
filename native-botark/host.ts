@@ -95,11 +95,13 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
     if (probe) {
       try {
         const result = await probeNative(bot, {
-          session: id => manager.refreshSession(id), dot: runDotRpc, cue: runCueRpc
+          session: (botId, id) => manager.ensure(botId, id), dot: runDotRpc, cue: runCueRpc
         })
-        if (!accounts?.some(row => row.botId === bot.botId && row.accountId === bot.accountId &&
-          row.platform === bot.platform && row.cueAgentId === bot.cueAgentId && row.sessionId === bot.sessionId))
-          return fail(409, 'botark_native_account_changed')
+        const selected = accounts?.find(row => row.botId === bot.botId && row.accountId === bot.accountId &&
+          row.platform === bot.platform && row.cueAgentId === bot.cueAgentId && row.sessionId === bot.sessionId)
+        if (!selected) return fail(409, 'botark_native_account_changed')
+        if (active.has(bot.accountId) || selected.status === 'busy') return fail(409, 'botark_native_busy')
+        if (refreshMuse && selected.status !== 'online') return fail(503, 'botark_native_unavailable')
         return respond(res, 200, result)
       } catch (err) {
         return fail(...nativeFailure(err))

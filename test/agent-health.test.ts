@@ -55,7 +55,11 @@ test('Muse health distinguishes reconnecting, login prompts, pending approval an
   const muse: NativeBotAccount = { ...bot, platform: 'meta-muse' };
   type Checks = Parameters<typeof probeNative>[1];
   const probe = (session: Awaited<ReturnType<Checks['session']>>, status: NativeBotAccount['status'] = 'online') =>
-    probeNative({ ...muse, status }, { session: async () => session,
+    probeNative({ ...muse, status }, { session: async (botId, accountId) => {
+      assert.equal(botId, 'muse');
+      assert.equal(accountId, muse.accountId);
+      return session;
+    },
       cue: async () => assert.fail('wrong channel'), dot: async () => assert.fail('wrong channel') });
   await assert.rejects(probe(undefined), /native_unavailable/);
   const connected = { signedIn: true, ready: true };
@@ -63,7 +67,8 @@ test('Muse health distinguishes reconnecting, login prompts, pending approval an
   await assert.rejects(probe({ ...connected, phase: 'connecting' }), /native_unavailable/);
   await assert.rejects(probe({ ...connected, phaseDetail: 'Requires owner verification (CVM)' }), /login_required/);
   await assert.rejects(probe({ ...connected, pendingApprovals: 1 }), /native_busy/);
-  await assert.rejects(probe(connected, 'busy'), /native_busy/);
+  // The host rechecks the current account after the SDK completes, not the stale busy snapshot.
+  assert.deepEqual(await probe(connected, 'busy'), { ok: true });
   assert.deepEqual(nativeFailure(new Error('botark_native_busy')), [409, 'botark_native_busy']);
   assert.deepEqual(await probe(connected), { ok: true });
 });

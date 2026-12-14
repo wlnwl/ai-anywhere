@@ -31,6 +31,7 @@ import { WorkspaceSuiteControl } from './workbench-suite';
 import { AndroidDownloadLink } from './android-download-link';
 import { CreateProjectForm } from './create-project-form';
 import { ProjectMemory, ProjectFailover, ManagedLimits } from './project-memory';
+import { managedPolicy } from '../../src/shared/managed-policy';
 import { CoordinatorOptions } from './coordinator-options';
 import type { DirectDraft } from './direct-chat';
 const AgentHealthPanel = lazy(() => import('./agent-health-panel'));
@@ -409,10 +410,14 @@ function ManagedCourtSettings({ project, busy, canManage, commit }: {
   const ready = project.coordinatorId === room.leadBotId;
   const changed = managed !== !!room.managed || (managed && directory.trim() !== (room.managedWorkspace ?? ''));
   const title = t('总指挥托管模式', 'Managed coordinator mode');
+  const { maxReworks } = managedPolicy(project);
   return <section className="collab-section" aria-label={title}>
-    <h3>{title} 3.0 · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
-    <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收，最多返工两次。凭据不足时只补验，代码有误时定向修复，已合格部门的回执可沿用。常规操作无需逐次确认。', 'Only new tasks and thread continuations from the team owner can run automatically. The coordinator delegates and the Chancellery checks the results, with up to two rounds of rework. Missing evidence triggers verification, while defects trigger focused repairs. Approved reports can be reused. Routine steps need no confirmation.')}</p>
-    <p className="collab-help">{t('只有工部可改代码，须绑定电脑上的 Codex。工部在连接器已授权的 Git 仓库中使用独立工作树，并回传测试记录。不会自动合并或发布。', 'Only the Ministry of Works can edit code. Bind it to Codex on a computer. It reports test evidence from an isolated worktree in a connector-authorized Git repository. No automatic merges or deployments.')}</p>
+    <h3>{title} 4.0 · {room.managed ? t('已开启', 'On') : t('已关闭', 'Off')}</h3>
+    <p className="collab-help">{t('仅团队管理员发起的新任务和「继续原帖」可自动执行。尚书省派工，门下省验收。', 'Only new tasks and thread continuations from the team owner run automatically. The coordinator delegates and the Chancellery checks the results. ')}
+      {maxReworks === 0 ? t('自动返工已关闭。', 'Automatic rework is off.') :
+        t(`最多返工 ${maxReworks} 次。缺少凭据时只补验，有问题的部门单独返工。`,
+          `Rework limit: ${maxReworks}. Only the affected teams rerun. Missing evidence triggers verification.`)}</p>
+    <p className="collab-help">{t('工部使用电脑上的 Codex 在已授权仓库的独立工作树里改代码、回传测试记录。写入接管需单独授权。不会自动合并或发布。', 'The Ministry of Works starts edits with Codex in an isolated worktree of an authorized repository. Write handover needs a separate grant. Merges and deployments remain manual.')}</p>
     <p className="collab-help">{t('把需要的安装包、设备和截图写进任务要求。原帖和任务中心会显示验收清单及尚缺的证据。', 'Specify required builds, devices and screenshots in the request. The thread and task center show a checklist and missing evidence.')}</p>
     {canManage && <div className="collab-fields">
       <label className="collab-check"><input name="managed" type="checkbox" checked={managed}

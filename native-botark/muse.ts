@@ -1,6 +1,6 @@
 // Bound to the manager returned by BotArk v0.18.0's attachMuseSessionManager.
 export interface NativeMuseManager {
-  refreshSession(accountId: string): Promise<{ signedIn: boolean; ready?: boolean; phase?: string; phaseDetail?: string; pendingApprovals?: number } | undefined>;
+  ensure(botId: string, accountId: string): Promise<{ signedIn: boolean; ready?: boolean; phase?: string; phaseDetail?: string; pendingApprovals?: number } | undefined>;
   rpc(accountId: string, method: 'chat.stream', params: { session_id?: string; items: { type: 'text'; text: string }[] },
     conversationId: string, sendId: string): Promise<unknown>;
   cancelChat(accountId: string, sessionId: undefined, sendId: string): Promise<{ ok: true }>;

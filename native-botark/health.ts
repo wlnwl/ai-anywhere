@@ -3,7 +3,7 @@ import type { NativeMuseManager } from './muse'
 
 type Result = { ok: true; data: unknown } | { ok: false; status: number }
 type Checks = {
-  session: NativeMuseManager['refreshSession']
+  session: NativeMuseManager['ensure']
   dot: (req: { accountId: string; op: 'authStatus' } | { accountId: string; op: 'listDots'; ensureDefault: false }) => Promise<Result>
   cue: (req: { accountId: string; op: 'listAgents' }) => Promise<Result>
 }
@@ -37,12 +37,14 @@ function read(result: Result) {
 export async function probeNative(bot: NativeBotAccount, checks: Checks) {
   const { accountId } = bot
   if (bot.platform === 'meta-muse') {
-    const value = await checks.session(accountId)
+    // Match BotArk's Sync conversation action. ensure can initialize a missing
+    // session after restart, whereas refreshSession alone would never find it.
+    const value = await checks.session('muse', accountId)
     if (!value) throw new Error('botark_native_unavailable')
     if (!value.signedIn || /\bCVM\b|owner verification/i.test(value.phaseDetail ?? ''))
       throw new Error('botark_native_login_required')
     if (!value.ready || (value.phase && value.phase !== 'ready')) throw new Error('botark_native_unavailable')
-    if (value.pendingApprovals || bot.status === 'busy') throw new Error('botark_native_busy')
+    if (value.pendingApprovals) throw new Error('botark_native_busy')
     return { ok: true }
   }
   if (bot.platform === 'cue') {

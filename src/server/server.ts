@@ -304,7 +304,11 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     try {
       const after = await checkChannel(channel.id);
       if (!shuttingDown && after.state !== before) notifyCollaborators();
-    } catch { /* A legacy native host has no probe endpoint. Never fall back to a chat turn. */ }
+    } catch (error) {
+      // A warm-up can still report busy until the account list catches up.
+      // A legacy host stays on the long interval. Neither case sends a chat.
+      if (error instanceof Error && error.message === 'agent_channel_busy') nextProbe.set(channel.id, Date.now() + 90_000);
+    }
   }
   function channelBusy(id: string) {
     return testingChannels.has(id) || directChats?.busy(id) === true || apiWorkers?.busy(id) === true;

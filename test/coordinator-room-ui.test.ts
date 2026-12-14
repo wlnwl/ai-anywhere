@@ -304,6 +304,7 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     } });
     assert.match(element(management).textContent!, /已开启/);
     assert.equal(element<HTMLInputElement>('.managed-limits input[name=writeTransfer]').disabled, true);
+    assert.match(element(management).textContent!, /4\.0.*最多返工 2 次/s);
     const minutes = element<HTMLInputElement>('.managed-limits input[name=maxMinutes]');
     assert.equal(minutes.value, '120');
     const updateMinutes = async (text: string) => {
@@ -317,6 +318,11 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.deepEqual(writes.at(-1), { action: 'collab.setManagedPolicy', payload: {projectId: 'court',
       policy: {maxMinutes:80,maxParallel:4,maxReworks:2,maxRepeated:2,diagnostics:true,writeTransfer:false} } });
     assert.equal(element<HTMLInputElement>('.managed-limits input[name=maxMinutes]').value, '80');
+    const rework = element<HTMLInputElement>('.managed-limits input[name=maxReworks]');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(rework, '0');
+    await act(async () => { rework.dispatchEvent(new window.Event('input', { bubbles: true })); });
+    await click('.managed-limits button');
+    assert.match(element(management).textContent!, /自动返工已关闭/);
     address.search = '?project=court&section=room';
     canContinueCourt = false;
     await open(false);
