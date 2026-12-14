@@ -17,6 +17,7 @@ import {
   missingHistorySelection,
   loadKnownEnvironmentIds,
   loadSelectedEnvironmentId,
+  fallbackDirectEnvironment,
   mergeKnownEnvironmentIds,
   normalizeEnvironmentIds,
   readEnvironmentInventory,
@@ -30,6 +31,16 @@ class MemoryStorage {
   getItem(key: string) { return this.values.get(key) ?? null; }
   setItem(key: string, value: string) { this.values.set(key, value); }
 }
+
+test('first workspace inventory never switches chat environments or cancels its initial room read', () => {
+  const devices = ['pc-codex', 'pc-agy'];
+  const online = ['pc-agy'];
+  assert.equal(fallbackDirectEnvironment(true, 'personal-pc', devices, online), undefined);
+  assert.equal(fallbackDirectEnvironment(false, 'personal-pc', devices, online), 'pc-agy');
+  assert.equal(fallbackDirectEnvironment(false, 'pc-codex', devices, online), undefined);
+  assert.equal(fallbackDirectEnvironment(false, 'personal-pc', devices, []), 'pc-codex');
+  assert.equal(fallbackDirectEnvironment(false, 'personal-pc', [], []), undefined);
+});
 
 test('only a confirmed missing restored chat clears its matching device-scoped selection', () => {
   const storage = new MemoryStorage();

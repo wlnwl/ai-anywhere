@@ -6,6 +6,13 @@ export const LAST_THREAD_KEY = 'bridge.lastThreadId';
 const SELECTED_ENVIRONMENT_KEY = 'bridge.selectedEnvironment.v1';
 const KNOWN_ENVIRONMENTS_KEY = 'bridge.knownEnvironments.v1';
 export type EnvironmentLabels = Record<string, string>;
+// A workspace has its own project hosts. Selecting a direct connector on
+// its first inventory would interrupt the pending room read after sign-in.
+export function fallbackDirectEnvironment(workspace: boolean, selected: string, ids: string[], online: string[]) {
+  if (workspace || ids.includes(selected)) return;
+  return ids.find(id => online.includes(id)) || ids[0];
+}
+
 export function readEnvironmentInventory(value: unknown) {
   if (!Array.isArray(value)) return null; // Older Relays only send online IDs.
   const entries = value.filter(entry => entry && typeof entry.id === 'string' && entry.id.trim());

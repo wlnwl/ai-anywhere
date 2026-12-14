@@ -134,6 +134,7 @@ import {
   missingHistorySelection,
   loadKnownEnvironmentIds,
   loadSelectedEnvironmentId,
+  fallbackDirectEnvironment,
   mergeKnownEnvironmentIds,
   normalizeEnvironmentId,
   normalizeEnvironmentIds,
@@ -1803,7 +1804,8 @@ export default function App({ initialPairingInput = null, workspacePage = false,
 
     selectedRequestRef.current += 1;
     cancelFileDownload();
-    rejectPendingRequests(t('已切换执行环境', 'Execution environment changed'));
+    // The relay and its project requests survive a change of direct connector.
+    requestManagerRef.current!.rejectAll(t('已切换执行环境', 'Execution environment changed'));
     secureChannelRef.current?.clear();
     secureChannelRef.current = null;
     connectorOnlineRef.current = false;
@@ -1845,13 +1847,13 @@ export default function App({ initialPairingInput = null, workspacePage = false,
     } else {
       setStatusText(environmentOfflineLabel(nextEnvironmentId, environmentLabelsRef.current));
     }
-  }, [beginSecureChannel, cancelFileDownload, closeNewSessionDialog, rejectPendingRequests, resetExecution, selectSession, setPendingAttachment]);
+  }, [beginSecureChannel, cancelFileDownload, closeNewSessionDialog, resetExecution, selectSession, setPendingAttachment]);
 
   useEffect(() => {
-    if (authenticated && hasEnvironmentInventory && environmentIds.length && !environmentIds.includes(environmentId)) {
-      selectEnvironment(environmentIds.find(id => onlineEnvironmentIds.includes(id)) || environmentIds[0]);
-    }
-  }, [authenticated, hasEnvironmentInventory, environmentIds, environmentId, onlineEnvironmentIds, selectEnvironment]);
+    if (!authenticated || !hasEnvironmentInventory) return;
+    const next = fallbackDirectEnvironment(workspacePage, environmentId, environmentIds, onlineEnvironmentIds);
+    if (next) selectEnvironment(next);
+  }, [authenticated, hasEnvironmentInventory, workspacePage, environmentIds, environmentId, onlineEnvironmentIds, selectEnvironment]);
   const renameEnvironment = useCallback(async (deviceId: string, label: string) => {
     await relayRequestsRef.current!.request('device.rename', { deviceId, label }, { timeoutMs: 15000 });
   }, []);

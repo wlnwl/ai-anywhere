@@ -131,8 +131,12 @@ function RetryReply({ project, agents, reply, name, targets, commit, disabled, c
       {t('已核对原会话，确认可以重试', 'I checked the conversation and can retry safely')}</label>}
     {alternatives.length > 0 && <select aria-label={t('切换回复成员', 'Switch responder')} value={chosen}
       onChange={e => { select(e.target.value); confirm(false); }}>
-      <option value="">{name}</option>
-      {alternatives.map(a => <option key={a.id} value={a.id}>{a.roomName || a.name}</option>)}
+      <option value="">{name} · {t('原成员', 'Original')}</option>
+      {alternatives.map(a => {
+        const label = a.roomName || a.name;
+        const duplicate = name === label || alternatives.some(b => b.id !== a.id && (b.roomName || b.name) === label);
+        return <option key={a.id} value={a.id}>{duplicate ? label + ' · ' + a.id : label}</option>;
+      })}
     </select>}
     {chosen && <label><input type="checkbox" checked={switched} onChange={e => confirm(e.target.checked)} />
       {t('允许把原帖及其附件交给所选成员', 'Share the original request and attachments with the selected agent')}</label>}
@@ -615,6 +619,7 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
             const role = managedRole(reply) ?? (reply.roomSummaryTaskIds && t('汇总', 'Summary'));
             const verdict = managedVerdict(reply);
             const result = verdict ?? reply.result;
+            const retry = reply.roomRetries?.at(-1);
             return <Fragment key={reply.id}>
             {round > 1 && round !== (thread[index - 1]?.roomCourtRun ?? 1) && <p className="room-court-round">
               {t(`继续原帖 · 第 ${round} 轮`, `Original thread · Round ${round}`)}
@@ -643,7 +648,8 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
                 {replyOptions?.[reply.id] &&
                   <RetryReply key={reply.updatedAt} check={replyOptions[reply.id] === 'confirm'} project={project} agents={agents} reply={reply} name={name}
                     targets={message.targetDeviceIds} commit={commit} disabled={busy || !online} />}
-                {!!reply.roomRetries?.length && <div className="collab-meta">{t('原帖重试', 'Retried in thread')} · {reply.roomRetries.at(-1)?.name} → {name}</div>}
+                {retry && <div className="collab-meta">{t('原帖重试', 'Retried in thread')} · {retry.name === name
+                  ? name : retry.name + ' → ' + name}</div>}
                 {reply.handover && <Handover value={reply.handover} name={id => memberName?.(id) || id} />}
                 {reply.roomManaged?.phase === 'summary' && !!reply.roomManaged.checklist?.length &&
                   <AcceptanceChecklist items={reply.roomManaged.checklist} />}
