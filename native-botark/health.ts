@@ -1,5 +1,5 @@
 import type { NativeBotAccount } from './accounts'
-import type { NativeMuseManager } from './muse'
+import { museLoginRequired, type NativeMuseManager } from './muse.js'
 
 type Result = { ok: true; data: unknown } | { ok: false; status: number }
 type Checks = {
@@ -59,7 +59,7 @@ export async function probeNative(bot: NativeBotAccount, checks: Checks) {
     // session after restart, whereas refreshSession alone would never find it.
     const value = await checks.session('muse', accountId)
     if (!value) throw new Error('botark_native_unavailable')
-    if (!value.signedIn || value.phase === 'signed-out' || /\bCVM\b|owner verification/i.test(value.phaseDetail ?? ''))
+    if (museLoginRequired(value))
       throw new Error('botark_native_login_required')
     if (!value.ready || (value.phase && value.phase !== 'ready')) {
       const issue = museIssues.get(value)

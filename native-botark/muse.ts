@@ -1,9 +1,45 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import type { NativeBotAccount } from './accounts.js';
+
+type MuseStatus = { signedIn: boolean; ready?: boolean; phase?: string; phaseDetail?: string; pendingApprovals?: number };
+
 // Bound to the manager returned by BotArk v0.18.0's attachMuseSessionManager.
 export interface NativeMuseManager {
-  ensure(botId: string, accountId: string): Promise<{ signedIn: boolean; ready?: boolean; phase?: string; phaseDetail?: string; pendingApprovals?: number } | undefined>;
+  ensure(botId: string, accountId: string): Promise<MuseStatus | undefined>;
+  getStatus(accountId: string): MuseStatus | undefined;
   rpc(accountId: string, method: 'chat.stream', params: { session_id?: string; items: { type: 'text'; text: string }[] },
     conversationId: string, sendId: string): Promise<unknown>;
   cancelChat(accountId: string, sessionId: undefined, sendId: string): Promise<{ ok: true }>;
+}
+
+export function museLoginRequired(status: MuseStatus) {
+  return !status.signedIn || status.phase === 'signed-out' || /\bCVM\b|owner verification/i.test(status.phaseDetail ?? '');
+}
+
+// BotArk marks both an active conversation and a reconnecting gateway as busy.
+// Wait for the latter only, before the first send. Read the original in-memory
+// session and the renderer account independently so a rebind cannot receive it.
+export async function waitForMuseReconnect(
+  manager: Pick<NativeMuseManager, 'getStatus'>, bot: NativeBotAccount,
+  selected: () => NativeBotAccount | undefined, signal: AbortSignal,
+) {
+  const original = manager.getStatus(bot.accountId);
+  if (original?.phase !== 'connecting' || original.ready) throw new Error('botark_native_busy');
+  const deadline = performance.now() + 20_000;
+  for (;;) {
+    signal.throwIfAborted();
+    const account = selected();
+    const state = manager.getStatus(bot.accountId);
+    if (!account || account.sessionId !== bot.sessionId || state !== original) throw new Error('botark_native_account_changed');
+    if (museLoginRequired(state)) throw new Error('botark_native_login_required');
+    if (state.pendingApprovals || account.status === 'attention') throw new Error('botark_native_busy');
+    if (account.status !== 'busy' && account.status !== 'online') throw new Error('botark_native_unavailable');
+    const remaining = deadline - performance.now();
+    if (remaining <= 0 || (state.phase !== 'connecting' && state.phase !== 'ready'))
+      throw new Error(state.ready ? 'botark_native_busy' : 'botark_native_unavailable');
+    if (state.ready && state.phase === 'ready' && account.status === 'online') return;
+    await delay(Math.min(remaining, 250), undefined, { signal });
+  }
 }
 
 export async function sendNativeMuse(

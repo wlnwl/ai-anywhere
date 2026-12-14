@@ -11,7 +11,7 @@ import { parseNativeAccounts, type NativeBotAccount } from './accounts'
 import { runNativeCue } from './cue'
 import { nativeFailure, probeNative } from './health'
 import { runNativeDot } from './dot'
-import { sendNativeMuse, type NativeMuseManager } from './muse'
+import { sendNativeMuse, waitForMuseReconnect, type NativeMuseManager } from './muse'
 
 const accountsChannel = 'aianywhere:native-accounts'
 const maxBodyBytes = 1024 * 1024
@@ -86,28 +86,28 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
       return fail(400, 'botark_native_invalid_turn')
     }
     if (!accounts) return fail(503, 'botark_native_not_ready')
-    const bot = accounts.find(row => row.botId === turn.botId && row.accountId === turn.accountId && row.platform === turn.platform)
+    const selectedBot = () => accounts?.find(row => row.botId === turn.botId && row.accountId === turn.accountId && row.platform === turn.platform)
+    const bot = selectedBot()
     if (!bot) return fail(409, 'botark_native_account_changed')
-    // Muse also reports 'busy' while its gateway reconnects. Only its read-only
-    // session refresh may run in that state, never a chat or a concurrent native turn.
-    const refreshMuse = probe && bot.platform === 'meta-muse'
-    if (active.has(bot.accountId) || (bot.status === 'busy' && !refreshMuse)) return fail(409, 'botark_native_busy')
+    const muse = bot.platform === 'meta-muse'
+    if (active.has(bot.accountId) || (bot.status === 'busy' && !muse)) return fail(409, 'botark_native_busy')
     if (probe) {
       try {
         const result = await probeNative(bot, {
           session: (botId, id) => manager.ensure(botId, id), dot: runDotRpc, cue: runCueRpc
         })
-        const selected = accounts?.find(row => row.botId === bot.botId && row.accountId === bot.accountId &&
-          row.platform === bot.platform && row.cueAgentId === bot.cueAgentId && row.sessionId === bot.sessionId)
-        if (!selected) return fail(409, 'botark_native_account_changed')
+        const selected = selectedBot()
+        if (!selected || selected.cueAgentId !== bot.cueAgentId || selected.sessionId !== bot.sessionId)
+          return fail(409, 'botark_native_account_changed')
         if (active.has(bot.accountId) || selected.status === 'busy') return fail(409, 'botark_native_busy')
-        if (refreshMuse && selected.status !== 'online') return fail(503, 'botark_native_unavailable')
+        if (muse && selected.status !== 'online') return fail(503, 'botark_native_unavailable')
         return respond(res, 200, result)
       } catch (err) {
         return fail(...nativeFailure(err))
       }
     }
-    if (bot.status !== 'online') return fail(409, 'botark_native_login_required')
+    if (muse && bot.status === 'attention') return fail(409, 'botark_native_busy')
+    if (bot.status !== 'online' && bot.status !== 'busy') return fail(409, 'botark_native_login_required')
     const controller = new AbortController()
     active.set(bot.accountId, controller)
     const abort = () => controller.abort()
@@ -124,6 +124,7 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
       } else if (bot.platform === 'dot') {
         text = await runNativeDot(runDotRpc, isDotAckMessage, selected)
       } else {
+        if (bot.status === 'busy') await waitForMuseReconnect(manager, bot, selectedBot, controller.signal)
         text = await sendNativeMuse(manager, { ...selected, conversationId: bot.botId })
       }
       respond(res, 200, { text })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sendNativeMuse, type NativeMuseManager } from '../native-botark/muse.js';
+import { sendNativeMuse, waitForMuseReconnect, type NativeMuseManager } from '../native-botark/muse.js';
 
 const turn = { accountId: 'account-a', conversationId: 'muse-bot', requestId: 'request-a', text: '分析代码' };
 const noCancel: NativeMuseManager['cancelChat'] = async () => assert.fail('Unexpected cancel');
@@ -49,4 +49,33 @@ test('native Muse propagates upstream errors and only cancels the matching in-fl
   assert.deepEqual(cancelArgs, [turn.accountId, undefined, turn.requestId]);
   await assert.rejects(sendNativeMuse({ rpc: async () => assert.fail('Unexpected send'), cancelChat: noCancel },
     { ...turn, signal: controller.signal }), { name: 'AbortError' });
+});
+
+const connecting = () => ({ signedIn: true, ready: false, phase: 'connecting', pendingApprovals: 0 });
+const muse = { platform: 'meta-muse', accountId: turn.accountId, botId: turn.conversationId, name: 'Muse',
+  accountName: 'owner', status: 'busy', sessionId: 'room-a' } as const;
+
+test('only a reconnecting Muse gateway can defer a turn until both the original session and account are ready', async () => {
+  const session = connecting();
+  let online = false;
+  const attached = () => online ? { ...muse, status: 'online' as const } : muse;
+  const gate = waitForMuseReconnect({ getStatus: () => session }, muse, attached, new AbortController().signal);
+  Object.assign(session, { ready: true, phase: 'ready' });
+  online = true;
+  await gate;
+  await assert.rejects(waitForMuseReconnect({ getStatus: () => session }, muse, attached, new AbortController().signal), /native_busy/);
+});
+
+test('Muse refuses a pending approval or a different binding and cancels the unsent wait', async () => {
+  const controller = new AbortController();
+  const session = connecting();
+  const manager = { getStatus: () => session };
+  session.pendingApprovals = 1;
+  await assert.rejects(waitForMuseReconnect(manager, muse, () => muse, controller.signal), /native_busy/);
+  session.pendingApprovals = 0;
+  await assert.rejects(waitForMuseReconnect(manager, muse, () => ({ ...muse, sessionId: 'other' }), controller.signal), /account_changed/);
+  await assert.rejects(waitForMuseReconnect({ getStatus: connecting }, muse, () => muse, controller.signal), /account_changed/);
+  const wait = waitForMuseReconnect(manager, muse, () => muse, controller.signal);
+  controller.abort();
+  await assert.rejects(wait, { name: 'AbortError' });
 });
