@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChannelHealth } from '../src/server/agent-health.js';
 import { failureCondition } from '../src/shared/agent-health.js';
-import { nativeFailure, probeNative, recordMuseConnection } from '../native-botark/health.js';
+import { confirmAdmission, nativeFailure, probeNative, recordMuseConnection } from '../native-botark/health.js';
 import type { NativeBotAccount } from '../native-botark/accounts.js';
 
 test('health preserves only safe causes, cooldowns and real chat successes', async () => {
@@ -113,6 +113,24 @@ test('native probe uses the selected account only, refreshes supported reads wit
   await assert.rejects(probeNative({ ...bot, platform: 'meta-muse' }, checks), /login_required/);
   assert.deepEqual(await probeNative({ ...bot, platform: 'cue', cueAgentId: 'cue' }, checks), { ok: true });
   await assert.rejects(probeNative({ ...bot, platform: 'cue', cueAgentId: 'other' }, checks), /account_changed/);
+});
+
+test('a verified Dot read clears a stale adapter error only after the original account is back online', async () => {
+  const stale = { ...bot, status: 'error' as const };
+  const notify = (id: string) => assert.equal(id, stale.accountId);
+  const controller = new AbortController();
+  let row: NativeBotAccount = stale;
+  await confirmAdmission(stale, () => row, id => { notify(id); row = bot; }, controller.signal);
+  const unexpected = () => assert.fail('should not activate this account');
+  await confirmAdmission(bot, () => bot, unexpected, controller.signal);
+  await assert.rejects(confirmAdmission(stale, () => ({ ...bot, status: 'offline' }), unexpected, controller.signal), /unavailable/);
+  await assert.rejects(confirmAdmission(stale, () => ({ ...bot, status: 'busy' }), unexpected, controller.signal), /native_busy/);
+  row = stale;
+  await assert.rejects(confirmAdmission(stale, () => row, () => { row = { ...bot, sessionId: 'changed' }; },
+    controller.signal), /account_changed/);
+  const pending = confirmAdmission(stale, () => stale, notify, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
 });
 
 test('web-only Dot recovery is scoped to the same user, workspace and room before a read-only check', async () => {

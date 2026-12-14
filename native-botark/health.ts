@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import type { NativeBotAccount } from './accounts'
 import { museLoginRequired, type NativeMuseManager } from './muse.js'
 
@@ -50,6 +51,29 @@ export function recordMuseConnection(session: object, error?: unknown) {
 function read(result: Result) {
   if (!result.ok) throw Object.assign(new Error('probe'), { status: result.status })
   return result.data
+}
+
+// A valid SDK read alone does not clear an old renderer error. The same
+// account must be accepted by the turn endpoint before we report it healthy.
+export async function confirmAdmission(bot: NativeBotAccount, selected: () => NativeBotAccount | undefined,
+  restoreDot: (id: string) => void, signal: AbortSignal) {
+  const current = () => {
+    signal.throwIfAborted()
+    const row = selected()
+    if (!row || row.sessionId !== bot.sessionId || row.cueAgentId !== bot.cueAgentId)
+      throw new Error('botark_native_account_changed')
+    if (row.status === 'busy' || row.status === 'attention') throw new Error('botark_native_busy')
+    return row.status
+  }
+  let status = current()
+  if (bot.platform === 'dot' && bot.status === 'error' && status === 'error') {
+    restoreDot(bot.accountId)
+    for (let i = 0; i < 20 && status === 'error'; i++) {
+      await delay(100, undefined, { signal })
+      status = current()
+    }
+  }
+  if (status !== 'online') throw new Error('botark_native_unavailable')
 }
 
 // Use only the operator-selected account's own SDK. No chat turn, new room, cookies or interactive window.

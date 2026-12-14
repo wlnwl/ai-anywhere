@@ -34,7 +34,12 @@ rewrite('src/main/dot/dotAuth.ts', [
 ]);
 rewrite('src/main/dot/dotLogin.ts', [
   ['export async function openDotLoginWindow(',
-   `export async function resumeBoundDotLogin(
+   `export function notifyVerifiedDotLogin(accountId: string): void {
+  if (loginWindows.has(accountId) || loginAttempts.has(accountId)) return
+  emitLogin({ accountId, signedIn: true })
+}
+
+export async function resumeBoundDotLogin(
   accountId: string, accepts: (workspace: unknown, owner: unknown) => boolean,
   selected: () => boolean, signal: AbortSignal
 ): Promise<void> {

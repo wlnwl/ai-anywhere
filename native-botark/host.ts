@@ -4,13 +4,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { runDotRpc } from '../dot/dotIpc'
-import { resumeBoundDotLogin } from '../dot/dotLogin'
+import { notifyVerifiedDotLogin, resumeBoundDotLogin } from '../dot/dotLogin'
 import { isDotAckMessage } from '../dot/dotNormalizers'
 import { runCueRpc } from '../cue/cueIpc'
 import { cancelCueNativeTurn } from '../cue/cueChatSocket'
 import { parseNativeAccounts, type NativeBotAccount } from './accounts'
 import { runNativeCue } from './cue'
-import { nativeFailure, probeNative } from './health'
+import { confirmAdmission, nativeFailure, probeNative } from './health'
 import { runNativeDot } from './dot'
 import { sendNativeMuse, waitForMuseReconnect, type NativeMuseManager } from './muse'
 
@@ -102,14 +102,13 @@ export function installNativeHost(win: BrowserWindow, manager: NativeMuseManager
           resumeDot: accepts => resumeBoundDotLogin(bot.accountId, accepts, () => {
             const row = selectedBot()
             return !!row && row.sessionId === bot.sessionId && !active.has(bot.accountId) &&
-              row.status !== 'attention' && row.status !== 'busy'
+              (row.status === 'online' || row.status === 'error')
           }, AbortSignal.any([check.signal, AbortSignal.timeout(9_000)]))
         })
-        const selected = selectedBot()
-        if (!selected || selected.cueAgentId !== bot.cueAgentId || selected.sessionId !== bot.sessionId)
-          return fail(409, 'botark_native_account_changed')
-        if (active.has(bot.accountId) || selected.status === 'busy') return fail(409, 'botark_native_busy')
-        if (muse && selected.status !== 'online') return fail(503, 'botark_native_unavailable')
+        await confirmAdmission(bot, () => {
+          if (active.has(bot.accountId)) throw new Error('botark_native_busy')
+          return selectedBot()
+        }, notifyVerifiedDotLogin, check.signal)
         return respond(res, 200, result)
       } catch (err) {
         return fail(...nativeFailure(err))
