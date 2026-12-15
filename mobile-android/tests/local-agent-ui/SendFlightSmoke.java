@@ -18,13 +18,20 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Exercises the installed APK's actual phone-agent composer without a relay or model call. */
 public final class SendFlightSmoke extends Instrumentation {
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    private boolean bubblesOnly;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        bubblesOnly = args != null && "true".equals(args.getString("bubblesOnly"));
+        start();
+    }
     private Object chat;
     private Button send;
     private EditText input;
@@ -42,6 +49,12 @@ public final class SendFlightSmoke extends Instrumentation {
             chat=field(activity,"localAgentUi");
             ui(() -> { call(chat,"open"); call(chat,"newChat"); return null; });
             waitForIdleSync();
+            verifyBubbleLayout(result);
+            if (bubblesOnly) {
+                result.putString("result", "PASS: compact bubbles, inline receipts and wrapped text");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             send=(Button)field(chat,"send"); input=(EditText)field(chat,"input");
             ui(() -> { input.setText(""); send.getLocationOnScreen(center);
                 center[0]+=send.getWidth()/2; center[1]+=send.getHeight()/2; return null; });
@@ -74,6 +87,78 @@ public final class SendFlightSmoke extends Instrumentation {
             finish(Activity.RESULT_OK,result);
         } catch(Throwable e) { result.putString("failure",android.util.Log.getStackTraceString(e)); finish(Activity.RESULT_CANCELED,result); }
     }
+    private void verifyBubbleLayout(Bundle result) throws Exception {
+        Object previous = field(chat, "transcript");
+        ViewGroup rows = (ViewGroup) field(chat, "rows");
+        JSONArray sample = new JSONArray()
+                .put(new JSONObject().put("role", "user").put("text", "你好"))
+                .put(new JSONObject().put("role", "assistant").put("text", "你好！"))
+                .put(new JSONObject().put("role", "user").put("text", "你好").put("sentAt", 1).put("receivedAt", 2))
+                .put(new JSONObject().put("role", "assistant").put("text", "你好！有什么可以帮你？"));
+        try {
+            ui(() -> { set(chat, "transcript", sample); call(chat, "render"); return null; });
+            captureBubbles(rows, "bubbles");
+            ui(() -> {
+                int width = rows.getWidth();
+                View old = rows.getChildAt(0), reply = rows.getChildAt(1), sent = rows.getChildAt(2);
+                result.putString("widths", width + "," + old.getWidth() + "," + reply.getWidth() + "," + sent.getWidth());
+                check(width > 0 && old.getWidth() < width / 2 && sent.getWidth() < width / 2, "short sent bubble fills row");
+                check(old.getRight() == width && sent.getRight() == width, "sent bubble not end aligned");
+                check(reply.getLeft() == 0 && reply.getWidth() < width / 2, "short reply not compact");
+                check(findReceipt(old, "已发出") == null && findReceipt(old, "对方已收到") == null, "invented receipt");
+                checkInline(sent, "你好", "对方已收到");
+                return null;
+            });
+            String attachment = "请检查附件中的修订记录，按日期列出每项变更并标出需要复核的条目。\n"
+                    + "【已附加 PDF 项目进度及验收报告.pdf，附件不保存到聊天记录】";
+            ui(() -> {
+                sample.put(new JSONObject().put("role", "user").put("text", attachment).put("sentAt", 1));
+                call(chat, "render");
+                return null;
+            });
+            captureBubbles(rows, "bubbles-long");
+            ui(() -> {
+                View last = rows.getChildAt(4);
+                TextView text = (TextView) findText(last, attachment);
+                result.putString("wrapped", last.getWidth() + "," + text.getLineCount());
+                check(last.getRight() == rows.getWidth() && last.getWidth() <= Math.round(rows.getWidth() * .8f),
+                        "long message exceeds the chat width limit");
+                check(text.isTextSelectable() && text.getLineCount() > 1 && text.getLayout().getHeight() <= text.getHeight(),
+                        "wrapped text clipped or not selectable");
+                check(last.getBottom() < rows.getHeight(), "bubble touches the composer");
+                checkInline(last, attachment, "已发出");
+                return null;
+            });
+        } finally {
+            ui(() -> { set(chat, "transcript", previous); call(chat, "render"); return null; });
+            waitForIdleSync();
+        }
+    }
+
+    private void captureBubbles(View rows, String name) throws Exception {
+        waitForIdleSync();
+        // An idle main thread can still have the previous frame on screen.
+        CountDownLatch drawn = new CountDownLatch(1);
+        View scroll = (View) rows.getParent();
+        long fade = bubblesOnly ? scroll.getScrollBarDefaultDelayBeforeFade() + scroll.getScrollBarFadeDuration() : 0;
+        rows.postOnAnimationDelayed(() -> rows.postOnAnimation(drawn::countDown), fade);
+        check(drawn.await(4, TimeUnit.SECONDS), "chat frame not rendered");
+        capture(name);
+    }
+
+    private static void checkInline(View bubble, String value, String label) {
+        View text = findText(bubble, value), mark = findReceipt(bubble, label);
+        check(text != null && mark != null && mark.getWidth() > 0, "missing text or receipt");
+        int[] t = new int[2], m = new int[2], b = new int[2];
+        text.getLocationInWindow(t); mark.getLocationInWindow(m); bubble.getLocationInWindow(b);
+        check(m[0] >= t[0] + text.getWidth() && m[0] + mark.getWidth() <= b[0] + bubble.getWidth(),
+                "receipt overlaps text or overflows bubble");
+        TextView body = (TextView) text;
+        int lastLine = t[1] + body.getLayout().getLineTop(body.getLineCount() - 1);
+        check(m[1] + mark.getHeight() > lastLine && m[1] < t[1] + text.getHeight()
+                && m[1] + mark.getHeight() <= b[1] + bubble.getHeight(), "receipt not beside final line");
+    }
+
     private void verifyAssistantReceipts(Activity activity) throws Exception {
         Object assistant=field(activity,"assistantChats");
         ui(() -> {
@@ -92,7 +177,7 @@ public final class SendFlightSmoke extends Instrumentation {
             for(String state:new String[]{"pending","failed","pending","completed"}) {
                 remember.invoke(assistant,turn.put("status",state));
                 render.invoke(assistant,false);
-                String mark=state.equals("completed")?"对方已收到":"已发出";
+                String mark=state.equals("completed")?"已完成":"已发出";
                 check(findReceipt(list,mark)!=null,"expected assistant receipt: "+state);
             }
             remember.invoke(assistant,turn.put("status","failed").put("receivedAt",System.currentTimeMillis()));
@@ -173,26 +258,38 @@ public final class SendFlightSmoke extends Instrumentation {
             open.setAccessible(true);open.invoke(room,false);return null;
         });waitForIdleSync();
         ui(()->{
+            set(room, "directory", new JSONObject().put("replyOptions",new JSONObject()));
             Method add=room.getClass().getDeclaredMethod("addDiscussionCard",JSONObject.class,java.util.List.class,java.util.Map.class);
             add.setAccessible(true);ViewGroup list=(ViewGroup)field(room,"transcript");
             JSONObject message=new JSONObject().put("id","fixture").put("text","多人会话回执")
                 .put("authorName","演示成员").put("createdAt",1).put("targetDeviceIds",new JSONArray().put("agent-a").put("agent-b"));
             JSONObject task = new JSONObject().put("id","qa-task").put("targetDeviceId","agent-a")
-                    .put("roomAgentName","QA Agent").put("status","completed").put("result","已收到");
-            for(String user:new String[]{"other","qa-owner","qa-owner"}) {
+                    .put("roomAgentName","QA Agent").put("status","running");
+            for (String phase : new String[]{"foreign","sent","received","completed"}) {
                 list.removeAllViews();
-                message.put("authorId",user);
+                boolean own = !"foreign".equals(phase);
+                message.put("authorId",own ? "qa-owner" : "other");
+                if ("received".equals(phase) || "completed".equals(phase)) message.put("receivedAt",1);
+                if ("completed".equals(phase)) task.put("status","completed").put("result","已收到");
                 add.invoke(room,message,java.util.Collections.singletonList(task),java.util.Collections.emptyMap());
                 ViewGroup thread=(ViewGroup)list.getChildAt(0);
                 check(thread.getChildCount()==2,"reply detached from its root message");
                 android.widget.LinearLayout.LayoutParams post=(android.widget.LinearLayout.LayoutParams)thread.getChildAt(0).getLayoutParams();
                 android.widget.LinearLayout.LayoutParams reply=(android.widget.LinearLayout.LayoutParams)thread.getChildAt(1).getLayoutParams();
-                boolean own=user.equals("qa-owner");
                 check(own ? post.getMarginStart()>0 && post.getMarginEnd()==0 : post.getMarginEnd()>0 && post.getMarginStart()==0,"message on wrong side");
                 check(reply.getMarginStart()==0 && reply.getMarginEnd()>0,"agent reply on wrong side");
-                if(user.equals("other"))check(findReceipt(list,"已发出")==null&&findReceipt(list,"对方已收到")==null,"another user's message gained ticks");
-                else if(message.has("receivedAt"))check(findReceipt(list,"对方已收到")!=null,"missing room receipt");
-                else {check(findReceipt(list,"已发出")!=null&&findReceipt(list,"对方已收到")==null,"partial delivery gained double ticks");message.put("receivedAt",1);}
+                View bubble = thread.getChildAt(0);
+                if (!own) {
+                    check(findReceipt(bubble,"已发出")==null && findReceipt(bubble,"对方已收到")==null
+                            && findReceipt(bubble,"已完成")==null, "another user's message gained ticks");
+                } else if ("completed".equals(phase)) {
+                    check(findReceipt(bubble,"已完成")!=null, "completed room receipt missing");
+                } else if ("received".equals(phase)) {
+                    check(findReceipt(bubble,"对方已收到")!=null, "missing room receipt");
+                } else {
+                    check(findReceipt(bubble,"已发出")!=null && findReceipt(bubble,"对方已收到")==null,
+                            "partial delivery gained double ticks");
+                }
             }
             return null;
         });

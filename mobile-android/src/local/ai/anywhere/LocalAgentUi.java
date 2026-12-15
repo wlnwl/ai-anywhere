@@ -248,6 +248,7 @@ final class LocalAgentUi {
         scroll = new ScrollView(activity);
         rows = new LinearLayout(activity);
         rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, 0, 0, dp(8));
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         stop = pill("停止当前任务", () -> stopRun(true));
@@ -1254,30 +1255,59 @@ final class LocalAgentUi {
             if ((role.equals("event") || role.equals("tool")) && !activity.showFullProcess()) continue;
             boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
             TextView body = text(value, event ? 12 : 16, own ? palette.userText : error ? palette.error : event ? palette.muted : palette.text);
-            body.setTextIsSelectable(true); body.setLineSpacing(dp(3), 1.03f); body.setPadding(dp(14), dp(11), dp(14), dp(11));
-            if (!event) body.setBackground(ChatSurfaceUi.bubble(activity, palette, own));
+            body.setTextIsSelectable(true);
+            body.setLineSpacing(dp(3), 1.03f);
             if (!event && !error) ReplyText.applyLinks(activity, body, value, own ? (palette.isObsidianMist ? palette.glow : palette.userText) : palette.accent);
-            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2); layout.topMargin = dp(8);
-            if (own) layout.setMarginStart(dp(28)); else if (!event) layout.setMarginEnd(dp(14));
-            if (own && item.optLong("sentAt") > 0) {
-                LinearLayout card = new LinearLayout(activity);
-                card.setOrientation(LinearLayout.VERTICAL);
-                card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
-                card.setPadding(dp(14), dp(11), dp(14), dp(6));
-                body.setBackground(null);
-                body.setPadding(0, 0, 0, 0);
-                card.addView(body, new LinearLayout.LayoutParams(-1, -2));
-                long receivedAt = item.optLong("receivedAt");
-                MessageReceipt.append(card, "", receivedAt > 0, receivedAt > 0 ? receivedAt : item.optLong("sentAt"), palette.userMeta);
+            boolean chat = own || role.equals("assistant");
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(chat ? -2 : -1, -2);
+            layout.gravity = own ? Gravity.END : Gravity.START;
+            layout.topMargin = dp(8);
+            if (own) {
+                LinearLayout card = outgoingBubble(body, item);
                 rows.addView(card, layout);
                 if (item == flightRow && send != null) send.arrive(Long.toString(runId), card);
-            } else rows.addView(body, layout);
+            } else {
+                if (!event) {
+                    layout.setMarginEnd(dp(14));
+                    body.setBackground(ChatSurfaceUi.bubble(activity, palette, false));
+                }
+                body.setPadding(dp(14), dp(11), dp(14), dp(11));
+                rows.addView(body, layout);
+            }
             if (role.equals("network") || item.optBoolean("networkCheck"))
                 rows.addView(pill("网络检查与设置", this::openNetwork));
             if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));
         }
         scroll.post(() -> { if (scroll != null && rows != null) scroll.fullScroll(View.FOCUS_DOWN); });
     }
+
+    private LinearLayout outgoingBubble(TextView body, JSONObject item) {
+        LinearLayout card = new LinearLayout(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                // Use the actual chat column after insets, rotation and split-screen resizing.
+                if (MeasureSpec.getMode(widthSpec) == MeasureSpec.AT_MOST) {
+                    int limit = Math.round(MeasureSpec.getSize(widthSpec) * 0.8f);
+                    widthSpec = MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST);
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setBaselineAligned(false);
+        card.setGravity(Gravity.BOTTOM);
+        card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
+        long sentAt = item.optLong("sentAt"), receivedAt = item.optLong("receivedAt");
+        card.setPaddingRelative(dp(14), dp(10), dp(sentAt > 0 ? 10 : 14), dp(10));
+        // Only the text may shrink. Keep the receipt next to the bottom line.
+        LinearLayout.LayoutParams content = new LinearLayout.LayoutParams(-2, -2, 1f);
+        if (sentAt > 0) content.setMarginEnd(dp(5));
+        card.addView(body, content);
+        if (sentAt > 0) {
+            MessageReceipt.append(card, "", receivedAt > 0, receivedAt > 0 ? receivedAt : sentAt, palette.userMeta);
+        }
+        return card;
+    }
+
     private void updateControls() {
         if (send == null || input == null) return;
         boolean active = center.isRunning(sessionId);
