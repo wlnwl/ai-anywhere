@@ -61,7 +61,13 @@ final class CommandLedger {
 
     static String activity(JSONObject task) {
         JSONObject mode = task.optJSONObject("roomManaged");
-        if (mode == null || !active(task) || mode.has("reconnectingAt")) return "";
+        if (mode == null || !active(task)) return "";
+        if (mode.has("reconnectingAt")) return "等待连接器核对执行结果";
+        JSONObject approval = task.optJSONObject("approval");
+        if (approval != null && approval.isNull("decision")) return "等待工具审批";
+        JSONObject gate = task.optJSONObject("decisionGate");
+        if (gate != null && !gate.has("releasedAt")) return "等待放行";
+        for (JSONObject event : rows(task, "workerEvents")) if (!event.has("repliedAt")) return "等待答复";
         switch (mode.optString("queueIssue")) {
             case "capacity": return "等待并行名额";
             case "offline": return "执行节点离线";
@@ -98,7 +104,7 @@ final class CommandLedger {
                     if ("verify".equals(mode.optString("recovery"))) return "补证";
                     return mode.optInt("attempt", 1) == 1 ? "执行" : "返工 " + (mode.optInt("attempt") - 1) + "/" + mode.optInt("reworkLimit", 2);
                 case "acceptance": return "独立验收";
-                case "summary": return "总指挥汇总";
+                case "summary": return systemSummary(task) ? "系统汇总" : "总指挥汇总";
             }
         }
         switch (stage) {
@@ -107,6 +113,21 @@ final class CommandLedger {
             case "dispatch": return "派工";
         }
         return "";
+    }
+
+    static boolean systemSummary(JSONObject task) {
+        JSONObject mode = task.optJSONObject("roomManaged");
+        return mode != null && "summary".equals(mode.optString("phase")) && mode.has("systemSummaryCause");
+    }
+
+    static String resultText(JSONObject task) {
+        String result = task.optString("result");
+        if (!"failed".equals(task.optString("status"))) return result;
+        switch (result.isEmpty() ? task.optString("error") : result) {
+            case "collab_managed_read_stalled": return "只读任务长时间没有新进展，进程已停止。";
+            case "collab_managed_stop_unconfirmed": return "尚未确认原进程已停止，请核对执行现场后再继续。";
+            default: return result;
+        }
     }
 
     static String verdict(JSONObject task) {
@@ -171,6 +192,50 @@ final class CommandLedger {
         return "running".equals(t.optString("status")) || "queued".equals(t.optString("status"));
     }
 
+    // Reviews and the final summary are reserved as soon as work is dispatched.
+    // A pending summary must not get ahead of its workers or the approval they need.
+    private static int priority(JSONObject task, boolean needsAnswer) {
+        JSONObject approval = task.optJSONObject("approval");
+        if (approval != null && approval.isNull("decision")) return 5;
+        JSONObject m = task.optJSONObject("roomManaged");
+        if (m != null && m.has("reconnectingAt")) return 4;
+        if (needsAnswer) return 3;
+        return "running".equals(task.optString("status")) ? 2 : 1;
+    }
+
+    private static int stageNumber(JSONObject task) {
+        switch (task.optJSONObject("roomManaged").optString("phase")) {
+            case "work": return 4;
+            case "acceptance": return 5;
+            case "summary": return 6;
+        }
+        switch (task.optString("roomCourtStage")) {
+            case "draft": return 1;
+            case "review": return 2;
+            case "dispatch": return 3;
+            default: return 0;
+        }
+    }
+
+    // The room already holds the authorized tasks for this post. Project only the
+    // visible round here, using the same receipt selection as the task center.
+    static Run roomRun(JSONObject project, JSONObject post, List<JSONObject> thread, int focusRound) {
+        if (thread == null || thread.isEmpty() || post.has("publicationId")) return null;
+        int latest = 1;
+        for (JSONObject t : thread) latest = Math.max(latest, t.optInt("roomCourtRun", 1));
+        int visible = focusRound > 0 ? focusRound : latest;
+        Run run = null;
+        for (JSONObject t : thread) {
+            if (t.optInt("roomCourtRun", 1) != visible || t.optJSONObject("roomManaged") == null) continue;
+            if (run == null) run = new Run(project, post, t, null);
+            run.steps.add(t);
+        }
+        if (run == null) return null;
+        run.latest = visible == latest;
+        run.resolve();
+        return run;
+    }
+
     static final class Run {
         final JSONObject project, post, publication;
         final Set<JSONObject> replaced = new HashSet<>();
@@ -180,8 +245,9 @@ final class CommandLedger {
         final List<JSONObject> steps = new ArrayList<>();
         final List<JSONObject> outputs = new ArrayList<>();
         final int round;
-        boolean latest = true, latestAccepted;
-        long at;
+        boolean latest = true, latestAccepted, managed;
+        long at, startedAt, progressAt, deadline;
+        int stage, workers, replies, awaiting;
         String state, detail = "", reason = "";
         int tests, failedTests, files, patches;
 
@@ -197,12 +263,16 @@ final class CommandLedger {
             int attempt = 1;
             Set<String> previousWork = new HashSet<>();
             JSONObject summary = null, current = null;
-            boolean pending = false, stopped = false, attention = false, managed = false;
+            int currentPriority = 0;
+            boolean pending = false, stopped = false, attention = false;
             for (JSONObject task : steps) {
                 at = Math.max(at, task.optLong("updatedAt", task.optLong("createdAt")));
                 JSONObject m = task.optJSONObject("roomManaged");
                 if (m == null) continue;
                 managed = true;
+                long created = task.optLong("createdAt");
+                if (created > 0 && (startedAt == 0 || created < startedAt)) startedAt = created;
+                if (deadline == 0) deadline = m.optLong("deadline");
                 if ("work".equals(m.optString("phase"))) {
                     attempt = Math.max(attempt, m.optInt("attempt"));
                     if (m.has("priorWorkId")) previousWork.add(m.optString("priorWorkId"));
@@ -234,11 +304,29 @@ final class CommandLedger {
                 }
                 if (active(task)) {
                     pending = true;
-                    if (current == null || requiresAction(task) || (!requiresAction(current) && "running".equals(task.optString("status")))) current = task;
-                    attention |= requiresAction(task);
+                    boolean needsAnswer = requiresAction(task);
+                    int priority = priority(task, needsAnswer);
+                    if (priority > currentPriority) { current = task; currentPriority = priority; }
+                    attention |= needsAnswer;
                 }
                 if (!"completed".equals(task.optString("status"))) stopped = true;
-                if (m != null && !m.optString("reason").isEmpty()) reason = m.optString("reason");
+                if (m != null) {
+                    stage = stageNumber(task);
+                    if ("work".equals(m.optString("phase"))) {
+                        workers++;
+                        String response = task.optString("result").trim();
+                        if (active(task)) awaiting++;
+                        else if ("completed".equals(task.optString("status")) && !response.isEmpty()
+                                && !"Task finished without a final message.".equals(response)) replies++;
+                    }
+                    // A heartbeat can refresh updatedAt even while a job is stalled.
+                    JSONObject pulse = m.optJSONObject("activity"), milestones = task.optJSONObject("roomProgress");
+                    if (pulse != null) progressAt = Math.max(progressAt, pulse.optLong("progressAt"));
+                    if (milestones != null) for (JSONObject event : rows(milestones, "events"))
+                        progressAt = Math.max(progressAt, event.optLong("at"));
+                    if (!active(task)) progressAt = Math.max(progressAt, task.optLong("updatedAt"));
+                    if (!m.optString("reason").isEmpty()) reason = m.optString("reason");
+                }
                 boolean previousFiles = false;
                 for (JSONObject prior : rows(task,"workerHistory")) if (!rows(prior, "artifacts").isEmpty()) previousFiles = true;
                 int before = tests + files + patches;
@@ -256,14 +344,22 @@ final class CommandLedger {
                     !"passed".equals(summary.optJSONObject("roomManaged").optString("verdict"));
             state = attention ? ACTION : pending ? RUNNING : stopped ? BLOCKED : DONE;
             if (current != null) {
+                JSONObject mode = current.optJSONObject("roomManaged");
+                if (mode != null) {
+                    stage = stageNumber(current);
+                    reason = "passed".equals(mode.optString("verdict")) ? "" : mode.optString("reason");
+                }
                 detail = current.optString("roomAgentName", current.optString("targetDeviceId", ""));
                 String role = phase(current), action = verdict(current);
-                if (!role.isEmpty()) detail += " · " + role;
+                if (!role.isEmpty()) detail += (detail.isEmpty() ? "" : " · ") + role;
                 if (!action.isEmpty()) detail += " · " + action;
                 String status = activity(current);
                 if (!status.isEmpty()) detail += " · " + status;
                 else if ("queued".equals(current.optString("status"))) detail += " · 排队中";
-            } else if (managed) detail = stopped ? "托管未通过" : "总指挥已汇总 · 验收通过";
+            } else if (managed) {
+                if (stopped) detail = "托管未通过";
+                else detail = (systemSummary(summary) ? "系统汇总" : "总指挥已汇总") + " · 验收通过";
+            }
             if (managed && !pending && !stopped) { reason = ""; latestAccepted = true; }
             if (publication != null) {
                 at = Math.max(at, publication.optLong("createdAt"));
@@ -281,6 +377,31 @@ final class CommandLedger {
             }
         }
 
+        String progress() {
+            if (!managed) return "";
+            String line = stage > 0 ? "阶段 " + stage + "/6" : "托管";
+            if (workers > 0) {
+                line += " · 已回报 " + replies + "/" + workers;
+                if (awaiting > 0) line += " · 待回报 " + awaiting;
+                int missing = workers - replies - awaiting;
+                if (missing > 0) line += " · 缺回执 " + missing;
+            }
+            return line;
+        }
+
+        String elapsed(long now) {
+            long end = RUNNING.equals(state) || ACTION.equals(state) ? now : at;
+            if (startedAt == 0 || end < startedAt) return "";
+            long seconds = (end - startedAt) / 1000;
+            if (seconds < 60) return seconds + " 秒";
+            if (seconds < 3600) return seconds / 60 + " 分钟";
+            return seconds / 3600 + " 小时 " + seconds / 60 % 60 + " 分钟";
+        }
+
+        boolean canDeliver() {
+            return latest && latestAccepted && DONE.equals(state);
+        }
+
         boolean matches(String query) {
             if (query.isEmpty() || title.toLowerCase(Locale.ROOT).contains(query) ||
                     project.optString("name").toLowerCase(Locale.ROOT).contains(query)) return true;
@@ -294,15 +415,22 @@ final class CommandLedger {
             return false;
         }
 
-        String report() {
+        // The original post exports the accepted handoff. The center keeps a full audit trail.
+        String report(boolean deliveryOnly) {
             StringBuilder text = new StringBuilder("# ").append(project.optString("name")).append(" · ").append(state)
                     .append("\n\n").append(title).append('\n');
             if (post != null) text.append("\n原帖 ").append(post.optString("id")).append(" · 第 ").append(round).append(" 轮\n");
             for (JSONObject task : steps) {
+                if (deliveryOnly) {
+                    JSONObject m = task.optJSONObject("roomManaged");
+                    if (replaced.contains(task) || m == null || !("work".equals(m.optString("phase")) ||
+                            "summary".equals(m.optString("phase")))) continue;
+                }
                 text.append("\n## ").append(replaced.contains(task) ? "[已替换] " :
-                        retained.contains(task.optString("id")) ? "[沿用] " : "").append(phase(task)).append(" ").append(task.optString("roomAgentName", task.optString("title")))
+                        retained.contains(task.optString("id")) ? "[沿用] " : "").append(phase(task)).append(" ")
+                    .append(systemSummary(task) ? "" : task.optString("roomAgentName", task.optString("title")))
                     .append(" · ").append(task.optString("status")).append(" ").append(verdict(task)).append("\n\n")
-                    .append(task.optString("result")).append("\n");
+                    .append(resultText(task)).append("\n");
                 JSONObject handover = task.optJSONObject("handover");
                 if (handover != null) text.append("故障接管 ").append(handover.optString("from")).append(" → ")
                         .append(handover.optString("to")).append(" · ").append(handover.optString("reason")).append('\n');

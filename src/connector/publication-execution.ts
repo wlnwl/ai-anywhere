@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { ManagedActivity } from './managed-activity.js';
 import { stat } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -53,11 +55,20 @@ export function publicationAccess(task: CollabTask, canWrite: boolean) {
   return 'write';
 }
 
+function standaloneCommand(raw: unknown) {
+  if (typeof raw !== 'string') return '';
+  const wrapper = /^(?:(?:\/[\w/-]+\/)?(?:ba|z)?sh -lc|(?:"[^"\r\n]+[\\/](?:pwsh|powershell)\.exe"|(?:[\w:\\/-]+[\\/])?(?:pwsh|powershell)(?:\.exe)?)(?: -NoProfile)? -Command) (["'])([^"'\r\n]+)\1$/i;
+  return (wrapper.exec(raw)?.[2] ?? raw).trim();
+}
+
+// A build can supply a package, never a test receipt.
+export function observedDebugBuild(raw: unknown) {
+  return /^(?:\.[\\/])?gradlew(?:\.bat)? (?:--(?:offline|no-daemon|max-workers=\d+|console=plain) )*(?::?app:)?assembleDebug(?: --(?:offline|no-daemon|max-workers=\d+|console=plain))*$/.test(standaloneCommand(raw));
+}
+
 // Report only a recognized command name and the runtime's integer exit status. Arguments may contain private values.
 export function observedCheckCommand(raw: unknown, requestedChecks?: readonly string[]) {
-  if (typeof raw !== 'string') return;
-  const wrapper = /^(?:(?:\/[\w/-]+\/)?(?:ba|z)?sh -lc|(?:"[^"\r\n]+[\\/](?:pwsh|powershell)\.exe"|(?:[\w:\\/-]+[\\/])?(?:pwsh|powershell)(?:\.exe)?)(?: -NoProfile)? -Command) (["'])([^"'\r\n]+)\1$/i;
-  const command = (wrapper.exec(raw)?.[2] ?? raw).trim();
+  const command = standaloneCommand(raw);
   // A managed owner can name a test file on its own line. Only echo an exact match
   // already visible in the room, never arbitrary CLI arguments, paths or flags.
   if (requestedChecks?.includes(command) && isNamedNodeCheck(command)) return command;
@@ -125,14 +136,20 @@ export function agyPublicationFailure(detail: unknown) {
   return 'collab_agy_publication_process_failed';
 }
 
-export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal, model?: BotTurnModel, onProgress?: () => void) {
+export async function runPublicationAgy(bin: string, cwd: string, prompt: string, paths: string[], signal: AbortSignal, model?: BotTurnModel, activity?: ManagedActivity) {
+  // The AGY stream does not have a separate tool clock. Once it has produced
+  // output, only the regular task deadline may interrupt it.
+  if (activity && !paths.length) signal = activity.watchRead(signal, true);
   const command = run(await resolveAntigravityExecutable(bin), publicationAgyArgs(cwd, paths, model),
     { cwd, signal, env: publicationEnvironment(), encoding: 'utf8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
-  if (onProgress) command.child.stdout?.on('data', onProgress);
+  if (activity) command.child.stdout?.on('data', () => activity.mark('reply'));
+  const closed = activity && !paths.length && new Promise<boolean>(resolve => command.child.once('close', () => resolve(true)));
   command.child.stdin?.on('error', () => {});
   command.child.stdin?.end(JSON.stringify({ event: 'user', message: { content: prompt +
     '\nPut your complete response in the text field. When the task requests JSON, put that JSON document in text.' } }) + '\n');
-  const { stdout } = await command.catch(error => {
+  const { stdout } = await command.catch(async error => {
+    // execFile can reject on AbortSignal before exit and stdio closure.
+    if (closed && activity.stalledRead) activity.stopped = await Promise.race([closed, delay(5000, false, { ref: false })]);
     signal.throwIfAborted();
     throw new Error(agyPublicationFailure(error.stderr));
   });

@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.9.2 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.2)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.9.3 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.3)
 
 ## 任务指挥与成果交付
 
@@ -9,6 +9,13 @@
 打开三省六部的任务可以跳回原帖。管理员在「继续原帖」里补充要求。托管会分清补证、修复和执行失败，保留已经通过的部门结果。要求执行指定 Node 测试文件时，将类似 `node --test test/example.test.cjs` 的命令单独写一行。
 
 「成果交付」可查看交付文件、代码补丁、测试及报告。选择文件后使用系统文件选择器保存。请保持已登录且在线。仅在本机工作树中存在的旧文件不会自动上传。需要电脑连接器和中继均升级后才能收到新的托管文件。
+
+### 0.9.3 使用提示
+
+- 在原帖或指挥中心查看当前阶段、已回报的部门数、下一步在等谁以及最近一次有效进展。重连时只补交缺失的回执。遇到无法确认是否完成的写入，先核对已有改动。
+- 验收通过后，在原帖点文件名、Git 补丁或「导出报告」。原帖仅导出本轮采用的结果，成果交付中心保留历史。点「安装 APK」后仍需在 Android 的系统窗口确认。
+- 云端通道暂时无法接收时可短暂等待。对方可能已接收的消息不会自动重发。
+- GitHub 访问超时时，旧版本请先打开工作台「下载 Android 版」，从本站覆盖安装一次。此后的 App 更新可同时检查已配置的 HTTPS 中继与 GitHub。下载时校验版本、包名、大小、签名和发布摘要。镜像传输失败会回退到同一版的 GitHub 文件。
 
 ### 0.9.2 使用提示
 
@@ -267,3 +274,13 @@ Windows 上在本目录运行 `powershell -ExecutionPolicy Bypass -File build.ps
 - 协议与加密：MIT 许可的 gaotong132/codex-anywhere，见 UPSTREAM-LICENSE。
 - 扫码：ZXing core 3.5.3，Apache-2.0，见 assets/ZXING-LICENSE.txt。
 - 业务组织参考 fabulouszcc/codex-lan-remote 的配对、会话目录与请求管理思想。其局域网 HTTP 协议未直接用于本客户端，未复制该项目代码。
+
+## 本站下载与发布
+
+默认只使用 GitHub 发布。需要为已发布的官方 APK 提供加速时，在原有 `Publish-AndroidRelease.ps1` 调用中添加 `-MirrorDirectory <本地暂存目录>`。脚本核对仓库、版本标签、正式发布状态、大小和 SHA-256 后，再导出两个文件。把它们放到中继设备注册表路径加 `.android-releases` 后缀的独立目录中。比如注册表是 `data/devices.json` 时，目录为 `data/devices.json.android-releases/`。
+
+1. 先传 `android-vX.Y.Z.apk`。临时文件传完后再改成目标名，确保中继可读。
+2. 最后原子替换 `release.json`。中继无需重启，将按文件摘要核对安装包。缺文件或校验不符时，网页保留 GitHub 下载入口。
+3. 反向代理将 `/downloads/android/` 转给中继并保留 Range 请求。核对 `/downloads/android/latest.json` 中的大小、版本、摘要，以及 `/downloads/android/android-vX.Y.Z/AIAnywhere.apk`。公开路由只提供当前正式包。移走 `release.json` 即可停用。
+
+此功能使用中继的出站流量。请勿将工作区、用户附件、签名材料或未发布的构建目录设为静态网站根目录。

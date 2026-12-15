@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.CookieHandler;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -28,10 +29,14 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,6 +46,7 @@ final class AppUpdates {
     private static final long CHECK_INTERVAL = 12L * 60 * 60 * 1000;
     private final Activity activity;
     private final SharedPreferences prefs;
+    private final Supplier<String> relayOrigin, account;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Future<?> task;
     private AlertDialog dialog;
@@ -48,9 +54,12 @@ final class AppUpdates {
     private boolean foreground, manual;
     private UpdateRelease pendingPrompt;
     private String pendingInstall = "";
+    private String checkedOrigin, checkedAccount;
 
-    AppUpdates(Activity activity) {
+    AppUpdates(Activity activity, Supplier<String> relayOrigin, Supplier<String> account) {
         this.activity = activity;
+        this.relayOrigin = relayOrigin;
+        this.account = account;
         prefs = activity.getSharedPreferences("app-updates", Context.MODE_PRIVATE);
     }
 
@@ -76,19 +85,36 @@ final class AppUpdates {
 
     void pause() { foreground = false; }
 
+    static boolean matchesScope(String origin, String owner, String configuredOrigin, String activeAccount) {
+        // An automatic foreground check can start before the initial login finishes.
+        return origin.equals(configuredOrigin) && (owner.isEmpty() || owner.equals(activeAccount));
+    }
+
+    private boolean currentCheck() {
+        if (checkedOrigin == null || matchesScope(checkedOrigin, checkedAccount, relayOrigin.get(), account.get())) return true;
+        if (manual && foreground) message("更新已取消", "服务器或账号已切换，请重新检查应用更新。");
+        return false;
+    }
+
     void check(boolean requested) {
+        String origin = relayOrigin.get();
+        String owner = account.get();
+        if (task != null && checkedOrigin != null && !matchesScope(checkedOrigin, checkedAccount, origin, owner)) cancel();
         if (task != null) {
             if (requested && !manual) {
                 manual = true;
-                progress("正在检查 GitHub 正式版…");
+                progress("正在检查应用更新…");
             }
             return;
         }
         manual = requested;
         pendingPrompt = null;
-        if (requested) progress("正在检查 GitHub 正式版…");
+        if (requested) progress("正在检查应用更新…");
+        checkedOrigin = origin;
+        checkedAccount = owner;
         prefs.edit().putLong("lastCheck", System.currentTimeMillis()).apply();
-        run(AppUpdates::latest, release -> {
+        run(() -> latest(origin), release -> {
+            if (!currentCheck()) return;
             String installed = installedVersion();
             if (!release.newerThan(installed)) {
                 if (manual && foreground) message("已是最新版本", "当前安装版本 " + installed);
@@ -99,7 +125,38 @@ final class AppUpdates {
         });
     }
 
-    private static UpdateRelease latest() throws Exception {
+    static UpdateRelease latest(String origin) throws Exception {
+        // The app supplies only the configured HTTPS origin, never a session or pairing URL.
+        if (origin.isEmpty() || CookieHandler.getDefault() != null) return githubLatest();
+        ExecutorService readers = Executors.newFixedThreadPool(2);
+        ExecutorCompletionService<UpdateRelease> results = new ExecutorCompletionService<>(readers);
+        try {
+            Future<UpdateRelease> official = results.submit(AppUpdates::githubLatest);
+            results.submit(() -> UpdateRelease.fromRelay(
+                    new JSONObject(metadata(origin + UpdateRelease.RELAY_PATH + "latest.json")), origin));
+            UpdateRelease github = null, relay = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+            for (int i = 0; i < 2; i++) {
+                // Give a reachable peer a chance to corroborate the release without waiting
+                // for an unreachable host's full connection timeout.
+                long remaining = deadline - System.nanoTime();
+                if (github != null || relay != null) remaining = Math.min(remaining, TimeUnit.SECONDS.toNanos(1));
+                Future<UpdateRelease> ready = results.poll(remaining, TimeUnit.NANOSECONDS);
+                if (ready == null) break;
+                try {
+                    if (ready == official) github = ready.get();
+                    else relay = ready.get();
+                } catch (ExecutionException unavailable) {
+                    // An unconfigured mirror must not prevent an official update, or vice versa.
+                    if (!(unavailable.getCause() instanceof IOException)
+                            && !(unavailable.getCause() instanceof org.json.JSONException)) throw unavailable;
+                }
+            }
+            return UpdateRelease.select(github, relay);
+        } finally { readers.shutdownNow(); }
+    }
+
+    private static UpdateRelease githubLatest() throws Exception {
         JSONObject latest = new JSONObject(metadata(UpdateRelease.LATEST));
         UpdateRelease best = UpdateRelease.parse(latest);
         if (best != null) return best;
@@ -119,7 +176,7 @@ final class AppUpdates {
             int count;
             while ((count = stream.read(chunk)) != -1) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("检查已取消。");
-                if (bytes.size() + count > 4 * 1024 * 1024) throw new IOException("GitHub 返回的版本资料过大。");
+                if (bytes.size() + count > 4 * 1024 * 1024) throw new IOException("版本资料过大。");
                 bytes.write(chunk, 0, count);
             }
             return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
@@ -132,40 +189,29 @@ final class AppUpdates {
     }
 
     private void offer(UpdateRelease release) {
+        if (!currentCheck()) return;
+        checkedAccount = account.get();
         show(new AlertDialog.Builder(activity).setTitle("更新 AI Anywhere")
                 .setMessage("当前版本 " + installedVersion() + " → " + release.version
-                        + String.format(Locale.ROOT, "\n安装包 %.1f MB · GitHub 正式版", release.size / 1048576.0))
+                        + String.format(Locale.ROOT, "\n安装包 %.1f MB · ", release.size / 1048576.0)
+                        + (release.relayUrl == null ? "GitHub 正式版" : "本站加速 · GitHub 备用"))
                 .setPositiveButton("下载更新", (d, w) -> download(release))
                 .setNegativeButton("稍后", null)
-                .setNeutralButton("忽略此版本", (d, w) -> prefs.edit().putString("skipped", release.version).apply()));
+                .setNeutralButton("忽略此版本", (d, w) -> {
+                    if (currentCheck()) prefs.edit().putString("skipped", release.version).apply();
+                }));
     }
 
     private void download(UpdateRelease release) {
         manual = true;
+        if (!currentCheck()) return;
+        checkedAccount = account.get();
         progress("正在下载安装包并校验签名…");
         run(() -> {
             File output = UpdateApkProvider.file(activity, release.version);
             File part = File.createTempFile("ai-update-", ".apk", activity.getCacheDir());
             try {
-                HttpsURLConnection connection = open(release.url, true);
-                try (InputStream stream = connection.getInputStream(); FileOutputStream dest = new FileOutputStream(part)) {
-                    MessageDigest hash = MessageDigest.getInstance("SHA-256");
-                    byte[] buffer = new byte[32768];
-                    long bytes = 0;
-                    int count;
-                    while ((count = stream.read(buffer)) != -1) {
-                        if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
-                        bytes += count;
-                        if (bytes > release.size) throw new IOException("安装包大小与 GitHub 发布记录不符。");
-                        dest.write(buffer, 0, count);
-                        hash.update(buffer, 0, count);
-                    }
-                    if (bytes != release.size) throw new IOException("安装包下载不完整，请重试。");
-                    StringBuilder digest = new StringBuilder("sha256:");
-                    for (byte b : hash.digest()) digest.append(String.format(Locale.ROOT, "%02x", b & 255));
-                    if (!release.digest.isEmpty() && !digest.toString().equalsIgnoreCase(release.digest))
-                        throw new IOException("安装包 SHA-256 摘要与 GitHub 发布记录不一致。");
-                } finally { connection.disconnect(); }
+                transfer(release, part);
                 verify(part, release.version);
                 Files.move(part.toPath(), output.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally { part.delete(); }
@@ -176,7 +222,43 @@ final class AppUpdates {
         });
     }
 
+    static void transfer(UpdateRelease release, File part) throws Exception {
+        if (release.relayUrl != null && CookieHandler.getDefault() == null) {
+            try {
+                fetchApk(release, part, release.relayUrl, false);
+                return;
+            } catch (IOException unavailable) {
+                if (Thread.currentThread().isInterrupted()) throw unavailable;
+                // Reopen the temporary file from byte zero and check the same digest.
+            }
+        }
+        fetchApk(release, part, release.url, true);
+    }
+
+    private static void fetchApk(UpdateRelease release, File part, String url, boolean github) throws Exception {
+        HttpsURLConnection connection = open(url, github);
+        try (InputStream stream = connection.getInputStream(); FileOutputStream dest = new FileOutputStream(part)) {
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[32768];
+            long bytes = 0;
+            int count;
+            while ((count = stream.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
+                bytes += count;
+                if (bytes > release.size) throw new IOException("安装包大小与发布记录不符。");
+                dest.write(buffer, 0, count);
+                hash.update(buffer, 0, count);
+            }
+            if (bytes != release.size) throw new IOException("安装包下载不完整，请重试。");
+            StringBuilder digest = new StringBuilder("sha256:");
+            for (byte b : hash.digest()) digest.append(String.format(Locale.ROOT, "%02x", b & 255));
+            if (!release.digest.isEmpty() && !digest.toString().equalsIgnoreCase(release.digest))
+                throw new IOException("安装包 SHA-256 摘要与发布记录不一致。");
+        } finally { connection.disconnect(); }
+    }
+
     private void install(String version) {
+        if (!currentCheck()) return;
         try {
             if (!activity.getPackageManager().canRequestPackageInstalls()) {
                 prefs.edit().putString("permissionVersion", version).apply();
@@ -234,22 +316,28 @@ final class AppUpdates {
         return values == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(values));
     }
 
-    private static HttpsURLConnection open(String address, boolean download) throws IOException {
+    private static HttpsURLConnection open(String address, boolean githubDownload) throws IOException {
         URL url = new URL(address);
+        if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getRef() != null
+                || (url.getQuery() != null && !address.startsWith(UpdateRelease.LIST + "?")))
+            throw new IOException("更新地址无效。");
         for (int redirects = 0; redirects <= 5; redirects++) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("更新已取消。");
             HttpsURLConnection conn = (HttpsURLConnection) url.openConnection();
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
             conn.setRequestProperty("User-Agent", "AI-Anywhere-Android");
             try {
                 int code = conn.getResponseCode();
                 if (code == 200) return conn;
                 String location = conn.getHeaderField("Location");
-                if (code < 300 || code >= 400 || !download || location == null)
-                    throw new IOException("GitHub 请求失败（HTTP " + code + "），请稍后重试。");
+                if (code < 300 || code >= 400 || !githubDownload || location == null)
+                    throw new IOException("更新请求失败（HTTP " + code + "），请稍后重试。");
                 url = new URL(url, location);
-                if (!"https".equals(url.getProtocol()) || !(url.getHost().equals("github.com")
+                if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null
+                        || (url.getPort() != -1 && url.getPort() != 443) || !(url.getHost().equals("github.com")
                         || url.getHost().endsWith(".githubusercontent.com")))
                     throw new IOException("GitHub 返回了不支持的下载地址。");
             } catch (IOException e) { conn.disconnect(); throw e; }

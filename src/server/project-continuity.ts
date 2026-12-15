@@ -54,20 +54,21 @@ export function setBackups(project: CollabProject, bindings: Bindings, directory
 // Only the approved backup may acquire a NEW read lease. The original bot and its
 // pinned model stay intact in the project. Never move an uncertain write or patch.
 export function backupFor(project: CollabProject, bindings: Bindings, directory: Directory | undefined,
-    from: string, force = false, model?: string, effort?: string) {
+    from: string, force = false, model?: string, effort?: string, waitingFor?: string) {
   if (!project.coordinatorRoom?.managed || !directory || !project.failoverRoutes?.length ||
       !eligible(project, bindings, directory, from)) return;
   const agents = directory.agents(project.id);
   const primary = agents.find(a => a.id === from);
   if (!primary) return;
   const modelMissing = (model || effort) && primary.botModels && botSelectionIssue(primary.botModels, model, effort);
-  if (!force && primary.online !== false && !modelMissing) return;
+  if (!force && !waitingFor && primary.online !== false && !modelMissing) return;
   for (const to of project.failoverRoutes) {
-    if (to === from || !eligible(project, bindings, directory, to)) continue;
+    if (to === from || (waitingFor && to !== waitingFor) || !eligible(project, bindings, directory, to)) continue;
     const fallback = agents.find(a => a.id === to);
     if (!fallback?.online || fallback.publicationRead === false ||
         !['codex','antigravity'].includes(fallback.runtime ?? '')) continue;
-    return { from, to, at: Date.now(), reason: force ? '原节点执行中断' : primary.online === false ? '原节点离线' : '原模型不可用' };
+    return { from, to, at: Date.now(), reason: force ? '原节点执行中断' : primary.online === false ? '原节点离线' :
+      modelMissing ? '原模型不可用' : '原节点超时未认领' };
   }
 }
 
@@ -97,11 +98,15 @@ export function writeBackup(project: CollabProject, bindings: Bindings, director
   }
 }
 
-export function claimHandover(project: CollabProject, bindings: Bindings, directory: Directory | undefined, task: CollabTask) {
+export function claimHandover(project: CollabProject, bindings: Bindings, directory: Directory | undefined, task: CollabTask, claimant: string) {
   if (!task.roomManaged || !task.targetDeviceId || task.botBindingRevoked || task.workspaceEdits !== false ||
       task.worktree || task.worktreeMode !== 'off' || task.webSearch || task.approval || task.publicationId ||
       task.roomManaged.workspace !== project.coordinatorRoom?.managedWorkspace ||
       !project.bots?.some(bot => bot.id === task.roomBotId && bot.routeId === task.targetDeviceId)) return;
-  return backupFor(project, bindings, directory, task.targetDeviceId, !!task.roomManaged.reconnectAttempts,
-    task.botModel, task.botReasoningEffort);
+  // Give the preferred route the first opportunity. Once a ready read has
+  // waited 90s, the first free authorized route may claim it, never a running turn.
+  const waiting = task.roomManaged.queueIssue === 'waiting' || task.roomManaged.queueIssue === 'offline';
+  const retry = !!task.roomManaged.reconnectAttempts || task.status === 'failed';
+  return backupFor(project, bindings, directory, task.targetDeviceId, !waiting && retry && !task.handover,
+    task.botModel, task.botReasoningEffort, waiting && claimant !== task.targetDeviceId ? claimant : undefined);
 }

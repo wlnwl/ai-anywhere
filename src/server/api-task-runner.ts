@@ -20,14 +20,20 @@ export class ApiTaskRunner {
     if (this.shutdown.signal.aborted) return;
     clearTimeout(this.scheduleTimer);
     const now = Date.now();
-    const next = this.board.nextScheduledApiAt(now);
+    let next = this.board.nextScheduledApiAt(now);
+    const ready = this.channels.list().filter(channel => {
+      if (!channel.enabled || this.active.has(channel.id) || this.channelOccupied?.(channel.id)) return false;
+      const resume = this.channels.health.queuedUntil(channel.id);
+      if (!resume) return true;
+      next = Math.min(next, resume);
+      return false;
+    });
     if (Number.isFinite(next)) {
       this.scheduleTimer = setTimeout(() => this.wake(), Math.min(next - now, 2_147_483_647));
       this.scheduleTimer.unref();
     }
-    for (const channel of this.channels.list()) {
+    for (const channel of ready) {
       if (this.active.size >= 4) break;
-      if (!channel.enabled || this.active.has(channel.id) || this.channelOccupied?.(channel.id)) continue;
       let assignment;
       let owner: CollaborationBoard | ProjectBotDirectChats = this.board;
       try {

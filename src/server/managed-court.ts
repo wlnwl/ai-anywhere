@@ -14,10 +14,41 @@ export function startManagedCourt(task: CollabTask, project: CollabProject) {
     task.roomAndroidDiagnostics = true;
 }
 
+function missingReply(result: string): result is NonNullable<Managed['systemSummaryCause']> {
+  return result === 'collab_agy_publication_invalid_response' || result === 'collab_agy_publication_network_error' ||
+    result === 'collab_room_no_final_reply' || result === 'collab_managed_read_stalled';
+}
+
+// Retry the failed read itself before handing an invalid receipt to a dependent
+// office. Denials and human decisions are final, even if they omit an explanation.
+export function retryManagedRead(task: CollabTask, result: string) {
+  if (task.status === 'failed') {
+    if (result === 'Codex RPC timeout: initialize')
+      return !task.roomProgress?.events.some(event => event.kind !== 'received');
+    if (task.roomManaged?.phase === 'summary') return false;
+    if (task.roomCourtStage === 'dispatch') return result === 'collab_agy_publication_invalid_response';
+    return missingReply(result);
+  }
+  if (!result.trim() || result.trim() === 'Task finished without a final message.') return true;
+  const [first, ...notes] = result.trim().split(/\r?\n/);
+  const line = first.trim();
+  if (task.roomManaged?.phase === 'acceptance')
+    return !line.startsWith('需要协助') && (!['验收通过', '退回返工'].includes(line) || !notes.join('').trim());
+  if (task.roomCourtStage === 'review')
+    return line !== '准行' && !line.startsWith('退回') && !line.startsWith('需要协助');
+  return false;
+}
+
+function currentLead(project: CollabProject, task: CollabTask) {
+  const room = project.coordinatorRoom;
+  return !task.botBindingRevoked && room?.managed && room.leadBotId === task.roomBotId &&
+    room.managedWorkspace === task.roomManaged?.workspace &&
+    !project.tasks.some(row => row.roomMessageId === task.roomMessageId && (row.roomCourtRun ?? 1) > (task.roomCourtRun ?? 1));
+}
+
 // Only the latest round may recover a missing reply, with the same read-only lead.
 // Dispatch has to be approved and have no descendants. Never replay a worker.
 export function retryManagedLead(project: CollabProject, task: CollabTask, approved: boolean) {
-  const room = project.coordinatorRoom;
   const mode = task.roomManaged;
   if (!mode || task.status !== 'failed' || task.workspaceEdits !== false) return false;
   if (mode.phase === 'summary') {
@@ -25,11 +56,32 @@ export function retryManagedLead(project: CollabProject, task: CollabTask, appro
   } else if (mode.phase !== 'office' || task.roomCourtStage !== 'dispatch' || !approved || mode.dispatchRetry ||
       task.roomDispatchIssue || Date.now() - task.updatedAt > 30 * 60_000 ||
       project.tasks.some(row => row.roomParentTaskId === task.id || row.roomReturnForTaskId === task.id)) return false;
-  return !task.botBindingRevoked && room?.managed && room.leadBotId === task.roomBotId &&
-    room.managedWorkspace === mode.workspace &&
-    ['collab_agy_publication_invalid_response', 'collab_agy_publication_network_error',
-      'collab_room_no_final_reply'].includes(task.result) &&
-    !project.tasks.some(row => row.roomMessageId === task.roomMessageId && (row.roomCourtRun ?? 1) > (task.roomCourtRun ?? 1));
+  return missingReply(task.result) && currentLead(project, task);
+}
+
+// A summary does not decide whether work passed. If the read-only lead failed
+// twice, render the independent review's final receipts, never discarded attempts.
+export function summarizeAcceptedWork(project: CollabProject, task: CollabTask) {
+  const mode = task.roomManaged;
+  if (task.status !== 'failed' || mode?.phase !== 'summary' || !mode.summaryRetry || mode.verdict !== 'passed' ||
+      !missingReply(task.result) || !currentLead(project, task)) return;
+  const review = project.tasks.find(row => row.id === task.roomSummaryTaskIds?.at(-1));
+  if (review?.status !== 'completed' || review.roomManaged?.phase !== 'acceptance' ||
+      review.roomParentTaskId !== task.roomReturnForTaskId || review.roomManaged.verdict !== 'passed' ||
+      !review.roomManaged.checklist?.every(item => item.status === 'passed') || !review.roomSummaryTaskIds?.length) return;
+  const lines = ['系统汇总（尚书省未能返回正文）', '门下省已验收通过。以下内容取自本轮实际回执。'];
+  for (const id of review.roomSummaryTaskIds) {
+    const worker = project.tasks.find(row => row.id === id);
+    if (worker?.status !== 'completed' || worker.roomManaged?.phase !== 'work' ||
+        worker.roomParentTaskId !== task.roomReturnForTaskId) return;
+    lines.push('', worker.roomAgentName + ' · ' + worker.result.replace(/\s+/g, ' ').slice(0, 200));
+    if (worker.worktreePatchHash) lines.push('Git 补丁 ' + worker.worktreePatchHash.slice(0, 12));
+    if (worker.publicationTests?.length) lines.push('已通过测试 ' + [...new Set(worker.publicationTests.map(test => test.command))].join('、'));
+    for (const file of worker.publicationArtifacts ?? []) lines.push('已交付 ' + file.name + ' · ' + file.sha256.slice(0, 12));
+  }
+  mode.systemSummaryCause = task.result;
+  task.status = 'completed';
+  task.result = lines.join('\n');
 }
 
 export function managedInstructions(task: CollabTask, approved: boolean) {
@@ -139,6 +191,10 @@ function sameEvidence(prior: CollabTask, current: CollabTask) {
 }
 
 function receiptIssue(worker: CollabTask, prior: CollabTask | undefined, required: string[], artifactRequired: boolean): Remedy | undefined {
+  if (worker.status === 'failed' && worker.result === 'collab_managed_stop_unconfirmed')
+    return blockedWork('execution', '原执行进程尚未确认停止，核对现场后才能继续。');
+  if (worker.status === 'failed' && /^(?:cancel(?:led|ed)|interrupted|user_cancelled|collaboration_human_input_required)$/i.test(worker.result))
+    return blockedWork('external', '本项已中止或明确需要人工决定，不自动重跑。');
   if (worker.result === 'collab_managed_invalid_handoff')
     return blockedWork('external', worker.roomManaged?.reason || '接管条件已变更，请核对授权和原补丁。');
   if (worker.workspaceEdits && worker.status === 'failed' && worker.worktree && worker.roomManaged?.stoppedAt)

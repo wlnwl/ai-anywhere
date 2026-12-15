@@ -15,7 +15,7 @@ const labels: Record<AgentCondition, string> = {
 const clock = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const needsAttention = (s: AgentCondition) => !['healthy','busy','connected','unknown','disabled'].includes(s);
 
-type Route = { id: string; name: string; roomName?: string; online?: boolean; runtime?: string; host?: string };
+type Route = { id: string; name: string; roomName?: string; online?: boolean; lastSeenAt?: number; runtime?: string; host?: string };
 type Props = { checks: AgentHealth[]; catalog: Route[]; owner: boolean; online: boolean; request: RoomAttachmentRequest;
   openSettings: (native: boolean) => void; close: () => void };
 
@@ -63,10 +63,14 @@ export default function AgentHealthPanel({ checks, catalog, owner, online, reque
       return <li key={route.id} data-state={c.state}>
         <div className="agent-health-name"><strong>{route.roomName ?? route.name}</strong>
           <span>{labels[c.state]}</span></div>
-        <p>{[route.runtime, c.checkedAt && t('检查于 ', 'Checked ') + clock.format(c.checkedAt),
+        <p>{[route.runtime, c.state === 'offline' && route.lastSeenAt && t('最后在线 ', 'Last online ') + clock.format(route.lastSeenAt),
+          c.checkedAt && t('检查于 ', 'Checked ') + clock.format(c.checkedAt),
           c.latencyMs != null && c.latencyMs + ' ms', c.lastSuccess && t('最近成功 ', 'Last reply ') + clock.format(c.lastSuccess),
           c.expiresAt && t('到期 ', 'Expires ') + clock.format(c.expiresAt), c.failures > 0 && t('连续失败 ', 'Failures ') + c.failures,
-          c.blockedUntil && t('暂停派发至 ', 'Paused until ') + clock.format(c.blockedUntil)].filter(Boolean).join(' · ')}</p>
+          c.blockedUntil && t('暂停派发至 ', 'Paused until ') + clock.format(c.blockedUntil),
+          c.nextProbeAt && c.failures > 0 && c.nextProbeAt > Date.now() && c.nextProbeAt !== c.blockedUntil &&
+            t('最早复查 ', 'Recheck from ') + clock.format(c.nextProbeAt)].filter(Boolean).join(' · ')}</p>
+        {c.state === 'offline' && !route.id.startsWith('api:') && <p>{t('托管任务可由项目已授权的候补接管，直聊仍等待原设备。', 'Managed work can use authorized backups. Direct chats wait for this device.')}</p>}
         {c.state === 'login' && <p>{native ? t('在对应设备的 BotArk 中完成登录，再点检查。', 'Sign in on the BotArk host, then check again.')
           : t('检查服务商授权和通道密钥。', 'Review provider access and the configured key.')}</p>}
         {owner && c.probe && <button disabled={!online || !!running || c.state === 'busy'} onClick={() => void probe(route)}>

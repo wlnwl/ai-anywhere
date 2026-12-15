@@ -72,9 +72,9 @@ final class ResultExports {
         tell(file == null ? "正在读取补丁…" : "正在下载并验证文件…");
     }
 
-    void report(CommandLedger.Run run) {
+    void report(CommandLedger.Run run, boolean deliveryOnly) {
         if (available()) stage("任务报告-" + run.at + ".md", "text/markdown", null, false, output -> {
-            try (OutputStream out = new FileOutputStream(output)) { out.write(run.report().getBytes(StandardCharsets.UTF_8)); }
+            try (OutputStream out = new FileOutputStream(output)) { out.write(run.report(deliveryOnly).getBytes(StandardCharsets.UTF_8)); }
         });
     }
 

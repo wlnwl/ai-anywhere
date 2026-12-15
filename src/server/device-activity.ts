@@ -86,6 +86,10 @@ export class DeviceActivity {
     if (this.connections.delete(socket)) this.flush();
   }
 
+  connectorLastSeen(id: string) {
+    return this.records.get(keyOf('connector', id))?.lastSeenAt ?? undefined;
+  }
+
   snapshot(): DeviceActivitySnapshot {
     const devices = this.approved();
     const keys = new Set(devices.map((device) => keyOf(device.role, device.id)));

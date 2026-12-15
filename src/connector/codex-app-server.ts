@@ -54,7 +54,7 @@ import {
 } from './turn-diffs.js';
 import { loadSessionModelSettings, saveSessionModelSettings, type BotTurnModel } from './session-model-settings.js';
 import type { ManagedSessions } from './managed-sessions.js';
-import { observedCheckCommand, observedPublicationTest, publicationEnvironment } from './publication-execution.js';
+import { observedCheckCommand, observedDebugBuild, observedPublicationTest, publicationEnvironment } from './publication-execution.js';
 
 const RPC_TIMEOUT_MS = 20_000;
 const SUMMARY_LIMIT = 4_000;
@@ -1497,6 +1497,8 @@ export class CodexAppServer extends EventEmitter {
     }
     const item = params.item || {};
     const itemId = String(params.itemId || params.item_id || item.id || '');
+    const debugApkBuild = this.publication && !this.readOnly && item.type === 'commandExecution' &&
+      item.cwd === active.cwd && observedDebugBuild(item.command) && itemId;
     const previousPhase = active.agentPhases?.get(itemId);
     const phase = previousPhase === null ? null : publicMessagePhase(
       params.phase || item.phase || previousPhase, params.channel || item.channel, params.recipient || item.recipient,
@@ -1537,6 +1539,7 @@ export class CodexAppServer extends EventEmitter {
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const check = item.type === 'commandExecution' && observedCheckCommand(item.command);
         emit('tool.started', { ...summarizeItem(item), ...(check && { runningCheck: true }),
+          ...(debugApkBuild && { debugApkBuild }),
           ...(this.publication && { managedStage: commandStage(item.command, !!check) }) });
       }
       return;
@@ -1545,7 +1548,8 @@ export class CodexAppServer extends EventEmitter {
       if (['commandExecution', 'toolCall', 'webSearch'].includes(item.type)) {
         const testEvidence = this.publication && item.type === 'commandExecution' && ['completed', 'failed'].includes(item.status)
           ? observedPublicationTest(item.command, item.exitCode, this.requestedChecks) : undefined;
-        emit('tool.completed', { ...summarizeItem(item), ...(testEvidence && { testEvidence }) });
+        emit('tool.completed', { ...summarizeItem(item), ...(testEvidence && { testEvidence }),
+          ...(debugApkBuild && { debugApkBuild, built: item.status === 'completed' && item.exitCode === 0 }) });
         return;
       }
       if (phase === null) return;

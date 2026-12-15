@@ -652,6 +652,14 @@ test('only the approved connector supplies Bot models and project host; missing 
   const reply = saved.tasks.find((task: { roomMessageId: string }) => task.roomMessageId === messageId);
   assert.deepEqual(reply.roomProgress.events.map((event: {kind: string}) => event.kind), ['received', 'started', 'testing', 'reply']);
   assert.equal(reply.result, 'OK');
+
+  assert.equal((await catalog()).lastSeenAt, undefined);
+  const offlineNotice = once(client, 'message', { signal: AbortSignal.timeout(5000) });
+  connector.close();
+  assert.equal(JSON.parse((await offlineNotice)[0].toString()).type, 'collab.changed');
+  const offline = await catalog();
+  assert.equal(offline.online, false);
+  assert.ok(offline.lastSeenAt > 0 && offline.lastSeenAt <= Date.now());
 });
 
 test('native publication dispatch uses the signed connector’s current project workspace and pinned Git revision', async t => {

@@ -51,6 +51,36 @@ test('Dot and Cue preserve the distinction between auth, rate limits, credit, av
 
 const bot: NativeBotAccount = { botId: 'example', accountId: 'private', platform: 'dot', name: 'demo',
   accountName: 'local', status: 'online', sessionId: 'room' };
+test('native checks honor expiry and circuit breaker deadlines without turning auth failures into queued requests', () => {
+  let now = 100_000;
+  const health = new ChannelHealth(() => now);
+  const id = 'api:dot';
+  health.success(id, now);
+  assert.equal(health.nextProbeAt(id), 0, 'a reply is not an expiry probe');
+  health.success(id, now, true, now + 4 * 60_000);
+  const refresh = now + 120_000;
+  now += 90_000;
+  health.success(id, now);
+  assert.equal(health.nextProbeAt(id), refresh, 'busy chats must not postpone an existing refresh');
+  health.success(id, now, true, now + 60_000);
+  now += 60_000;
+  assert.equal(health.read(id).state, 'login');
+  assert.equal(health.nextProbeAt(id), now);
+  health.failure(id, 'botark_native_login_required');
+  assert.equal(health.nextProbeAt(id), now + 300_000);
+  assert.equal(health.queuedUntil(id), undefined);
+  health.success(id, now, true);
+  assert.equal(health.nextProbeAt(id), now + 900_000);
+  for (let i = 1; i <= 4; i++) {
+    health.failure(id, 'botark_cloud_unreachable');
+    assert.equal(health.nextProbeAt(id) - now, [45_000, 45_000, 60_000, 120_000][i - 1]);
+    assert.equal(health.queuedUntil(id), i === 3 ? now + 60_000 : undefined);
+    now = health.nextProbeAt(id);
+  }
+  health.forget(id);
+  assert.equal(health.nextProbeAt(id), 0);
+});
+
 test('Muse health distinguishes reconnecting, login prompts, pending approval and ready sessions without sending', async () => {
   const muse: NativeBotAccount = { ...bot, platform: 'meta-muse' };
   type Checks = Parameters<typeof probeNative>[1];

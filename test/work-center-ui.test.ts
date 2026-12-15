@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { register } from 'node:module';
 import test from 'node:test';
@@ -122,6 +123,7 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     assert.doesNotMatch(find('.center-direct').textContent!, /审批 6/);
     assert.equal(document.querySelectorAll('.center-list button').length, 2);
     assert.match(find('.center-stages').textContent!, /缺少凭据 · 仅补验/);
+    assert.match(find('.center-details .managed-progress').textContent!, /已验收并汇总.*1\/1/);
     assert.match(find('.managed-checklist').textContent!, /Regression test/);
     assert.match(find('.managed-handover').textContent!, /Cluster.*Workstation/);
     await click('.project-memory-suggestion button');
@@ -149,6 +151,27 @@ test('task and delivery centers separate managed rounds, authorize downloads, in
     assert.equal(address.searchParams.get('project'), '2');
     assert.equal(address.searchParams.get('workspace'), 'space');
     assert.match(find('.room-thread').textContent!, /Upgrade flow/);
+    assert.match(find('.room-thread .managed-delivery').textContent!, /report.txt/);
+    assert.equal(document.querySelectorAll('.room-thread .room-attachment-item').length, 1, 'do not repeat the accepted file in the worker bubble');
+    const downloads: { name: string; blob: Blob }[] = [];
+    window.HTMLAnchorElement.prototype.click = function () {
+      const blob = resolveObjectURL(this.href);
+      assert.ok(blob);
+      downloads.push({ name: this.download, blob });
+    };
+    assert.equal(access.length, 1, 'showing the thread never prefetches a file');
+    await click('.managed-delivery .room-attachment-item button:last-of-type');
+    assert.deepEqual(access, ['/api/room-attachments/2/file', '/api/room-attachments/2/file']);
+    assert.equal(downloads[0].name, 'report.txt');
+    assert.equal(await downloads[0].blob.text(), 'test');
+    await click('.managed-delivery .managed-patch button');
+    assert.equal(downloads[1].name, 'task.patch');
+    assert.match(await downloads[1].blob.text(), /diff --git/);
+    await click('.managed-delivery .managed-export');
+    const report = await downloads[2].blob.text();
+    assert.match(report, /node --test · exit 0/);
+    assert.match(report, /Regression test/);
+    assert.doesNotMatch(report, /Earlier failed|Missing record/);
     assert.ok(!requests.some(action => action === 'collab.room.send'));
 
     const mutations: [string, Record<string, unknown>][] = [];
@@ -214,6 +237,73 @@ test('rework keeps accepted reports but excludes replaced files, checks and patc
   assert.deepEqual([entry.files,entry.checks,entry.patches,entry.state], [1,2,1,'completed']);
   assert.deepEqual(entry.current.map(task => task.id), ['retained', 'replacement', 'summary']);
   assert.deepEqual(entry.replaced.map(task => task.id), ['old']);
+});
+
+test('the managed card tracks the active phase, skips superseded receipts and never treats heartbeats as progress', async t => {
+  const { RoomThreadReceipt } = await import('../web/src/room-reply-progress.js');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { workEntries } = await import('../web/src/work-center.js');
+  const start = Date.UTC(2026, 11, 15);
+  t.mock.timers.enable({ apis: ['Date'], now: start + 32_000 });
+  const base: CollabTask = { id: 'draft', title: 'work', roomMessageId: 'post', roomCourtRun: 2, instructions: '', fileIds: [],
+    status: 'completed', targetDeviceId: 'node', deviceId: 'node', createdAt: start, updatedAt: start + 1_000, result: 'OK' };
+  const office = { phase: 'office', attempt: 1 } as const;
+  const worker = { phase: 'work', attempt: 1 } as const;
+  const active: CollabTask = { ...base, id: 'fix', roomAgentName: '工部', status: 'running', updatedAt: start + 31_000,
+    roomManaged: { ...worker, attempt: 2, priorWorkId: 'old',
+      activity: { stage: 'build', progressAt: start + 7_000, heartbeatAt: start + 31_000, sequence: 1 } } };
+  const tasks: CollabTask[] = [
+    { ...base, id: 'prior', roomCourtRun: 1, roomManaged: { phase: 'summary', attempt: 1, verdict: 'passed' }, createdAt: start - 50_000 },
+    { ...base, roomCourtStage: 'draft', roomManaged: office },
+    { ...base, id: 'review', roomCourtStage: 'review', roomManaged: office },
+    { ...base, id: 'dispatch', roomCourtStage: 'dispatch', roomManaged: office },
+    { ...base, id: 'old', roomManaged: worker },
+    { ...base, id: 'kept', roomManaged: worker },
+    { ...base, id: 'queued', status: 'queued', roomManaged: { ...worker, attempt: 2, queueIssue: 'capacity' } },
+    active,
+    { ...base, id: 'accept', roomManaged: { phase: 'acceptance', attempt: 2, retainedWorkIds: ['kept'] }, status: 'queued' },
+    { ...base, id: 'summary', roomManaged: { phase: 'summary', attempt: 2, retainedWorkIds: ['kept'] }, status: 'queued' },
+  ];
+  function card() {
+    const html = renderToStaticMarkup(createElement(RoomThreadReceipt, { targets: [], replies: tasks }));
+    return parseHTML('<html><body>' + html + '</body></html>').document.body;
+  }
+  const project: CollabProject = { id: 'p', name: 'Team', members: [], createdAt: 1, tasks, context: '' };
+  const [entry] = workEntries([project], 'tasks');
+  assert.equal(entry.focus?.id, 'fix');
+  const live = card();
+  assert.match(live.textContent!, /工部.*正在编译/);
+  assert.match(live.textContent!, /执行回报 1\/3.*待回报 2.*沿用 1 份回执/);
+  assert.equal(live.querySelector('[aria-current="step"]')?.textContent, '执行');
+  assert.equal(live.querySelectorAll('[data-step-state="done"]').length, 3);
+  assert.equal(live.querySelector('.managed-elapsed')?.textContent, '已用时 00:32');
+  assert.equal(live.querySelector('.managed-last time')?.getAttribute('dateTime'), new Date(start + 7_000).toISOString());
+  active.roomManaged!.reconnectingAt = start + 30_000;
+  assert.match(card().textContent!, /工部.*等待自动恢复/);
+  delete active.roomManaged!.reconnectingAt;
+  active.approval = { id: 'secret', summary: 'cmd', decision: null };
+  assert.match(card().textContent!, /工部.*等待审批/);
+  assert.doesNotMatch(card().textContent!, /secret|cmd/);
+  delete active.approval;
+  for (const task of tasks) task.status = 'completed';
+  tasks.at(-1)!.updatedAt = start + 20_000;
+  tasks.at(-1)!.roomManaged!.verdict = 'blocked';
+  tasks.at(-1)!.roomManaged!.reason = '缺少测试记录';
+  active.updatedAt = start + 17_000;
+  assert.match(card().textContent!, /托管受阻.*缺少测试记录/);
+  assert.equal(card().querySelector('.managed-elapsed')?.textContent, '用时 00:20');
+  assert.equal(card().querySelector('.managed-delivery'), null);
+  tasks.at(-1)!.roomManaged!.verdict = 'passed';
+  tasks.at(-1)!.roomManaged!.systemSummaryCause = 'collab_room_no_final_reply';
+  assert.match(card().textContent!, /已验收 · 系统汇总/);
+  assert.doesNotMatch(card().textContent!, /collab_room_no_final_reply/);
+  const [delivered] = workEntries([project], 'tasks');
+  assert.equal(delivered.managed?.accepted, true);
+  assert.deepEqual(delivered.managed?.workers.map(worker => worker.id), ['kept', 'queued', 'fix']);
+  tasks.push({ ...base, id: 'resumed', roomCourtRun: 3, roomCourtStage: 'draft', roomManaged: office, status: 'running' });
+  assert.match(card().textContent!, /正在拟案/);
+  assert.doesNotMatch(card().textContent!, /已验收|系统汇总|执行回报/);
+  assert.equal(workEntries([project], 'tasks')[0].managed?.accepted, false);
 });
 
 test('download resumes a short authenticated response, verifies SHA-256, and handles legacy servers without mixing versions', async () => {

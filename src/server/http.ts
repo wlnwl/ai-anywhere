@@ -14,8 +14,9 @@ type HttpContext = {
   trustProxy: boolean;
   uiLanguage: string;
   staticHandler: StaticHandler;
+  androidRelease?: ReturnType<typeof import('./android-release.js').androidReleaseHandler>;
 };
-export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins = [], previewOrigins = [] }: HttpContext) {
+export function handleHttpRequest({ request, response, trustProxy, uiLanguage, staticHandler, androidRelease, extensionOrigins, nativeOrcaOrigins = [], previewOrigins = [] }: HttpContext) {
   const workbench = /^\/workspace\/?$/.test(request.url?.split('?', 1)[0] ?? '');
   setSecurityHeaders(response, request, trustProxy, undefined, workbench ? [...nativeOrcaOrigins,...previewOrigins] : undefined);
   const method = String(request.method || 'GET').toUpperCase();
@@ -42,6 +43,10 @@ export function handleHttpRequest({ request, response, trustProxy, uiLanguage, s
       'content-length': Buffer.byteLength(body),
     });
     response.end(headOnly ? '' : body);
+    return;
+  }
+  if (pathname.startsWith('/downloads/android/') && androidRelease) {
+    void androidRelease(request, response, pathname);
     return;
   }
   if (pathname === '/config.js') {

@@ -762,3 +762,182 @@ test('no rework budget stops even a valid return, with no duplicate writer', () 
   assert.equal(c.take(8),null);
   assert.equal(c.claim(0).task.roomManaged?.verdict,'blocked');
 });
+
+test('an authorized backup can revise a failed-over draft and dispatch in the same post', () => {
+  const { c } = supervised();
+  c.agents[1].online = false;
+  const post = c.send().roomMessages![0];
+  const draft = c.claim(6);
+  assert.equal(draft.task.handover?.from, 'pc-1');
+  c.finish(draft, '初稿');
+  const review = c.claim(2);
+  c.finish(review, '退回修订\n加上验收条件');
+  assert.equal(c.take(0), null, 'the lead must wait for the revision');
+  const revision = c.claim(6);
+  assert.equal(revision.task.roomCourtRevision, true);
+  assert.equal(revision.task.handover?.from, 'pc-1');
+  assert.ok(revision.previousResults.some(content => content.includes('加上验收条件')));
+  c.finish(revision, '修订稿');
+  c.finish(c.claim(2), '准行\n已核对');
+  c.finish(c.claim(0), '@兵部 核对范围');
+  c.finish(c.claim(6), '已核对');
+  c.finish(c.claim(2), '验收通过\n已核对回执');
+  const summary = c.claim(0);
+  assert.equal(summary.task.roomManaged?.verdict, 'passed');
+  c.finish(summary, '核对完成');
+  assert.ok(c.tasks().every(t => t.roomMessageId === post.id && t.status === 'completed'));
+});
+
+test('a slow primary keeps its unclaimed read for 90s, then an authorized free backup may take it once', () => {
+  const { c } = supervised();
+  const draft = c.send().tasks[0];
+  c.board.checkManagedActivity(draft.createdAt + 89_000);
+  assert.equal(c.take(6), null);
+  c.board.checkManagedActivity(draft.createdAt + 91_000);
+  assert.equal(c.take(4), null);
+  const backup = c.claim(6);
+  assert.equal(backup.task.id, draft.id);
+  assert.match(backup.task.handover!.reason, /等待|认领/);
+  assert.equal(c.take(1), null);
+  assert.equal(c.take(8), null);
+  c.board.checkManagedActivity(draft.createdAt + 195_000);
+  assert.equal(c.take(8), null, 'heartbeat warning cannot reassign a live claim');
+  c.finish(backup, '拟案');
+  const ready = c.tasks().find(t => t.roomCourtStage === 'review')!;
+  assert.equal(ready.roomManaged?.queueIssue, undefined);
+  c.finish(c.claim(2), '准行\n通过');
+  c.finish(c.claim(0), '@工部 【改动】实施');
+  c.board.checkManagedActivity(draft.createdAt + 365_000);
+  assert.equal(c.take(6), null, 'no takeover of a queued write');
+  assert.equal(c.claim(8).task.workspaceEdits, true);
+});
+
+test('a completed dependency starts a fresh read wait window, even after a long execution', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { c } = supervised();
+  c.send();
+  const draft = c.claim(1);
+  t.mock.timers.tick(180_000);
+  c.finish(draft, '耗时的拟案');
+  c.board.checkManagedActivity();
+  const ready = c.tasks().find(t => t.roomCourtStage === 'review')!;
+  assert.equal(ready.roomManaged?.queueIssue, undefined);
+  assert.equal(c.take(6), null);
+  t.mock.timers.tick(91_000);
+  c.board.checkManagedActivity();
+  const backup = c.claim(6);
+  assert.equal(backup.task.id, ready.id);
+  assert.equal(c.take(2), null);
+});
+
+test('managed read interruptions retry with a new claim before dependent work, at most once', () => {
+  for (const result of ['collab_agy_publication_network_error', 'collab_room_no_final_reply', 'collab_managed_read_stalled']) {
+    const { c } = supervised();
+    c.send();
+    const first = c.claim(1);
+    c.finish(first, result, { status: 'failed' });
+    assert.equal(c.take(2), null, result);
+    const retry = c.claim(6);
+    assert.equal(retry.task.id, first.task.id);
+    assert.notEqual(retry.claimId, first.claimId);
+    assert.throws(() => c.finish(first, '过期回执'), /claim_mismatch/);
+    c.finish(retry, result, { status: 'failed' });
+    assert.equal(c.take(6), null);
+    assert.equal(c.take(1), null);
+    assert.equal(c.take(8), null);
+    assert.equal(c.claim(2).task.roomCourtStage, 'review');
+  }
+});
+
+test('an unreadable acceptance is corrected once without repeating work or converting explicit denials', () => {
+  for (const response of ['结果符合。', '验收通过', '需要协助\n缺少设备授权']) {
+    const c = setup();
+    c.configure(true);
+    c.send();
+    c.dispatch('@兵部 只读核对');
+    c.finish(c.claim(6), '已核对');
+    const check = c.claim(2);
+    c.finish(check, response);
+    if (!response.startsWith('需要协助')) {
+      assert.equal(c.take(0), null);
+      assert.equal(c.take(6), null);
+      const retry = c.claim(2);
+      assert.equal(retry.task.id, check.task.id);
+      assert.notEqual(retry.claimId, check.claimId);
+      assert.ok(retry.previousResults.some(content => content.includes('已核对')));
+      c.finish(retry, response === '验收通过' ? response : '验收通过\n回执符合');
+    }
+    assert.equal(c.take(2), null);
+    assert.equal(c.claim(0).task.roomManaged?.verdict, response === '结果符合。' ? 'passed' : 'blocked');
+    assert.equal(c.tasks().filter(row => row.roomManaged?.phase === 'work').length, 1);
+  }
+});
+
+test('system receipts close a verified job after a second missing summary, even across restart', t => {
+  const root = mkdtempSync(join(tmpdir(), 'aia-summary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const artifact = randomUUID();
+  const c = setup(join(root, 'board.json'), { [artifact]: { name: 'app-debug.apk', proofKind: 'apk' } });
+  c.configure(true, '/source');
+  const post = c.send(true, [], '【改动】修复缺陷，交付 Debug APK').roomMessages![0];
+  c.dispatch('@工部 【改动】修复并测试\n@兵部 检查兼容性');
+  c.change(c.claim(8), 1);
+  c.finish(c.claim(6), '通过兼容检查');
+  c.finish(c.claim(2), '退回返工\n返工：工部\n修复测试');
+  c.change(c.claim(8), 0, 'node --test', 'fixed', { artifactIds: [artifact] });
+  c.finish(c.claim(2), '验收通过\n补丁和测试记录可信');
+  const first = c.claim(0);
+  c.finish(first, 'collab_agy_publication_network_error', { status: 'failed' });
+  c.restart();
+  const retry = c.claim(0);
+  assert.equal(retry.task.id, first.task.id);
+  c.finish(retry, 'collab_room_no_final_reply', { status: 'failed' });
+  c.restart();
+  c.finish(retry, 'collab_room_no_final_reply', { status: 'failed' });
+  assert.throws(() => c.finish(retry, 'unexpected'), /not_running/);
+  const summary = c.tasks().at(-1)!;
+  assert.equal(summary.status, 'completed');
+  assert.equal(summary.roomManaged?.systemSummaryCause, 'collab_room_no_final_reply');
+  assert.equal(summary.roomMessageId, post.id);
+  assert.match(summary.result, /^系统汇总.*尚书省/);
+  assert.match(summary.result, /通过兼容检查/);
+  assert.match(summary.result, /app-debug\.apk/);
+  assert.match(summary.result, /node --test/);
+  assert.equal(c.take(8), null);
+  assert.equal(c.take(0), null);
+  assert.equal(c.tasks().filter(t => t.roomManaged?.phase === 'summary').length, 1);
+});
+
+test('system receipts never turn a rejection, cancellation, unsettled stop or permission change into completion', () => {
+  for (const fault of ['blocked', 'cancelled', 'uncertain', 'permission']) {
+    const c = setup();
+    c.configure(true, '/source');
+    c.send();
+    c.dispatch('@兵部 核实');
+    c.finish(c.claim(6), '已核实');
+    c.finish(c.claim(2), fault === 'blocked' ? '需要协助\n无授权' : '验收通过\n已核实');
+    c.finish(c.claim(0), 'collab_room_no_final_reply', { status: 'failed' });
+    const retry = c.claim(0);
+    if (fault === 'permission') c.configure(false);
+    c.finish(retry, fault === 'cancelled' ? 'cancelled' :
+      fault === 'uncertain' ? 'collab_managed_stop_unconfirmed' : 'collab_room_no_final_reply', { status: 'failed' });
+    assert.equal(c.tasks().at(-1)?.status, 'failed', fault);
+    assert.equal(c.tasks().at(-1)?.roomManaged?.systemSummaryCause, undefined);
+    assert.equal(c.take(0), null);
+  }
+});
+
+test('unconfirmed stops and explicit user interruptions cannot silently re-run the same ministry', () => {
+  for (const error of ['collab_managed_stop_unconfirmed', 'cancelled', 'interrupted', 'collaboration_human_input_required']) {
+    const { c } = supervised();
+    c.send();
+    c.dispatch('@兵部 核实');
+    c.finish(c.claim(6), error, { status: 'failed' });
+    assert.equal(c.take(8), null);
+    c.finish(c.claim(2), '退回返工\n再次核实');
+    assert.equal(c.take(6), null, error);
+    const summary = c.claim(0);
+    assert.equal(summary.task.roomManaged?.verdict, 'blocked');
+    assert.equal(summary.task.roomManaged?.recovery, 'manual');
+  }
+});

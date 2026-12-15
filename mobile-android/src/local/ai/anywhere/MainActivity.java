@@ -108,7 +108,7 @@ public class MainActivity extends Activity {
    NativeCheckins.restore(this);
    MiniAppRecordScheduler.restore(this);
    QuietPeriod.restore(this);
-   appUpdates = new AppUpdates(this);
+   appUpdates = new AppUpdates(this, () -> relayOrigin(server), () -> phoneShellAccount);
    accounts = new AccountUi(this, popupUi, (action, payload) -> {
      if (!ready) throw new IllegalStateException("computer_not_connected");
      return call(action, payload);

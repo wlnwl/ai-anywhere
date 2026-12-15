@@ -358,6 +358,12 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.match(receipt(), /等待自动恢复/);
     assert.match(element('.room-thread').textContent!, /连接中断，等待自动恢复/);
     createdTeam.tasks.at(-1)!.status = 'completed';
+    const artifact = { id: 'old', createdAt: 10, name: 'old.apk', size: 8, sha256: 'a'.repeat(64), projectId: createdTeam.id };
+    createdTeam.tasks.at(-1)!.publicationArtifacts = [artifact];
+    createdTeam.tasks.at(-1)!.result = 'Task finished without a final message.';
+    await open(true);
+    assert.match(receipt(), /执行回报 0\/1.*未完成 1/);
+    createdTeam.tasks.at(-1)!.result = '已完成构建';
     createdTeam.tasks.push({ ...managedTask, id: 'verify', roomManaged: { phase: 'acceptance', attempt: 1 },
       roomSummaryTaskIds: ['build'], instructions: 'internal-check-prompt' });
     await open(true);
@@ -374,11 +380,14 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.match(element('.room-thread').textContent!, /退回返工 · 缺少安装记录/);
     assert.doesNotMatch(element('.room-thread').textContent!, /声称已完成/);
     createdTeam.tasks.at(-1)!.status = 'completed';
+    createdTeam.tasks.at(-1)!.result = '复测完成';
+    createdTeam.tasks.at(-1)!.publicationArtifacts = [{ ...artifact, id: 'new', name: 'latest.apk' }];
     createdTeam.tasks.push({ ...managedTask, id: 'recheck', status: 'completed',
       roomManaged: { phase: 'acceptance', attempt: 2, verdict: 'blocked', reason: '设备离线' } });
     await open(true);
     assert.match(element('.room-thread .collab-error').textContent!, /托管受阻 · 设备离线/);
     assert.doesNotMatch(receipt(), /已验收并汇总/);
+    assert.equal(document.querySelector('.managed-delivery'), null);
     createdTeam.tasks.at(-1)!.roomManaged = { phase: 'acceptance', attempt: 2, verdict: 'passed' };
     createdTeam.tasks.push({ ...task, roomCourtRun: 2, roomReturnForTaskId: 'dispatch2', roomSummaryTaskIds: ['redo', 'recheck'],
       id: 'summary', status: 'completed', roomManaged: { phase: 'summary', attempt: 2, verdict: 'passed' }, result: '新版已完成' });
@@ -386,6 +395,21 @@ test('create coordinator and Three Departments rooms from the workbench, bind bo
     assert.equal(document.querySelectorAll('.room-thread').length, 1);
     assert.match(receipt(), /已验收并汇总/);
     assert.match(element('.room-thread').textContent!, /新版已完成/);
+    assert.match(element('.managed-delivery').textContent!, /latest\.apk/);
+    assert.doesNotMatch(element('.managed-delivery').textContent!, /old\.apk/);
+    assert.match(element('.managed-previous').textContent!, /old\.apk/);
+    assert.equal(element('.managed-previous').hasAttribute('open'), false);
+    assert.equal(document.querySelectorAll('.room-thread .room-attachment-item').length, 2);
+    const jump = element<HTMLElement>('.managed-progress');
+    let reachedCard = false;
+    jump.scrollIntoView = () => { reachedCard = true; };
+    await click('.managed-jump');
+    assert.equal(reachedCard, true);
+    createdTeam.tasks.at(-1)!.roomManaged!.systemSummaryCause = 'collab_room_no_final_reply';
+    await open(true);
+    assert.match(receipt(), /已验收 · 系统汇总/);
+    assert.equal([...document.querySelectorAll('.room-thread .room-response .room-byline strong')].at(-1)?.textContent, '系统');
+    assert.doesNotMatch(element('.room-thread').textContent!, /collab_room_no_final_reply/);
     address.search = '?project=court&section=settings';
     await open(true);
     await toggle(false);

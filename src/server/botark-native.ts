@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { json } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isBotArkPlatform } from '../shared/agent-providers.js';
 import type { BotArkBot } from './botark-pairing.js';
 
@@ -70,16 +71,34 @@ async function callNative(node: BotArkNode, path: string, fetcher: typeof fetch 
   if (token.length < 32 || /[^!-~]/.test(token)) throw new Error('botark_cloud_config_invalid');
   const endpoint = new URL(path, url);
   const headers = { authorization: 'Bearer ' + token, ...(turn && { 'content-type': 'application/json' }) };
+  const body = turn && JSON.stringify(turn);
+  // The native host can start listening before its renderer publishes accounts.
+  // Retry only before TCP connected or when that host explicitly rejected admission.
+  const warmup = path === '/v1/turns' ? [500, 1500, 4000] : [];
   let response: NativeResponse;
-  let raw: unknown;
+  let packet: Record<string, unknown> | null;
   try {
-    response = turn && !fetcher
-      ? await postNativeTurn(endpoint, headers, JSON.stringify(turn), signal)
-      : await (fetcher ?? fetch)(endpoint.href, {
-        method: turn ? 'POST' : 'GET', headers, ...(turn && { body: JSON.stringify(turn) }), signal, redirect: 'error',
-      });
-    raw = await response.json().catch(() => null);
-    signal.throwIfAborted();
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const wait = warmup[attempt];
+      try {
+        response = body && !fetcher
+          ? await postNativeTurn(endpoint, headers, body, signal)
+          : await (fetcher ?? fetch)(endpoint.href, {
+            method: body ? 'POST' : 'GET', headers, body, signal, redirect: 'error',
+          });
+      } catch (error) {
+        const connection = error as NodeJS.ErrnoException;
+        if (!wait || fetcher || connection?.syscall !== 'connect' || connection.code !== 'ECONNREFUSED') throw error;
+        await delay(wait, undefined, { signal });
+        continue;
+      }
+      const raw: unknown = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      packet = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+      if (!wait || response.status !== 503 || packet?.error !== 'botark_native_not_ready') break;
+      await delay(wait, undefined, { signal });
+    }
   } catch (error) {
     if (turn && path === '/v1/turns') {
       const reason = signal.aborted ? signal.reason : error;
@@ -91,7 +110,6 @@ async function callNative(node: BotArkNode, path: string, fetcher: typeof fetch 
     signal.throwIfAborted();
     throw new Error('botark_cloud_unreachable');
   }
-  const packet = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
   if (!response.ok) {
     const code = packet?.error;
     throw new Error(typeof code === 'string' && /^botark_[a-z0-9_]{1,96}$/.test(code) ? code : 'botark_cloud_http_' + response.status);

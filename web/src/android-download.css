@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root {
   color-scheme: dark;
   --bg: #101318;
@@ -42,6 +43,11 @@ h1 { margin: 22px 0 10px; font-size: clamp(2.2rem, 5.2vw, 3.55rem); letter-spaci
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 26px; }
 .download-button { border-radius: 11px; padding: 11px 21px; color: var(--ink); background: var(--action); font-weight: 700; }
 .download-button:hover { filter: brightness(1.08); }
+#version-info { margin: 14px 0 0; font-size: .95rem; font-weight: 600; }
+#release-checksum { color: var(--muted); margin: 10px 0 0; font-size: .8125rem; }
+#release-checksum summary { cursor: pointer; width: fit-content; }
+#release-checksum code { display: block; margin-top: 6px; overflow-wrap: anywhere; user-select: all; }
+.release-copy { min-width: 0; }
 .requirements { margin: 10px 0 0; font-size: .8125rem; color: var(--muted); }
 figure {
   flex: none; margin: 0; padding: 17px; text-align: center;

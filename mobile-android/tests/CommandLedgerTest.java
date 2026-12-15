@@ -28,7 +28,87 @@ public final class CommandLedgerTest {
             .put("roomMessages", new JSONArray().put(new JSONObject().put("id", "post").put("text", "目标")))
             .put("tasks", new JSONArray(Arrays.asList(tasks)));
     }
+
+    private static void managedPost() throws Exception {
+        JSONObject post = new JSONObject().put("id", "post").put("text", "编译并交付测试包");
+        JSONObject old = stage("old", 1, "summary", 1, "completed");
+        old.getJSONObject("roomManaged").put("verdict", "passed");
+        JSONObject draft = stage("draft", 2, "office", 1, "queued").put("roomCourtStage", "draft").put("createdAt", 10_000);
+        JSONObject review = stage("review", 2, "office", 1, "queued").put("roomCourtStage", "review");
+        JSONObject dispatch = stage("dispatch", 2, "office", 1, "queued").put("roomCourtStage", "dispatch");
+        JSONObject project = project("demo", old, draft, review, dispatch);
+        List<JSONObject> thread = CommandLedger.rows(project, "tasks");
+        CommandLedger.Run next = CommandLedger.roomRun(project, post, thread, 0);
+        check(next.stage == 1 && next.detail.contains("拟案") && !next.canDeliver());
+        check(next.progressAt == 0 && next.elapsed(80_000).equals("1 分钟"));
+        check(!CommandLedger.roomRun(project, post, thread, 1).canDeliver());
+        check(CommandLedger.roomRun(project, post, thread, 3) == null);
+        check(CommandLedger.roomRun(project, post, Arrays.asList(new JSONObject()), 0) == null);
+        draft.put("status", "completed").put("updatedAt", 11_000);
+        check(CommandLedger.roomRun(project, post, thread, 0).stage == 2);
+        review.put("status", "completed").put("updatedAt", 12_000);
+        check(CommandLedger.roomRun(project, post, thread, 0).stage == 3);
+        dispatch.put("status", "completed").put("updatedAt", 13_000);
+        JSONObject accepted = stage("kept", 2, "work", 1, "completed").put("updatedAt", 14_000)
+                .put("result", "检查通过").put("publicationArtifacts", new JSONArray().put(new JSONObject().put("name", "checks.txt")));
+        JSONObject dropped = stage("old-worker", 2, "work", 1, "completed").put("updatedAt", 59_000)
+                .put("result", "旧回执").put("publicationArtifacts", new JSONArray().put(new JSONObject().put("name", "old.apk")));
+        JSONObject build = stage("new-worker", 2, "work", 2, "running").put("updatedAt", 99_000)
+                .put("roomAgentName", "工部").put("roomProgress", new JSONObject().put("events",
+                        new JSONArray().put(new JSONObject().put("kind", "tool").put("at", 15_000))));
+        JSONObject pulse = new JSONObject().put("stage", "build").put("progressAt", 16_000).put("heartbeatAt", 97_000);
+        JSONObject mode = build.getJSONObject("roomManaged").put("activity", pulse);
+        JSONObject check = stage("acceptance", 2, "acceptance", 2, "queued");
+        JSONObject summary = stage("summary", 2, "summary", 2, "queued").put("roomAgentName", "尚书省");
+        summary.getJSONObject("roomManaged").put("retainedWorkIds", new JSONArray().put("kept"));
+        thread.addAll(Arrays.asList(accepted, dropped, build, check, summary));
+        CommandLedger.Run live = CommandLedger.roomRun(project, post, thread, 0);
+        check(live.progress().equals("阶段 4/6 · 已回报 1/2 · 待回报 1"));
+        check(live.detail.contains("正在编译") && live.detail.contains("返工"));
+        check(live.progressAt == 16_000 && live.elapsed(100_000).equals("1 分钟"));
+        check(!live.canDeliver() && live.outputs.contains(accepted) && !live.outputs.contains(dropped));
+        pulse.put("heartbeatAt", 110_000);
+        check(CommandLedger.roomRun(project, post, thread, 0).progressAt == 16_000);
+        mode.remove("activity");
+        check(CommandLedger.roomRun(project, post, thread, 0).progressAt == 15_000);
+        build.put("approval", new JSONObject().put("decision", JSONObject.NULL));
+        check(CommandLedger.roomRun(project, post, thread, 0).detail.contains("等待工具审批"));
+        build.remove("approval");
+        mode.put("reconnectingAt", 20_000);
+        check(CommandLedger.roomRun(project, post, thread, 0).detail.contains("核对执行结果"));
+        mode.remove("reconnectingAt");
+        mode.put("queueIssue", "capacity");
+        check(CommandLedger.roomRun(project, post, thread, 0).detail.contains("等待并行名额"));
+        mode.remove("queueIssue");
+        build.put("status", "failed").put("result", "collab_managed_read_stalled");
+        check(CommandLedger.roomRun(project, post, thread, 0).progress().contains("缺回执 1"));
+        check(CommandLedger.resultText(build).contains("只读任务"));
+        build.put("result", "collab_managed_stop_unconfirmed");
+        check(CommandLedger.resultText(build).contains("执行现场"));
+        build.put("status", "completed").put("result", "Task finished without a final message.");
+        check(CommandLedger.roomRun(project, post, thread, 0).progress().contains("缺回执 1"));
+        build.put("result", "完成").put("publicationArtifacts", new JSONArray().put(new JSONObject().put("name", "new.apk")))
+                .put("worktreePatchHash", "abc");
+        CommandLedger.Run inspecting = CommandLedger.roomRun(project, post, thread, 0);
+        check(inspecting.stage == 5 && inspecting.progress().contains("已回报 2/2") && !inspecting.canDeliver());
+        check.put("status", "completed");
+        summary.getJSONObject("roomManaged").put("verdict", "passed");
+        check(!CommandLedger.roomRun(project, post, thread, 0).canDeliver());
+        summary.put("status", "completed").put("updatedAt", 130_000).put("result", "已验收");
+        summary.getJSONObject("roomManaged").put("systemSummaryCause", "no_final_reply");
+        CommandLedger.Run done = CommandLedger.roomRun(project, post, thread, 0);
+        check(done.stage == 6 && done.canDeliver() && done.latest && done.files == 2 && done.patches == 1);
+        String delivery = done.report(true);
+        check(done.detail.contains("系统汇总") && !delivery.contains("尚书省") && !delivery.contains("no_final_reply"));
+        check(delivery.contains("new.apk") && delivery.contains("checks.txt") && !delivery.contains("old.apk"));
+        check(done.report(false).contains("old.apk") && !delivery.contains("旧回执"));
+        check(done.elapsed(500_000).equals("2 分钟") && done.progressAt == 130_000);
+        check(done.matches("new.apk") && !done.matches("old.apk"));
+        summary.getJSONObject("roomManaged").put("verdict", "blocked");
+        check(!CommandLedger.roomRun(project, post, thread, 0).canDeliver());
+    }
     public static void main(String[] args) throws Exception {
+        managedPost();
         JSONObject failedReply = new JSONObject().put("status", "failed");
         JSONObject dispatchTurn = stage("q", 2, "work", 1, "running");
         dispatchTurn.getJSONObject("roomManaged").put("reconnectingAt", 50);
@@ -86,11 +166,11 @@ public final class CommandLedgerTest {
         check(latest.latestAccepted && latest.latest && latest.round==2 && latest.state.equals(CommandLedger.DONE));
         check(latest.outputs.size()==3 && latest.outputs.contains(retained) && !latest.outputs.contains(bad));
         check(latest.matches("proof.apk") && latest.matches("team a") && !latest.matches("team b"));
-        check(latest.report().contains("已替换"));
+        check(latest.report(false).contains("已替换"));
         check(latest.replaced.contains(bad) && latest.retained.contains("report"));
-        check(latest.checklist.size() == 1 && latest.report().contains("交付 APK"));
+        check(latest.checklist.size() == 1 && latest.report(false).contains("交付 APK"));
         check(latest.files==1 && latest.tests==1 && latest.failedTests==0 && latest.patches==1);
-        check(latest.report().contains("node --test") && latest.report().contains("Proof.APK"));
+        check(latest.report(false).contains("node --test") && latest.report(false).contains("Proof.APK"));
         check(!runs.get(1).latest && runs.get(1).state.equals(CommandLedger.BLOCKED));
         check(runs.get(2).latest && runs.get(2).state.equals(CommandLedger.ACTION));
         check(CommandLedger.continuable(latest.steps)==dispatch);

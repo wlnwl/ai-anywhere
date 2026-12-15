@@ -1,3 +1,4 @@
+import { androidReleaseHandler } from './android-release.js';
 import { DirectActivity } from './direct-activity.js';
 import { workspacePreviewOrigins } from './http.js';
 import { pairBotArk, refreshBotArk, type BotArkPairing } from './botark-pairing.js';
@@ -152,6 +153,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     );
   const deviceRegistry = options.deviceRegistry || new DeviceRegistry(configuredRegistryPath);
   const registryPath = deviceRegistry.filePath;
+  const androidRelease = androidReleaseHandler(registryPath);
   const nativeOrca = loadNativeOrcaWorkspaces(registryPath);
   const previewOrigins = workspacePreviewOrigins(process.env.BRIDGE_WORKSPACE_PREVIEW_ORIGINS);
   const nativeOrcaOrigins = [...new Set(nativeOrca.map(runtime => runtime.url.origin))];
@@ -206,7 +208,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     notifyCollaborators();
   }
   for (const id of board.runningManagedClaims()) holdManagedClaim(id);
-  function agentCatalog(projectId?: string, includeReusableWorkspace = false) {
+  function agentCatalog(projectId?: string, includeReusableWorkspace = false, showLastSeen = false) {
     const native = deviceRegistry.listApproved().flatMap(device => {
       if (device.role !== 'connector' || !device.routeDeviceId) return [];
       const id = device.routeDeviceId;
@@ -220,7 +222,8 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
       const aliases = new Set(settings ? [settings.runtime] : []);
       if (settings?.runtime === 'antigravity') aliases.add('agy');
       if (name.includes(' · ')) aliases.add(name.split(' · ')[0]);
-      return [{ id, name, ...(includeReusableWorkspace && { reusableWorkspace: workspaces[0] ?? null }), ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
+      const lastSeenAt = showLastSeen && !socket && deviceActivity.connectorLastSeen(device.id);
+      return [{ id, name, ...(lastSeenAt && { lastSeenAt }), ...(includeReusableWorkspace && { reusableWorkspace: workspaces[0] ?? null }), ...(binding && settings?.botHost && { host: settings.botHost }), ...(settings?.botModels && { botModels: settings.botModels }), aliases: [...aliases], runtime: settings?.runtime ?? '', webSearch: settings?.webSearch === true,
         online: !!socket, managedControl: settings?.managedControl === true, publicationRead: settings?.publicationRead === true, publicationWrite: settings?.publicationWrite === true,
         publicationDelivery: settings?.publicationDelivery === true,
         ...(baseline?.head && { publicationBaseline: baseline.head }), ...(baseline?.blocker && { publicationBlocker: baseline.blocker }),
@@ -277,17 +280,13 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   const healthStop = new AbortController();
   let healthTimer: NodeJS.Timeout | undefined;
   let managedTimer: NodeJS.Timeout | undefined;
-  const nextProbe = new Map<string, number>();
   // A read-only check must not turn an incoming direct message into a failed, busy turn.
   const probing = new Set<string>();
   async function checkChannel(id: string) {
     if (!channels || channelBusy(id) || probing.has(id) || probing.size >= 4) throw new Error('agent_channel_busy');
     probing.add(id);
     try {
-      const check = await channels.probe(id, AbortSignal.any([healthStop.signal, AbortSignal.timeout(15_000)]));
-      const wait = check.state === 'healthy' ? 15 * 60_000 : check.state === 'expiring' ? 2 * 60_000 : 5 * 60_000;
-      nextProbe.set(id, Date.now() + wait);
-      return check;
+      return await channels.probe(id, AbortSignal.any([healthStop.signal, AbortSignal.timeout(15_000)]));
     } finally {
       probing.delete(id);
     }
@@ -296,18 +295,27 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
   async function checkIdleChannel() {
     if (!channels || shuttingDown || testingChannels.size || probing.size) return;
     const now = Date.now();
-    const channel = channels.list().find(c => c.botArkMode === 'cloud' && c.enabled && !channelBusy(c.id) &&
-      now >= (nextProbe.get(c.id) ?? 0) && !channels.health.read(c.id).blockedUntil);
-    if (!channel) return;
-    nextProbe.set(channel.id, now + 15 * 60_000);
-    const before = channels.health.read(channel.id).state;
+    // Oldest due first so a reconnecting account cannot starve later entries.
+    let id: string | undefined;
+    let earliest = Infinity;
+    for (const channel of channels.list()) {
+      if (channel.botArkMode !== 'cloud' || !channel.enabled || channelBusy(channel.id)) continue;
+      const due = channels.health.nextProbeAt(channel.id);
+      if (due <= now && due < earliest) {
+        id = channel.id;
+        earliest = due;
+      }
+    }
+    if (!id) return;
+    const before = channels.health.read(id);
     try {
-      const after = await checkChannel(channel.id);
-      if (!shuttingDown && after.state !== before) notifyCollaborators();
+      const after = await checkChannel(id);
+      if (!shuttingDown && (after.state !== before.state || after.blockedUntil !== before.blockedUntil)) notifyCollaborators();
     } catch (error) {
       // A warm-up can still report busy until the account list catches up.
       // A legacy host stays on the long interval. Neither case sends a chat.
-      if (error instanceof Error && error.message === 'agent_channel_busy') nextProbe.set(channel.id, Date.now() + 90_000);
+      const busy = error instanceof Error && error.message === 'agent_channel_busy';
+      channels.health.postponeProbe(id, busy ? 90_000 : 15 * 60_000);
     }
   }
   function channelBusy(id: string) {
@@ -442,7 +450,7 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
     }
     if (request.url?.startsWith('/api/room-attachments/') && await roomAttachments.handle(request, response)) return;
     handleHttpRequest({
-      request, response, trustProxy, uiLanguage, staticHandler, extensionOrigins, nativeOrcaOrigins, previewOrigins,
+      request, response, trustProxy, uiLanguage, staticHandler, androidRelease, extensionOrigins, nativeOrcaOrigins, previewOrigins,
     });
   });
   const webSocketServer = new WebSocketServer({
@@ -755,8 +763,10 @@ export function createBridgeServer(options: BridgeServerOptions = {}) {
                     return [{ deviceId, name: device.label || deviceId, online, ...counts }];
                   }) : undefined;
               data = { ...directory, ...(directDevices && { directDevices }), nativeWorkspace, canApproveRoomTools, canContinueCourt: canApproveRoomTools, coordinatorRoomTemplate: true, threeProvincesRoomTemplate: true, viewerId: meta.account?.accountId ?? meta.device.id, replyOptions: board.replyOptions(directory.projects, meta.account?.accountId ?? meta.device.id, canApproveRoomTools),
-                agentCatalog: agentCatalog(projectId, true),
+                agentCatalog: agentCatalog(projectId, true, canApproveRoomTools),
                 agentHealth: channels?.list().map(c => ({ ...channels.health.read(c.id),
+                  ...(c.enabled && c.botArkMode === 'cloud' && channels.health.nextProbeAt(c.id) > Date.now() &&
+                    { nextProbeAt: channels.health.nextProbeAt(c.id) }),
                   probe: channels.canProbe(c), ...(!c.enabled ? { state: 'disabled' } : channelBusy(c.id) ? { state: 'busy' } : {}) })),
                 botArkMode: botArkMode(), botArkNodes: botArkNodes(), ...(channels ? { channels: channels.list(), canManageChannels: meta.account?.role === 'owner' } : {}) };
             } else if (typeof action === 'string' && action.startsWith('agent.')) {

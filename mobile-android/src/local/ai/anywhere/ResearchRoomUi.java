@@ -1024,7 +1024,22 @@ final class ResearchRoomUi {
         }
         invited.remove("");
         answers.remove("");
-        if (!invited.isEmpty()) {
+        CommandLedger.Run run = court ? CommandLedger.roomRun(project, message, thread, focusRound) : null;
+        if (run != null) {
+            LinearLayout progress = column();
+            progress.setPadding(0, dp(8), 0, 0);
+            activity.taskCenter.addProgress(progress, colors, run);
+            if (!run.reason.isEmpty()) {
+                TextView reason = bodyText();
+                reason.setText(run.reason);
+                reason.setTextSize(13);
+                reason.setMaxLines(3);
+                reason.setEllipsize(TextUtils.TruncateAt.END);
+                reason.setTextColor(colors.muted);
+                progress.addView(reason);
+            }
+            card.addView(progress);
+        } else if (!invited.isEmpty()) {
             TextView receipt = new TextView(activity);
             receipt.setText("已回复 " + Collections.frequency(answers.values(), true) + "/" + invited.size());
             receipt.setTextColor(colors.muted);
@@ -1035,7 +1050,8 @@ final class ResearchRoomUi {
         if (own) {
             long receivedAt = message.optLong("receivedAt");
             MessageReceipt.append(card, "", receivedAt > 0,
-                    receivedAt > 0 ? receivedAt : message.optLong("createdAt"), colors.muted, CommandLedger.roomPhase(thread));
+                    receivedAt > 0 ? receivedAt : message.optLong("createdAt"), colors.muted,
+                    CommandLedger.roomPhase(run == null ? thread : run.steps));
         }
 
         int inset = dp(36);
@@ -1063,6 +1079,7 @@ final class ResearchRoomUi {
                 threadView.addView(link);
             }
         }
+        if (run != null && run.canDeliver()) addDeliveries(threadView, run);
         if (court && directory.optBoolean("canContinueCourt") && !message.has("publicationId") &&
                 (focusRound == 0 || focusRound == newestRound)) {
             JSONObject dispatch = CommandLedger.continuable(thread);
@@ -1078,6 +1095,58 @@ final class ResearchRoomUi {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(10);
         transcript.addView(threadView, lp);
+    }
+
+    private void addDeliveries(LinearLayout threadView, CommandLedger.Run run) {
+        ResultExports exports = activity.taskCenter.exports;
+        String projectId = run.project.optString("id");
+        LinearLayout panel = column();
+        panel.setBackground(ChatSurfaceUi.rounded(activity, colors.panelSurface, colors.rim, DesignTokens.RADIUS_PANEL));
+        panel.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout title = row();
+        TextView name = new TextView(activity);
+        name.setText("第 " + run.round + " 轮 · 验收通过");
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextColor(colors.text);
+        title.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(ChatSurfaceUi.pillButton(activity, colors, "导出报告", false, true, () -> exports.report(run, true)));
+        panel.addView(title);
+        if (run.tests > 0) {
+            TextView passed = new TextView(activity);
+            passed.setText("测试通过 " + (run.tests - run.failedTests) + "/" + run.tests);
+            passed.setTextSize(12);
+            passed.setTextColor(colors.muted);
+            panel.addView(passed);
+        }
+        for (JSONObject task : run.outputs) {
+            if (!"work".equals(task.optJSONObject("roomManaged").optString("phase")) || !"completed".equals(task.optString("status"))) continue;
+            for (JSONObject file : rows(task, "publicationArtifacts")) {
+                String filename = file.optString("name");
+                String size = android.text.format.Formatter.formatShortFileSize(activity, file.optLong("size"));
+                LinearLayout line = row();
+                line.setPadding(0, dp(6), 0, 0);
+                Button download = ChatSurfaceUi.pillButton(activity, colors, "下载 " + filename + " · " + size, false, false,
+                        () -> exports.request(origin, account, projectId, task, file));
+                download.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                line.addView(download, new LinearLayout.LayoutParams(0, -2, 1));
+                if (ResultExports.isApk(filename) && "apk".equals(file.optString("proofKind"))) {
+                    LinearLayout.LayoutParams install = new LinearLayout.LayoutParams(-2, -2);
+                    install.setMarginStart(dp(6));
+                    line.addView(ChatSurfaceUi.pillButton(activity, colors, "安装 APK", false, true,
+                            () -> exports.request(origin, account, projectId, task, file, true)), install);
+                }
+                panel.addView(line);
+            }
+            if (!task.optString("worktreePatchHash").isEmpty()) {
+                LinearLayout.LayoutParams patch = new LinearLayout.LayoutParams(-1, -2);
+                patch.topMargin = dp(6);
+                panel.addView(ChatSurfaceUi.pillButton(activity, colors, "下载 Git 补丁", false, false,
+                        () -> exports.request(origin, account, projectId, task, null)), patch);
+            }
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(10);
+        threadView.addView(panel, lp);
     }
 
     private void retryReply(JSONObject task, Set<String> invited, boolean check) {
@@ -1139,6 +1208,7 @@ final class ResearchRoomUi {
     }
 
     private String replyName(JSONObject task) {
+        if (CommandLedger.systemSummary(task)) return "系统汇总";
         return ResearchProjectProvisioner.replyName(project, task, channelName(task.optString("targetDeviceId")));
     }
 
@@ -1244,7 +1314,7 @@ final class ResearchRoomUi {
             retried.setTextColor(ReplyColors.readable(colors.muted, fill));
             content.addView(retried);
         }
-        String result = task.optString("result");
+        String result = CommandLedger.resultText(task);
         if (waitingForTool) {
             addToolApproval(content, task, approval, fill);
         } else if (failed) {

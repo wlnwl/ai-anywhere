@@ -9,6 +9,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { CollaborationWorker, type CollaborationRuntime } from '../src/connector/collaboration-worker.js';
+import { ManagedActivity } from '../src/connector/managed-activity.js';
 import { createBridgeServer } from '../src/server/server.js';
 import { createConnectorAuthProof } from '../src/shared/auth.js';
 import { createDeviceAuthProof, createDeviceIdentity } from '../src/shared/device-auth.js';
@@ -234,3 +235,89 @@ test('a rejected rebind stops a running local turn without publishing or request
   assert.ok(runtime.closed && runtime.stopped);
   assert.deepEqual(actions.filter(action => action !== 'collab.roomMilestone'), ['collab.claim', 'collab.resumeManaged']);
 });
+
+test('managed read timeout requires two quiet windows and never interrupts tools, approvals or live progress', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const step = 4 * 60_000;
+  const task = new ManagedActivity(async () => {});
+  const signal = task.watchRead(new AbortController().signal);
+  t.mock.timers.tick(step);
+  assert.equal(signal.aborted, false);
+  task.publicSummary('检查中');
+  t.mock.timers.tick(step);
+  assert.equal(signal.aborted, false);
+  task.updateProgress({ changedFiles: 2 });
+  task.mark('reply');
+  t.mock.timers.tick(step);
+  assert.equal(signal.aborted, false);
+  task.tool('test');
+  t.mock.timers.tick(3 * step);
+  task.mark('reply');
+  t.mock.timers.tick(3 * step);
+  assert.equal(signal.aborted, false, 'writing a message does not release a running tool');
+  task.toolDone();
+  t.mock.timers.tick(step);
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(step);
+  assert.equal(signal.aborted, true);
+  task.close();
+  const approval = new ManagedActivity(async () => {});
+  const waiting = approval.watchRead(new AbortController().signal);
+  approval.deny();
+  t.mock.timers.tick(3 * step);
+  assert.equal(waiting.aborted, false);
+  approval.close();
+});
+
+test('an AGY first-response guard respects opaque tool activity and the round deadline', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const round = new AbortController();
+  const task = new ManagedActivity(async () => {});
+  const signal = task.watchRead(round.signal, true);
+  task.mark('reply');
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal(signal.aborted, false, 'AGY reported activity and may now be busy with a tool');
+  round.abort();
+  assert.ok(signal.aborted);
+  assert.equal(task.stalledRead, false, 'round deadline is not a retry signal');
+  task.close();
+});
+
+for (const confirmed of [true, false]) {
+  test('a silent managed read reports a ' + (confirmed ? 'confirmed stop' : 'manual check without stop confirmation'), { timeout: 10_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'aia-quiet-read-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const runtime = new class extends Runtime {
+      async closeForHandoff() { await this.close(); return confirmed; }
+    }();
+    const assignment = {
+      projectId: 'project', projectName: 'Test', workspace: root, context: '', previousResults: [], files: [],
+      claimId: 'claim', managedControl: { remainingMs: 720_000, preserveWork: false },
+      task: { id: 'read', roomMessageId: 'post', targetDeviceId: 'test', instructions: 'Read', workspaceEdits: false,
+        worktreeMode: 'off', roomManaged: { phase: 'office', attempt: 1 } },
+    };
+    let receipt: BridgeFrame | undefined;
+    const worker: CollaborationWorker = new CollaborationWorker({
+      runtimeName: 'codex', isBusy: () => false, allowedRoots: [root], collaborationRoots: [root], createRuntime: () => runtime,
+      send(frame) {
+        queueMicrotask(() => {
+          worker.accept({ type: 'relay.response', ok: true, requestId: frame.requestId,
+            data: frame.action === 'collab.claim' ? { assignment } : { ok: true } });
+          if (frame.action === 'collab.finish') { receipt = frame.payload; worker.close(); }
+        });
+        return true;
+      },
+    });
+    t.after(() => worker.close());
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+    const pending = worker.run();
+    await once(runtime, 'started');
+    t.mock.timers.tick(8 * 60_000);
+    await pending;
+    assert.equal(runtime.stopped, true);
+    assert.equal(runtime.closed, true);
+    assert.equal(receipt?.status, 'failed');
+    assert.equal(receipt?.result, confirmed ? 'collab_managed_read_stalled' : 'collab_managed_stop_unconfirmed');
+    assert.equal(receipt?.writerStopped, undefined);
+  });
+}

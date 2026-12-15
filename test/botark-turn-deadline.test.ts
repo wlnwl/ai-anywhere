@@ -41,8 +41,97 @@ async function nativeFixture(t: TestContext, handle: RequestListener) {
   const dot = channels.importBotArk('cloud', {
     id: 'fixture-bot', accountId: 'fixture-account', platform: 'dot', name: 'Dot', accountName: 'Fixture', status: 'online',
   });
-  return { channels, dot, directory, token };
+  return { channels, dot, directory, token, server };
 }
+
+test('a cold native host can recover the same unsent Dot turn without changing the selected account', async t => {
+  const requests: unknown[] = [];
+  let sent = 0;
+  const { channels, dot } = await nativeFixture(t, async (req, res) => {
+    requests.push(await json(req));
+    if (requests.length === 1) {
+      res.writeHead(503);
+      res.end(JSON.stringify({ error: 'botark_native_not_ready' }));
+      return;
+    }
+    sent++;
+    res.end(JSON.stringify({ text: 'ready' }));
+  });
+  assert.equal(await channels.runDirect(dot.id, 'hello', 'stable', AbortSignal.timeout(5000)), 'ready');
+  assert.equal(sent, 1);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], { platform: 'dot', accountId: 'fixture-account', botId: dot.model, text: 'hello', requestId: 'stable' });
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(channels.health.read(dot.id).failures, 0);
+});
+
+test('an initially refused connection can recover before sending one Muse request', async t => {
+  let sent = 0;
+  const { channels, server } = await nativeFixture(t, async (req, res) => {
+    sent++;
+    assert.deepEqual(await json(req), { platform: 'meta-muse', accountId: 'muse-account', botId: 'muse-bot', text: 'hello', requestId: 'stable' });
+    res.end(JSON.stringify({ text: 'ready' }));
+  });
+  const muse = channels.importBotArk('cloud', {
+    id: 'muse-bot', accountId: 'muse-account', platform: 'meta-muse', name: 'Muse', accountName: 'Muse', status: 'online',
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  const start = setTimeout(() => server.listen(address.port, '127.0.0.1'), 100);
+  t.after(() => clearTimeout(start));
+  assert.equal(await channels.runDirect(muse.id, 'hello', 'stable', AbortSignal.timeout(6500)), 'ready');
+  assert.equal(sent, 1);
+});
+
+test('a broken response, login error, busy host or ambiguous 503 never replays a native POST', async t => {
+  let requests = 0;
+  const { channels, dot } = await nativeFixture(t, async (req, res) => {
+    requests++;
+    const { requestId } = await json(req) as { requestId: string };
+    if (requestId === 'reset') return res.destroy();
+    if (requestId === 'invalid') return res.end('{}');
+    res.writeHead(requestId === 'botark_native_unavailable' ? 503 : 409);
+    res.end(JSON.stringify({ error: requestId }));
+  });
+  for (const [index, code] of ['reset', 'invalid', 'botark_native_busy', 'botark_native_login_required',
+    'botark_native_account_changed', 'botark_native_unavailable', 'botark_native_not_ready'].entries()) {
+    channels.health.forget(dot.id);
+    await assert.rejects(channels.runDirect(dot.id, 'hello', code, AbortSignal.timeout(5000)), {
+      message: code === 'reset' ? 'botark_cloud_unreachable' : code === 'invalid' ? 'botark_cloud_invalid_response' : code,
+    });
+    assert.equal(requests, index + 1);
+    if (code === 'invalid') assert.equal(channels.health.read(dot.id).state, 'uncertain');
+  }
+});
+
+test('cancelling an unsent native turn during warm-up interrupts the wait without retrying it', async t => {
+  let requests = 0;
+  const abort = new AbortController();
+  const { channels, dot } = await nativeFixture(t, (req, res) => {
+    requests++;
+    req.resume();
+    res.writeHead(503);
+    res.end(JSON.stringify({ error: 'botark_native_not_ready' }));
+    setTimeout(() => abort.abort(), 50);
+  });
+  await assert.rejects(channels.runDirect(dot.id, 'hello', 'cancel', abort.signal), /botark_native_turn_aborted/);
+  assert.equal(requests, 1);
+});
+
+test('a native host that stays uninitialized exhausts its retry budget and records a single failed turn', async t => {
+  let attempts = 0;
+  const { channels, dot } = await nativeFixture(t, (req, res) => {
+    attempts++;
+    req.resume();
+    res.writeHead(503);
+    res.end(JSON.stringify({ error: 'botark_native_not_ready' }));
+  });
+  await assert.rejects(channels.runDirect(dot.id, 'hello', 'cold', AbortSignal.timeout(20_000)), /botark_native_not_ready/);
+  assert.equal(attempts, 4);
+  assert.equal(channels.health.read(dot.id).failures, 1);
+  assert.equal(channels.health.read(dot.id).lastSuccess, undefined);
+});
 
 test('native Dot accepts delayed response headers, preserving the request and the upstream protocol error', async t => {
   const requests: { method?: string; url?: string; authorization?: string; body: unknown }[] = [];

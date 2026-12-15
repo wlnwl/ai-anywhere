@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { elapsedLabel } from './live-activity';
-import { managedWorkInRound } from '../../src/shared/managed-policy';
+import { managedFailure, managedRound, type ManagedRound } from './work-center';
+import { threeProvincesShortName } from '../../src/shared/three-provinces';
 import type { CollabTask, RoomReplyMilestone } from '../../src/shared/collaboration';
 import { roomReplyAuthorId } from '../../src/shared/room-reply-palette';
 import { dateLocale, t } from './i18n';
@@ -39,7 +40,7 @@ export function managedRole(task: CollabTask) {
       if (managed.attempt > 1) return [t(`返工 ${managed.attempt - 1}/${managed.reworkLimit ?? 2}`, `Rework ${managed.attempt - 1}/${managed.reworkLimit ?? 2}`), recoveryLabel(task)].filter(Boolean).join(' · ');
       return task.workspaceEdits ? t('执行 · 独立工作树', 'Work · Isolated worktree') : t('执行 · 只读', 'Work · Read-only');
     case 'acceptance': return t('自动验收', 'Acceptance');
-    case 'summary': return t('汇总', 'Summary');
+    case 'summary': return managed.systemSummaryCause ? t('系统汇总', 'System summary') : t('汇总', 'Summary');
   }
 }
 
@@ -72,33 +73,94 @@ export function managedStatus(task: CollabTask) {
   if (managed.phase === 'work') return managed.attempt > 1 ? t('正在返工', 'Reworking') : t('正在执行', 'Executing');
   if (managed.phase === 'acceptance') return t('正在自动验收', 'Checking results');
   if (managed.phase === 'summary') return t('正在汇总', 'Summarizing');
+  if (task.roomCourtStage === 'draft') return task.roomCourtRevision ? t('修订中', 'Revising') : t('正在拟案', 'Drafting');
+  if (task.roomCourtStage === 'review') return task.roomCourtRevision ? t('复审中', 'Reviewing revision') : t('正在复核', 'Reviewing');
+  if (task.roomCourtStage === 'dispatch') return t('正在派工', 'Dispatching');
+}
+
+export function managedHeadline(run: ManagedRound) {
+  const { focus, accepted, ended } = run;
+  if (accepted) return focus.roomManaged?.systemSummaryCause
+    ? t('已验收 · 系统汇总', 'Accepted · System summary') : t('已验收并汇总', 'Accepted and summarized');
+  if (ended != null) {
+    if (focus.status === 'cancelled') return t('已取消', 'Cancelled');
+    if (focus.status === 'failed' || focus.roomManaged?.verdict === 'blocked') return t('托管受阻', 'Blocked');
+    return t('请查看本轮结果', 'Check this round’s results');
+  }
+  const operator = focus.roomAgentName && (threeProvincesShortName(focus.roomAgentName) || focus.roomAgentName);
+  const status = focus.approval?.decision === null ? t('等待审批', 'Approval needed')
+    : managedStatus(focus) ?? t('等待节点领取', 'Waiting for worker');
+  const mode = focus.roomManaged!;
+  const revision = mode.phase === 'work' && mode.attempt > 1 && mode.activity &&
+    (mode.recovery === 'verify' ? t('补证', 'Verification') : t('返工', 'Rework') + ' ' + (mode.attempt - 1) + '/' + (mode.reworkLimit ?? 2));
+  return [operator, revision, status].filter(Boolean).join(' · ');
+}
+
+const stages = {
+  draft: t('拟案', 'Draft'), review: t('复核', 'Review'), dispatch: t('派工', 'Assign'),
+  work: t('执行', 'Work'), acceptance: t('验收', 'Verify'), summary: t('汇总', 'Report'),
+};
+
+function RoundTimer({ started, ended }: Pick<ManagedRound, 'started' | 'ended'>) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (ended != null) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ended]);
+  return <span className="managed-elapsed" aria-live="off">{ended != null ? t('用时', 'Duration') : t('已用时', 'Elapsed')} {elapsedLabel(started, ended ?? now)}</span>;
+}
+
+export function ManagedProgress({ run, children }: { run: ManagedRound; children?: ReactNode }) {
+  const { current, workers, retained, completed, pending, focus, started, progress, ended } = run;
+  const failed = workers.length - completed - pending;
+  const mode = focus.roomManaged!;
+  const stage = focus.roomCourtStage ?? mode.phase;
+  const blocked = mode.verdict === 'blocked' || focus.status === 'failed';
+  const reason = blocked && !focus.roomDispatchIssue && (managedFailure(focus.result) ?? mode.reason);
+  const waiting = workers.filter(task => task !== focus && task.status === 'queued' && task.roomManaged?.queueIssue);
+  const deadline = current.find(task => task.roomManaged?.deadline)?.roomManaged?.deadline;
+  return <section className="room-thread-receipt managed-progress" tabIndex={-1} aria-label={t('托管进度', 'Managed progress')}>
+    <div className="managed-header">
+      <strong role="status">{t('总指挥托管', 'Managed')} · {managedHeadline(run)}</strong>
+      <span>{t('第 ' + run.round + ' 轮', 'Round ' + run.round)}</span>
+      <RoundTimer started={started} ended={ended} />
+    </div>
+    <ol className="managed-steps" aria-label={t('执行阶段', 'Stages')}>
+      {Object.entries(stages).map(([key, label]) => {
+        // Use the revised draft/review and the latest independent check, not a rejected attempt.
+        const row = current.filter(task => (task.roomCourtStage ?? task.roomManaged!.phase) === key).at(-1);
+        const active = key === stage && ended == null;
+        const done = key === 'work' ? workers.length && completed === workers.length : row?.status === 'completed';
+        const issue = key === 'work' ? failed : row?.status === 'failed' || row?.roomManaged?.verdict === 'blocked';
+        const state = active ? 'active' : issue ? 'blocked' : done ? 'done' : 'pending';
+        const description = active ? t('进行中', 'Current') : issue ? t('受阻', 'Blocked')
+          : done ? t('已完成', 'Complete') : t('未完成', 'Incomplete');
+        return <li key={key} data-step-state={state} aria-current={active ? 'step' : undefined}
+          aria-label={label + ' · ' + description}>{label}</li>;
+      })}
+    </ol>
+    <div className="managed-metrics">
+      {!!workers.length && <span>{t('执行回报', 'Worker results')} {completed}/{workers.length}</span>}
+      {!!pending && <span>{t('待回报', 'Pending')} {pending}</span>}
+      {!!failed && <span>{t('未完成', 'Unfinished')} {failed}</span>}
+      {!!retained.length && <span>{t(`沿用 ${retained.length} 份回执`, `Reused ${retained.length} reports`)}</span>}
+      {!!progress && <span className="managed-last">{t('最近进展', 'Last progress')} <time
+        dateTime={new Date(progress).toISOString()}>{clock.format(progress)}</time></span>}
+      {ended == null && !!deadline && <span>{t('本轮截止', 'Deadline')} {clock.format(deadline)}</span>}
+    </div>
+    {waiting.length > 0 && <div className="managed-metrics">{[...new Set(waiting.map(managedStatus))].join(' · ')}</div>}
+    {reason && <p className="managed-reason">{reason}</p>}
+    {children}
+  </section>;
 }
 
 // Use the recorded invitation, including the direct tasks of older room histories.
 // Agent-to-agent calls are displayed in the thread but are not new invitations from the user.
-export function RoomThreadReceipt({ targets, replies }: { targets: readonly string[]; replies: readonly CollabTask[] }) {
-  const round = replies.at(-1)?.roomCourtRun ?? 1;
-  const current = replies.filter(task => task.roomManaged && (task.roomCourtRun ?? 1) === round);
-  if (current.length) {
-    const active = current.filter(task => task.status === 'running' || task.status === 'queued');
-    const attempt = Math.max(...current.map(task => task.roomManaged!.attempt));
-    const { workers, retained } = managedWorkInRound(current);
-    const count = workers.filter(task => task.status === 'completed').length + '/' + workers.length;
-    const latest = current.filter(task => task.roomManaged?.attempt === attempt && task.roomManaged.verdict).at(-1)?.roomManaged;
-    const warning = active.find(task => task.roomManaged?.activity?.warning || task.roomManaged?.queueIssue === 'offline');
-    const status = active.some(task => task.roomManaged?.reconnectingAt != null) ? t('等待自动恢复', 'Waiting to resume')
-      : active.some(task => task.approval?.decision === null) ? t('等待审批', 'Approval needed')
-      : warning ? managedStatus(warning)
-      : active.length ? active.map(managedStatus).find(Boolean) ?? t('处理中', 'In progress')
-      : latest?.verdict === 'blocked' ? t('托管受阻', 'Blocked')
-      : latest?.verdict === 'passed' && current.some(task => task.roomManaged?.phase === 'summary' && task.status === 'completed')
-        ? t('已验收并汇总', 'Accepted and summarized') : t('请查看本轮结果', 'Check this round’s results');
-    return <p className="room-thread-receipt">
-      <strong>{t('总指挥托管', 'Managed')} · {status}</strong>
-      {!!workers.length && <span>{t(`执行回报 ${count}`, `Worker results ${count}`)}</span>}
-      {!!retained.length && <span>{t(`沿用 ${retained.length} 份回执`, `Reused ${retained.length} reports`)}</span>}
-    </p>;
-  }
+export function RoomThreadReceipt({ targets, replies, managed = managedRound(replies), children }: {
+  targets: readonly string[]; replies: readonly CollabTask[]; managed?: ManagedRound | null; children?: ReactNode;
+}) {
+  if (managed) return <ManagedProgress run={managed}>{children}</ManagedProgress>;
   const direct = new Map(replies.filter(task => !task.roomParentTaskId && !task.roomReturnForTaskId)
     .map(task => [roomReplyAuthorId(task), task]));
   const ids = new Set([...targets, ...direct.keys()]);
@@ -134,7 +196,8 @@ export function RoomReplyProgress({ task, sentAt, clientSentAt, canApproveRoomTo
 }) {
   const progress = task.roomProgress;
   const ended = ['completed', 'failed', 'cancelled'].includes(task.status);
-  const finalLabel = task.status === 'completed' ? t('回复完成', 'Reply completed')
+  const finalLabel = task.roomManaged?.systemSummaryCause ? t('系统汇总完成', 'System summary generated')
+    : task.status === 'completed' ? t('回复完成', 'Reply completed')
     : task.status === 'cancelled' ? t('已取消', 'Cancelled') : t('回复失败', 'Reply failed');
   const last = progress?.events.at(-1);
   const approvalLabel = canApproveRoomTools === false ? t('等待管理员批准工具', 'Waiting for the team owner to approve the tool')

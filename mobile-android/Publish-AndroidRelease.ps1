@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$NotesFile,
-    [string[]]$AdditionalAssets = @()
+    [string[]]$AdditionalAssets = @(),
+    [string]$MirrorDirectory
 )
 $ErrorActionPreference = 'Stop'
 if ($Repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'Expected a GitHub owner/repository.' }
@@ -41,5 +42,19 @@ foreach ($file in $files) {
         throw "GitHub digest or length differs for $($file.Name)."
     }
     if ($file.Name -ceq 'AIAnywhere.apk') { $hash = $expected }
+}
+# Optional relay deployment. Only stage the public package once every GitHub asset matches.
+if ($MirrorDirectory) {
+    if ($Repository -ne 'wlnwl/ai-anywhere' -or $published.tag_name -cne $tag -or !$hash -or $package.Length -gt 256MB) {
+        throw 'The relay mirror accepts only the official Android release.'
+    }
+    $folder = New-Item -ItemType Directory -Force -Path $MirrorDirectory
+    $target = Join-Path $folder.FullName "$tag.apk"
+    $marker = Join-Path $folder.FullName 'release.json'
+    Copy-Item -LiteralPath $asset -Destination "$target.tmp" -Force
+    if ((Get-FileHash -LiteralPath "$target.tmp" -Algorithm SHA256).Hash -ne $hash) { throw 'Mirror digest mismatch.' }
+    Move-Item -LiteralPath "$target.tmp" -Destination $target -Force
+    @{version=$version;size=$package.Length;sha256=$hash} | ConvertTo-Json -Compress | Set-Content -Encoding ASCII -LiteralPath "$marker.tmp"
+    Move-Item -LiteralPath "$marker.tmp" -Destination $marker -Force
 }
 Write-Output "$($published.html_url) SHA-256 $hash"

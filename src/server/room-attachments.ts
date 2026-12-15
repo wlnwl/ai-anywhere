@@ -1,3 +1,4 @@
+import { downloadRange } from './download-range.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -229,24 +230,10 @@ export class RoomAttachments {
         if (!file) throw new HttpError(404, 'room_attachment_not_found');
         const encoded = encodeURIComponent(file.metadata.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
         const { size, sha256 } = file.metadata;
-        const tag = '"' + sha256 + '"';
-        const range = req.headers['if-range'] && req.headers['if-range'] !== tag ? undefined : req.headers.range;
-        let start = 0, end = size - 1;
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('ETag', tag);
-        if (range !== undefined) {
-          const parts = /^bytes=(\d*)-(\d*)$/.exec(range);
-          if (parts) {
-            start = parts[1] ? Number(parts[1]) : Math.max(0, size - Number(parts[2]));
-            if (parts[1] && parts[2]) end = Math.min(Number(parts[2]), end);
-          }
-          if (!parts || start > end || start >= size) {
-            res.setHeader('Content-Range', 'bytes */' + size);
-            throw new HttpError(416, 'room_attachment_range_invalid');
-          }
-          res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
-        }
-        res.writeHead(range === undefined ? 200 : 206, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1,
+        const range = downloadRange(req, res, size, '"' + sha256 + '"');
+        if (!range) throw new HttpError(416, 'room_attachment_range_invalid');
+        const { start, end, status } = range;
+        res.writeHead(status, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1,
           'Content-Disposition': "attachment; filename*=UTF-8''" + encoded });
         if (file.bytes) res.end(file.bytes.subarray(start, end + 1));
         else if (!size) res.end();

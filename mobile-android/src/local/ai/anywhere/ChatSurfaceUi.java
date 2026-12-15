@@ -327,9 +327,9 @@ final class ChatSurfaceUi {
         if ("botark_native_account_changed".equals(code) || "botark_native_unauthorized".equals(code)) return "请检查所选账号和通道绑定";
         if ("botark_native_limited".equals(code) || "agent_api_http_429".equals(code)) return "请求限流中，请稍后重试或切换成员";
         if ("botark_native_quota".equals(code) || "agent_api_http_402".equals(code) || "agent_api_quota".equals(code)) return "额度不足，请补充额度或切换成员";
-        if ("botark_native_unavailable".equals(code) || "botark_cloud_unreachable".equals(code) || "agent_api_unavailable".equals(code)
+        if ("botark_native_not_ready".equals(code) || "botark_native_unavailable".equals(code) || "botark_cloud_unreachable".equals(code) || "agent_api_unavailable".equals(code)
                 || code.matches("agent_api_http_5[0-9]{2}")) return "服务暂不可用，请先核对原会话";
-        if ("botark_native_turn_failed".equals(code) || "botark_native_unconfirmed".equals(code)
+        if ("botark_cloud_invalid_response".equals(code) || "botark_native_turn_failed".equals(code) || "botark_native_unconfirmed".equals(code)
                 || "botark_native_turn_aborted".equals(code) || "botark_dot_reply_timeout".equals(code) || "dot_unreachable".equals(code)
                 || "agent_api_timeout".equals(code) || "direct_delivery_unknown".equals(code)) return "未确认最终回复，重试前请先核对原会话";
         if ("botark_reply_timeout".equals(code))

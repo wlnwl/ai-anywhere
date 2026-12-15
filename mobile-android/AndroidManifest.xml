@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.ai.anywhere" android:versionCode="89" android:versionName="0.9.2">
+    package="local.ai.anywhere" android:versionCode="90" android:versionName="0.9.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
     <queries>
         <package android:name="com.tencent.mm"/>

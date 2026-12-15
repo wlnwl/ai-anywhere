@@ -62,10 +62,16 @@ export function activityWarning(task: CollabTask, now: number): ManagedActivity[
 }
 
 export function queueIssue(project: CollabProject, task: CollabTask, active: number, now: number): NonNullable<CollabTask['roomManaged']>['queueIssue'] {
-  if (task.roomSummaryTaskIds?.some(id => project.tasks.some(other => other.id === id &&
-      (other.status === 'running' || other.status === 'queued')))) return;
+  // Review and summary seats are reserved before the work starts. Their wait
+  // belongs to the executor only after the final prerequisite has returned.
+  let readyAt = task.updatedAt;
+  for (const id of task.roomSummaryTaskIds ?? []) {
+    const other = project.tasks.find(row => row.id === id);
+    if (!other || other.status === 'queued' || other.status === 'running') return;
+    readyAt = Math.max(readyAt, other.updatedAt);
+  }
   if (active >= managedPolicy(project).maxParallel) return 'capacity';
-  if (now - task.updatedAt >= 90_000) return 'waiting';
+  if (now - readyAt >= 90_000) return 'waiting';
 }
 
 export function blockExpired(task: CollabTask, now: number) {

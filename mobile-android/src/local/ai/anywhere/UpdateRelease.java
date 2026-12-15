@@ -9,15 +9,17 @@ import org.json.JSONObject;
 final class UpdateRelease {
     static final String LIST = "https://api.github.com/repos/wlnwl/ai-anywhere/releases";
     static final String LATEST = LIST + "/latest";
+    static final String RELAY_PATH = "/downloads/android/";
     static final Pattern VERSION = Pattern.compile("(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2}");
-    final String version, url, digest;
+    final String version, url, digest, relayUrl;
     final long size;
 
-    private UpdateRelease(String version, String url, String digest, long size) {
+    private UpdateRelease(String version, String url, String digest, long size, String relayUrl) {
         this.version = version;
         this.url = url;
         this.digest = digest;
         this.size = size;
+        this.relayUrl = relayUrl;
     }
 
     static boolean isAndroidStable(JSONObject release) {
@@ -47,9 +49,26 @@ final class UpdateRelease {
                     || !url.equals(asset.optString("browser_download_url")) || asset.optLong("size") <= 0) continue;
             String digest = asset.isNull("digest") ? "" : asset.optString("digest");
             if (!digest.isEmpty() && !digest.matches("sha256:[a-fA-F0-9]{64}")) continue;
-            return new UpdateRelease(tag.substring(9), url, digest, asset.optLong("size"));
+            return new UpdateRelease(tag.substring(9), url, digest, asset.optLong("size"), null);
         }
         return null;
+    }
+
+    static UpdateRelease fromRelay(JSONObject release, String origin) {
+        UpdateRelease stable = parse(release);
+        if (stable == null || stable.digest.isEmpty() || stable.size > 256L * 1024 * 1024) return null;
+        // Keep the fixed GitHub URL for fallback. Never accept a mirror URL from JSON.
+        return new UpdateRelease(stable.version, stable.url, stable.digest, stable.size,
+                origin + RELAY_PATH + "android-v" + stable.version + "/AIAnywhere.apk");
+    }
+
+    static UpdateRelease select(UpdateRelease github, UpdateRelease relay) throws IOException {
+        if (github == null && relay == null) throw new IOException("无法获取正式版信息，请检查网络后重试。");
+        if (github == null) return relay;
+        if (relay == null || github.newerThan(relay.version)) return github;
+        if (github.version.equals(relay.version)
+                && (github.size != relay.size || !github.digest.equalsIgnoreCase(relay.digest))) return github;
+        return relay;
     }
 
     boolean newerThan(String installed) {

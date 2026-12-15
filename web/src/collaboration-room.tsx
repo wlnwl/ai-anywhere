@@ -15,7 +15,8 @@ import { appendMessageQuote, RoomMessageMenu, roomMenuTarget, type RoomMenuTarge
 import { botArkReplyError } from './botark-reply-error';
 import { PromptChips, type PromptChip } from './prompt-chips';
 import { PublicationCard, PublicationForm } from './room-publication';
-import { AcceptanceChecklist, Handover } from './managed-evidence';
+import { AcceptanceChecklist, Handover, ManagedDelivery } from './managed-evidence';
+import { legacyEmptyReply, managedFailure, managedRound } from './work-center';
 import { RoomAttachmentHistory, RoomAttachmentList, RoomAttachmentPicker, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
 import { dateLocale, t } from './i18n';
 import { effectiveCoordinatorRoom } from '../../src/shared/coordinator-room-template';
@@ -58,7 +59,6 @@ function matchesQuery(agent: RoomAgent, query: string) {
 }
 
 const roomPageSize = 50;
-const legacyEmptyReply = 'Task finished without a final message.';
 
 function roomReplyError(code: string, runtime?: string) {
   if (code.startsWith('collab_managed_budget_reached')) return t('本轮已到时。先核对已交付的结果，再继续原帖。', 'Time limit reached. Check the results before continuing this post.');
@@ -72,7 +72,7 @@ function roomReplyError(code: string, runtime?: string) {
   if (code === 'collab_room_no_final_reply' || code === legacyEmptyReply) {
     return t('Agent 结束了本轮，未返回回复正文。', 'The agent ended its turn without returning a reply.');
   }
-  return botArkReplyError(code, runtime) ?? code;
+  return managedFailure(code) ?? botArkReplyError(code, runtime) ?? code;
 }
 
 export function CollaborationRoom(props: RoomProps) {
@@ -589,6 +589,7 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
             attachmentAccess={attachmentAccess} openRun={openRun ? section => openRun(publication.id, section) : undefined} /></article>;
           const ownMessage = !!viewerId && message.authorId === viewerId;
           const thread = replies.get(message.id) ?? [];
+          const receipt = managedRound(thread);
           const dispatch = canContinueCourt && courtWorkflow ? thread.filter(task => task.roomCourtStage === 'dispatch').at(-1) : undefined;
           const continuation = courtContinuation(thread, dispatch);
           const content = <>{message.text.trim() && <div className="progress-markdown"><MessageMarkdown text={message.text} highlightCode /></div>}
@@ -605,12 +606,16 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
               </div> : content}
             </div>
           </div>
-          <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={thread} />
+          <RoomThreadReceipt targets={message.targetDeviceIds ?? []} replies={thread} managed={receipt}>
+            {receipt?.accepted && <ManagedDelivery run={receipt} project={project} title={message.text}
+              access={online ? attachmentAccess : undefined} loadPatch={online ? loadPatch : undefined} />}
+          </RoomThreadReceipt>
           {thread.map((reply, index) => {
             const waitingForInputs = reply.status === 'queued' && reply.roomSummaryTaskIds?.some(id =>
               thread.some(task => task.id === id && (task.status === 'queued' || task.status === 'running')));
             const agent = agents.find(item => item.id === (reply.roomBotId ?? reply.targetDeviceId));
-            const name = (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
+            const name = reply.roomManaged?.systemSummaryCause ? t('系统', 'System')
+              : (reply.roomBotId && reply.roomAgentName) || agent?.name || reply.roomAgentName || reply.targetDeviceId || 'Agent';
             const parentName = reply.roomParentTaskId && thread.find(task => task.id === reply.roomParentTaskId)?.roomAgentName;
             const caller = parentName && reply.roomCallerName && threeProvincesShortName(parentName) === reply.roomCallerName
               ? parentName : reply.roomCallerName || 'Agent';
@@ -653,7 +658,12 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
                 {reply.handover && <Handover value={reply.handover} name={id => memberName?.(id) || id} />}
                 {reply.roomManaged?.phase === 'summary' && !!reply.roomManaged.checklist?.length &&
                   <AcceptanceChecklist items={reply.roomManaged.checklist} />}
-                {!!reply.publicationArtifacts?.length && <RoomAttachmentList files={reply.publicationArtifacts} access={attachmentAccess} />}
+                {!!reply.publicationArtifacts?.length && (reply.roomManaged?.phase === 'work' && !receipt?.workers.includes(reply)
+                  ? <details className="managed-previous"><summary>{t('历史交付', 'Earlier files')}</summary>
+                      <RoomAttachmentList files={reply.publicationArtifacts} access={attachmentAccess} />
+                    </details>
+                  : !(receipt?.accepted && receipt.workers.includes(reply)) &&
+                    <RoomAttachmentList files={reply.publicationArtifacts} access={attachmentAccess} />)}
                 {reply.artifactIssue && <p className="collab-error">{t('成果文件未完整送达', 'Incomplete delivery')} · {reply.artifactIssue}</p>}
                 {reply.roomManaged?.phase === 'office' && reply.roomManaged.verdict === 'blocked' && !reply.roomDispatchIssue &&
                   <p className="collab-error">{t('托管受阻', 'Blocked')} · {reply.roomManaged.reason}</p>}
@@ -680,6 +690,12 @@ function RoomConversation({ replyOptions, project, space, agents, online = true,
               </div>
             </div></Fragment>;
           })}
+          {receipt && <button type="button" className="managed-jump" onClick={event => {
+            const panel = event.currentTarget.closest('.room-thread')?.querySelector<HTMLElement>('.managed-progress');
+            pinned.current = false;
+            panel?.focus({ preventScroll: true });
+            panel?.scrollIntoView?.({ block: 'center' });
+          }}>↑ {receipt.accepted ? t('查看本轮交付', 'View deliverables') : t('查看托管进度', 'View managed progress')}</button>}
           {continuation && <ContinueCourt key={continuation.dispatch.id} projectId={project.id} messageId={message.id}
             dispatchId={continuation.dispatch.id} requireNote={!!continuation.summary} managed={managed} disabled={busy || !online} commit={commit} />}
         </article>;

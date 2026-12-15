@@ -10,6 +10,7 @@ export interface AgentHealth {
   latencyMs?: number;
   expiresAt?: number;
   blockedUntil?: number;
+  nextProbeAt?: number;
   failures: number;
   probe?: boolean;
 }
@@ -22,7 +23,7 @@ export function failureCondition(code: string): AgentCondition | undefined {
   if (/^(?:botark_native_account_changed|botark_binding_changed|botark_native_unauthorized|botark_source_mismatch|botark_cloud_config_invalid)$/.test(code)) return 'binding';
   if (/^(?:botark_native_busy|agent_channel_busy)$/.test(code)) return 'busy';
   if (/^(?:botark_native_unavailable|botark_native_not_ready|botark_cloud_unreachable|botark_cloud_http_5\d\d|agent_api_unavailable|agent_api_http_5\d\d|dot_unreachable|agent_cooling_down)$/.test(code)) return 'unavailable';
-  if (/^(?:botark_native_turn_failed|botark_native_turn_aborted|botark_(?:dot_)?reply_timeout|botark_native_unconfirmed|botark_muse_no_reply|botark_cue_no_reply|dot_reply_timeout_or_cancelled|dot_reply_expired|direct_delivery_unknown|agent_api_timeout|agent_api_cancelled|agent_api_empty_response|agent_api_invalid_response|collab_room_no_final_reply)$/.test(code)) return 'uncertain';
+  if (/^(?:botark_native_turn_failed|botark_native_turn_aborted|botark_(?:dot_)?reply_timeout|botark_native_unconfirmed|botark_cloud_invalid_response|botark_muse_no_reply|botark_cue_no_reply|dot_reply_timeout_or_cancelled|dot_reply_expired|direct_delivery_unknown|agent_api_timeout|agent_api_cancelled|agent_api_empty_response|agent_api_invalid_response|collab_room_no_final_reply)$/.test(code)) return 'uncertain';
 }
 
 export function singleRoomReply(t: CollabTask) {

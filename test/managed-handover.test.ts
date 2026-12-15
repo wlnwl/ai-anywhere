@@ -113,7 +113,9 @@ test('after a stopped turn the connector snapshots the work under lock and resum
               }
               if (step === 'extra') await writeFile(join(cwd,'other.txt'),'out of scope');
               emit('tool.started',{runningCheck:true});
-              const probe = spawnSync(process.execPath,['--test','proof.test.cjs'],{cwd,windowsHide:true,encoding:'utf8'});
+              const probe = spawnSync(process.execPath,['--test','proof.test.cjs'],{
+                cwd,windowsHide:true,encoding:'utf8',env:{...process.env,NODE_TEST_CONTEXT:undefined},
+              });
               emit('tool.completed',{testEvidence:{command:'node --test proof.test.cjs',exitCode:probe.status}});
               emit('turn.final',{text:'repaired'});
               emit('turn.ended',{reason:'completed'});

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.2 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.2) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.3 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.3) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -42,6 +42,12 @@ In Project settings, an owner can save up to 32 shared rules, facts or lessons o
 **Agent health and reply recovery (0.9.0).** Open Agent health in the workspace or the task center on Android. A connection, an authenticated account check and a successful reply are separate signals. Cloud BotArk checks idle accounts without sending a message. Temporary failures pause dispatch. Sign in on the host if the provider requires it. In a normal project room, retry one failed reply or select another member on the same post. Check the original conversation before repeating any unconfirmed request.
 
 **Managed execution 4.0 (0.9.1).** In a Three Departments project, owners can adjust the round deadline (120 minutes), worker limit (4), rework limit (2) and repeated-error threshold (2). Task cards distinguish model, build, download and test activity from the connector heartbeat. A stopped Codex writer can transfer a verified text patch only after a review requests rework. The authorized backup needs the same Git base and a new isolated worktree. Uncertain writes remain on hold. Independent acceptance still requires fresh test receipts.
+
+**Recovery and delivery (0.9.3).** Leave the page after submitting a managed request. The original post and task center show the current stage, outstanding reports, wait reason, elapsed time and most recent progress. Authorized backups can claim read-only steps left unclaimed for 90 seconds after dependencies finish. Recovery from transient interruptions, empty replies and invalid reviews is bounded. If the coordinator still returns no summary after a retry, a labeled system summary can close a verified round with complete receipts. An uncertain write remains on hold.
+
+To request both deliverables, try “Fix reconnection after a network change, add a regression test and deliver a Debug APK and a test report.” After a successful standalone `./gradlew :app:assembleDebug`, the connector can collect a newly created `app/build/outputs/apk/debug/app-debug.apk` and produce `test-report.md` from test receipts without raw logs. Use the evidence directory for custom outputs. Open the original post to download accepted files, patches and reports. A local-only instruction withholds the file upload grant.
+
+The download page and Android 0.9.3 can use a [relay copy of the GitHub release](mobile-android/README.md#本站下载与发布). GitHub remains available for direct downloads and updates.
 
 **Approvals and handoffs (0.9.2).** A pending approval appears next to the conversation in the web sidebar. Tap that conversation on Android to review the request. If someone handles it on another device, the next pending request appears. Retrying one teammate’s reply keeps other delivery receipts. When a restricted agy backup returns a patch, the original Codex worker can run the missing checks on that same patch before independent review.
 

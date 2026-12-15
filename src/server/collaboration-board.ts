@@ -18,7 +18,8 @@ import { defaultRoomResponders, parseRoomAgentCalls, resolveRoomMentions, roomAg
 import { effectiveCoordinatorRoom, getCoordinatorRoomRoles } from '../shared/coordinator-room-template.js';
 import { threeProvincesRoles } from '../shared/three-provinces.js';
 import { connectedDeviceTest } from '../shared/managed-checks.js';
-import { managedAcceptance, managedCheckpoint, managedDecision, managedInstructions, managedRework, managedWorker, namedManagedChecks, retryManagedLead, startManagedCourt } from './managed-court.js';
+import { allowsManagedFiles, requestedArtifacts } from './managed-checklist.js';
+import { managedAcceptance, managedCheckpoint, managedDecision, managedInstructions, managedRework, managedWorker, namedManagedChecks, retryManagedLead, retryManagedRead, startManagedCourt, summarizeAcceptedWork } from './managed-court.js';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 import { replaceFileSync } from './replace-file.js';
 import { resolveOrcaWorktreeTarget } from './orca-worktree-target.js';
@@ -1068,12 +1069,13 @@ export class CollaborationBoard {
         court.reviewBotId !== review.roomBotId || effectiveCoordinatorRoom(project)?.leadId !== dispatch.roomBotId) return;
 
     const bindings = state.bindings[project.id];
-    const members = roomTargets(project, bindings, this.roomDirectory.agents(project.id), this.roomDirectory.identityForRoute);
+    const roster = roomTargets(project, bindings, this.roomDirectory.agents(project.id), this.roomDirectory.identityForRoute);
+    const members = review.roomManaged ? this.withBackups(state, project, roster) : roster;
     const canRepeat = (office: CollabTask) => {
       const route = office.targetDeviceId;
       return route && !office.botBindingRevoked && members.some(agent =>
         agent.id === office.roomBotId && agent.bot?.routeId === route && agent.online !== false) &&
-        bindings['route:' + route] === state.claims[office.id]?.deviceIdentity;
+        bindings['route:' + (office.handover?.to ?? route)] === state.claims[office.id]?.deviceIdentity;
     };
     if (!canRepeat(draft) || !canRepeat(review)) {
       dispatch.roomDispatchIssue = 'collab_room_revision_unavailable';
@@ -1088,6 +1090,7 @@ export class CollaborationBoard {
       deviceId: null,
       ...(prior.roomManaged && { roomManaged: { phase: 'office', attempt: 1, workspace: prior.roomManaged.workspace } }),
       roomCourtRevision: true,
+      handover: undefined,
       roomSummaryTaskIds: dependencies,
       roomProgress: undefined,
       createdAt: review.updatedAt,
@@ -1803,7 +1806,7 @@ export class CollaborationBoard {
         const transfer = task.roomManaged?.transfer;
         const handover = transfer
           ? writeBackup(project, this.state.bindings[project.id], this.roomDirectory, getTask(project, transfer.sourceId), transfer.routeId)
-          : project.failoverRoutes?.length ? claimHandover(project, this.state.bindings[project.id], this.roomDirectory, task) : undefined;
+          : project.failoverRoutes?.length ? claimHandover(project, this.state.bindings[project.id], this.roomDirectory, task, deviceId) : undefined;
         if (transfer && (!handover || !capabilities.managedControl || !supportsLargePatches || !capabilities.publicationWrite)) continue;
         if (task.decisionGate || (task.schedule && task.schedule.at > Date.now()) ||
             (task.targetDeviceId && (handover?.to ?? task.targetDeviceId) !== deviceId)) continue;
@@ -1904,7 +1907,9 @@ export class CollaborationBoard {
     const worktreeTask = task.publicationRole === 'work' && task.worktreeMode === 'required';
     const workerReplies = capabilities.workerReplies === true && worktreeTask;
     const managedFiles = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.worktreeMode === 'required';
-    const workerArtifacts = !!(workerReplies || managedFiles) && capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
+    const ownerRequest = managedFiles && task.roomParentTaskId ? getTask(project, task.roomParentTaskId).instructions : undefined;
+    const workerArtifacts = !!(workerReplies || (ownerRequest && allowsManagedFiles(ownerRequest))) &&
+      capabilities.workerArtifacts === true && !!this.roomDirectory?.taskArtifacts;
     const managedControl = !!task.roomManaged && capabilities.managedControl === true;
     const preserveWork = managedControl && !!managedFiles && managedPolicy(project).writeTransfer &&
       !!project.failoverRoutes?.length && !task.roomManaged?.transfer && task.roomManaged?.recovery !== 'verify';
@@ -2114,12 +2119,12 @@ export class CollaborationBoard {
       assignedTask.instructions += '\n\n' +
         'Use the recorded answers and project conventions for reversible implementation and testing choices. Record significant assumptions and complete independent work within the approved scope. If essential information or authorization still blocks progress, group the unresolved questions in one ask or escalation. Any expansion of the approved scope needs a confirmed plan.';
     }
-    const requestedChecks = task.roomManaged?.phase === 'work' && task.workspaceEdits && task.roomParentTaskId
-      ? namedManagedChecks(getTask(project, task.roomParentTaskId).instructions)
-      : undefined;
+    const requestedChecks = ownerRequest ? namedManagedChecks(ownerRequest) : undefined;
+    const artifacts = ownerRequest && workerArtifacts && !task.roomManaged?.transfer && requestedArtifacts(ownerRequest);
     const assignment: CollabAssignment = { projectId: project.id, projectName: project.name, workspace: selected.workspace, ...(supportsLargePatches && { largePatchesSupported: true }),
       ...(managedControl && { managedControl: { remainingMs: Math.max(1, task.roomManaged!.deadline! - Date.now()), preserveWork } }),
       ...(requestedChecks?.length && { requestedChecks }),
+      ...(artifacts && { requestedArtifacts: artifacts }),
       ...(allowConflictResolution && { allowConflictResolution: true }), ...(workerReplies && { workerReplies: true }),
       ...(task.roomAndroidDiagnostics && (!task.roomManaged || managedPolicy(project).diagnostics) &&
         !deviceId.startsWith('api:') && { roomAndroidDiagnostics: true }),
@@ -2521,7 +2526,13 @@ export class CollaborationBoard {
       }
     }
 
-    if (existing.status === status && existing.result === result && existing.worktreePatchHash === hash && existing.reviewDecision === decision && existing.worktreePatchScope === scope &&
+    if (existing.roomManaged?.phase === 'summary' && status === 'completed' &&
+        (!result.trim() || result.trim() === 'Task finished without a final message.')) {
+      status = 'failed';
+      result = 'collab_room_no_final_reply';
+    }
+    const repeatedSummary = existing.status === 'completed' && status === 'failed' && existing.roomManaged?.systemSummaryCause === result;
+    if ((repeatedSummary || (existing.status === status && existing.result === result)) && existing.worktreePatchHash === hash && existing.reviewDecision === decision && existing.worktreePatchScope === scope &&
         JSON.stringify(existing.publicationTests)===JSON.stringify(tests) &&
         existing.roomManaged?.deviceTestMatched === deviceMatched &&
         existing.artifactIssue === artifactIssue && JSON.stringify(existing.publicationArtifacts) === JSON.stringify(artifacts) &&
@@ -2533,19 +2544,16 @@ export class CollaborationBoard {
     task.status = status as CollabTask['status'];
     if (task.roomManaged) delete task.roomManaged.reconnectingAt;
     delete task.approval;
-    // Initialization can fail before the model has received a turn. Keep downstream
-    // reviews gated until the original read-only step has had one fresh claim.
+    // Reclaim only the interrupted read. Downstream reviews stay gated, and the
+    // old claim cannot overwrite a result from the new executor.
     if (task.roomManaged && task.workspaceEdits === false && !task.botBindingRevoked &&
-        !task.roomManaged.reconnectAttempts && project.coordinatorRoom?.managed &&
+        !task.roomManaged.reconnectAttempts && !task.roomManaged.summaryRetry && !task.roomManaged.dispatchRetry &&
+        project.coordinatorRoom?.managed && roundDeadline(project, task) > Date.now() &&
         project.coordinatorRoom.managedWorkspace === task.roomManaged.workspace &&
         ((status === 'failed' && project.failoverRoutes?.length && !task.handover &&
            /quota|rate.limit|insufficient.balance|HTTP.?429|model.unavailable|collab_agy_publication_login_required|timeout/i.test(result) &&
            backupFor(project, state.bindings[project.id], this.roomDirectory, deviceId, true)) ||
-         (status === 'failed' && result === 'Codex RPC timeout: initialize' &&
-          !task.roomProgress?.events.some(event => event.kind !== 'received')) ||
-         (task.roomManaged.phase !== 'summary' &&
-           ((status === 'failed' && result === 'collab_agy_publication_invalid_response') ||
-            (status === 'completed' && (!result.trim() || result === 'Task finished without a final message.')))))) {
+         retryManagedRead(task, result))) {
       task.roomManaged.reconnectAttempts = 1;
       requeue(task);
       delete state.claims[task.id];
@@ -2553,6 +2561,7 @@ export class CollaborationBoard {
       return { ok: true };
     }
     task.result = result;
+    summarizeAcceptedWork(project, task);
     if (stopped) task.roomManaged!.stoppedAt = Date.now();
     if (artifacts) task.publicationArtifacts = artifacts;
     if (artifactIssue) task.artifactIssue = artifactIssue;

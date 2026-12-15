@@ -5,6 +5,8 @@ import { basename, relative, resolve } from 'node:path';
 import { safeUploadName } from '../shared/file-upload.js';
 import { normalizeBridgeUrl } from '../shared/protocol.js';
 import { publicationPath } from '../shared/publication-plan.js';
+import { WorkerFileProof } from '../shared/worker-file-proof.js';
+import type { ArtifactSource } from './managed-artifacts.js';
 import {
   WORKER_ARTIFACT_MAX_BYTES, ROOM_ATTACHMENT_MAX_WORKER_FILES, type RoomAttachment, type RoomAttachmentGrant,
 } from '../shared/room-attachments.js';
@@ -12,8 +14,31 @@ import { fileSnapshot, readBoundedFile, sameFileSnapshot } from './bounded-file.
 
 type ArtifactScope = { projectId: string; claimId: string };
 
-export async function uploadPublicationArtifacts(relayUrl: string, worktree: string, paths: readonly string[],
+async function artifactBytes(root: string, path: string, source: ArtifactSource) {
+  if (typeof source !== 'string' && 'report' in source) return Buffer.from(source.report);
+  const absolutePath = resolve(root, path);
+  const original = await lstat(absolutePath);
+  if (!original.isFile() || original.nlink !== 1 || relative(absolutePath, await realpath(absolutePath)) ||
+      (typeof source !== 'string' && !sameFileSnapshot(source.expected, fileSnapshot(original)))) {
+    throw new Error('collab_publication_artifact_path_invalid');
+  }
+  const handle = await open(absolutePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = await handle.stat();
+    if (!sameFileSnapshot(fileSnapshot(original), fileSnapshot(opened))) throw new Error('collab_publication_artifact_file_changed');
+    const bytes = await readBoundedFile(handle, WORKER_ARTIFACT_MAX_BYTES, 'collab_publication_artifact', opened);
+    if (typeof source !== 'string') {
+      const proof = new WorkerFileProof(path);
+      proof.update(bytes);
+      if (proof.kind() !== 'apk') throw new Error('collab_publication_artifact_apk_invalid');
+    }
+    return bytes;
+  } finally { await handle.close(); }
+}
+
+export async function uploadPublicationArtifacts(relayUrl: string, worktree: string, sources: readonly ArtifactSource[],
   grant: RoomAttachmentGrant, signal: AbortSignal, scope: ArtifactScope): Promise<RoomAttachment[]> {
+  const paths = sources.map(source => typeof source === 'string' ? source : source.path);
   if (paths.length > ROOM_ATTACHMENT_MAX_WORKER_FILES || new Set(paths).size !== paths.length) {
     throw new Error('collab_publication_artifact_selection_invalid');
   }
@@ -29,20 +54,9 @@ export async function uploadPublicationArtifacts(relayUrl: string, worktree: str
   endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
   const root = await realpath(worktree);
   const attachments: RoomAttachment[] = [];
-  for (const path of requested) {
+  for (const [index, path] of requested.entries()) {
     signal.throwIfAborted();
-    const absolutePath = resolve(root, path);
-    const original = await lstat(absolutePath);
-    if (!original.isFile() || original.nlink !== 1 || relative(absolutePath, await realpath(absolutePath))) {
-      throw new Error('collab_publication_artifact_path_invalid');
-    }
-    const handle = await open(absolutePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-    let bytes: Buffer<ArrayBuffer>;
-    try {
-      const opened = await handle.stat();
-      if (!sameFileSnapshot(fileSnapshot(original), fileSnapshot(opened))) throw new Error('collab_publication_artifact_file_changed');
-      bytes = await readBoundedFile(handle, WORKER_ARTIFACT_MAX_BYTES, 'collab_publication_artifact', opened);
-    } finally { await handle.close(); }
+    const bytes = await artifactBytes(root, path, sources[index]);
 
     const name = safeUploadName(basename(path));
     const sha256 = createHash('sha256').update(bytes).digest('hex');

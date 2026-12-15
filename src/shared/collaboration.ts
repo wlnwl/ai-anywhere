@@ -122,6 +122,8 @@ export type CollabTask = {
     queueIssue?: 'offline' | 'waiting' | 'capacity';
     priorWorkId?: string;
     summaryRetry?: true;
+    systemSummaryCause?: 'collab_agy_publication_invalid_response' | 'collab_agy_publication_network_error' |
+      'collab_room_no_final_reply' | 'collab_managed_read_stalled';
     dispatchRetry?: true;
     failureKind?: 'evidence' | 'tests' | 'implementation' | 'execution' | 'review' | 'external' | 'stalled';
     recovery?: 'verify' | 'repair' | 'retry' | 'manual';
@@ -228,6 +230,7 @@ export type CollabAssignment = {
   workerArtifacts?: true;
   previousResults: string[];
   requestedChecks?: string[];
+  requestedArtifacts?: { debugApk?: true; testReport?: true };
   managedControl?: { remainingMs: number; preserveWork: boolean };
   review?: CollabReviewEvidence & { taskId: string; title: string; instructions: string; scope?: string; expectedOutput?: string; workflowId?: string };
   resumeWorktree?: CollabTask['worktree'];

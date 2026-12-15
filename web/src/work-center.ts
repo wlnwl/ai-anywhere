@@ -26,6 +26,7 @@ export type WorkEntry = {
   title: string;
   state: State;
   round?: number;
+  managed?: ManagedRound;
   updated: number;
   routes: string[];
   files: number;
@@ -40,6 +41,43 @@ export function needsAnswer(task: CollabTask) {
     (task.approval?.decision === null || !!task.roomManaged?.activity?.warning || task.roomManaged?.queueIssue === 'offline' || !!task.workerEvents?.some(event => !event.repliedAt) ||
      !!(task.decisionGate && !task.decisionGate.releasedAt));
 }
+
+function inFlight(task: CollabTask) {
+  return task.status === 'running' || task.status === 'queued';
+}
+
+export const legacyEmptyReply = 'Task finished without a final message.';
+
+export function managedFailure(code: string) {
+  if (code === 'collab_managed_read_stalled') return t('只读任务持续没有进展，已确认进程停止。', 'The read-only step stopped making progress. Its process has stopped.');
+  if (code === 'collab_managed_stop_unconfirmed') return t('暂时无法确认原进程已停止。请先核对现场，避免重复执行。', 'Could not confirm the original process stopped. Check the worker before retrying.');
+}
+
+// Acceptance and summary are preallocated at dispatch. Only a live worker or a
+// real blocker should take precedence over the earliest still-pending step.
+export function managedRound(tasks: readonly CollabTask[]) {
+  if (!tasks.some(task => task.roomManaged)) return null;
+  const round = Math.max(...tasks.map(task => task.roomCourtRun ?? 1));
+  const rows = tasks.filter(task => task.roomManaged && (task.roomCourtRun ?? 1) === round);
+  if (!rows.length) return null;
+  const { workers, retained } = managedWorkInRound(rows);
+  const completed = workers.filter(task => task.status === 'completed' && task.result.trim() && task.result.trim() !== legacyEmptyReply).length;
+  const pending = workers.filter(inFlight).length;
+  const current = rows.filter(task => task.roomManaged!.phase !== 'work' || workers.includes(task));
+  const active = current.filter(inFlight);
+  const summary = current.find(task => task.roomManaged!.phase === 'summary');
+  const focus = active.find(task => task.approval?.decision === null) ??
+    active.find(task => task.roomManaged!.reconnectingAt != null) ?? active.find(needsAnswer) ??
+    active.find(task => task.status === 'running') ?? active[0] ?? summary ?? current.at(-1)!;
+  const started = Math.min(...rows.map(task => task.createdAt));
+  // Warnings and heartbeats can update a running row without any real work.
+  const progress = Math.max(...current.map(task => Math.max(task.roomManaged!.activity?.progressAt ?? 0,
+    task.roomProgress?.events.at(-1)?.at ?? 0, inFlight(task) ? 0 : task.updatedAt)));
+  const ended = active.length ? undefined : Math.max(...current.map(task => task.updatedAt));
+  const accepted = ended != null && summary?.status === 'completed' && summary.roomManaged!.verdict === 'passed';
+  return { round, current, workers, retained, completed, pending, summary, focus, started, progress, ended, accepted };
+}
+export type ManagedRound = NonNullable<ReturnType<typeof managedRound>>;
 
 function summarize(tasks: CollabTask[], run?: CollabPublication): State {
   if (tasks.some(needsAnswer) || run?.status === 'proposed') return 'attention';
@@ -84,11 +122,11 @@ export function workEntries(projects: CollabProject[], view: CenterView) {
       if (view === 'tasks' && (run?.archivedAt || (first?.roomMessageId &&
           (first.roomCourtRun ?? 1) !== latest.get(first.roomMessageId)))) continue;
       const message = !run && first?.roomMessageId ? messages.get(first.roomMessageId) : undefined;
-      const summary = tasks.find(task => task.roomManaged?.phase === 'summary' || task.roomReturnForTaskId);
+      const managed = managedRound(tasks) ?? undefined;
+      const summary = managed?.summary ?? tasks.find(task => task.roomReturnForTaskId);
       // Rework only replaces the rejected seats. A retained department still contributes its last valid receipt.
-      const kept = new Set(managedWorkInRound(tasks).workers);
       const replaced = tasks.filter(task =>
-        (task.roomManaged?.phase === 'work' && !kept.has(task)) ||
+        (task.roomManaged?.phase === 'work' && !managed?.workers.includes(task)) ||
         (run && (task.publicationRole === 'work' || task.publicationRole === 'review') &&
           (task.publicationRound ?? 1) < (run.round ?? 1)));
       const removed = new Set(replaced);
@@ -99,7 +137,7 @@ export function workEntries(projects: CollabProject[], view: CenterView) {
       if (view === 'deliveries' && !files && !patches && !checks && !summary?.result &&
           !tasks.some(task => task.artifactIssue || task.deliveryReceipt || task.workerHistory?.some(h => h.artifacts?.length) ||
             (!task.roomMessageId && task.status === 'completed' && task.result))) continue;
-      const focus = current.find(needsAnswer) ?? current.find(task => task.status === 'running') ??
+      const focus = managed?.focus ?? current.find(needsAnswer) ?? current.find(task => task.status === 'running') ??
         current.find(task => task.status === 'queued') ?? summary ?? current.at(-1);
       const routes = new Set(current.flatMap(task => task.deviceId || task.targetDeviceId || []));
       const round = first?.roomCourtRun ?? (first?.roomManaged ? 1 : undefined);
@@ -108,8 +146,8 @@ export function workEntries(projects: CollabProject[], view: CenterView) {
         accepted.set(first.roomMessageId, Math.max(round, accepted.get(first.roomMessageId) ?? 0));
       rows.push({
         key: project.id + ':' + id, project, message, run, tasks, current, replaced, routes: [...routes],
-        title: run?.goal || message?.text || first.title, round, focus, summary,
-        updated: Math.max(run?.createdAt || 0, ...tasks.map(task => task.updatedAt)), state, files, patches, checks,
+        title: run?.goal || message?.text || first.title, round, focus, summary, managed,
+        updated: Math.max(run?.createdAt || 0, managed?.progress ?? 0, ...tasks.map(task => task.updatedAt)), state, files, patches, checks,
       });
     }
     if (view === 'deliveries') for (const row of rows) {
@@ -120,12 +158,15 @@ export function workEntries(projects: CollabProject[], view: CenterView) {
   return rows.sort((a, b) => b.updated - a.updated);
 }
 
-export function reportText(row: WorkEntry) {
+export function reportText(row: Pick<WorkEntry, 'project' | 'title' | 'state' | 'updated' | 'run' | 'tasks' | 'replaced'>) {
   return [row.project.name + ' · ' + row.title, stateLabels[row.state], new Date(row.updated).toISOString(),
     row.run?.acceptance,
     ...row.tasks.map(task => [
       row.replaced.includes(task) ? t('历史版本 · 已替换', 'History · Replaced') : '',
-      task.roomAgentName || task.title, task.id, task.status, task.roomManaged?.reason, task.result,
+      task.roomManaged?.systemSummaryCause ? t('系统汇总', 'System summary') : task.roomAgentName || task.title,
+      task.id, task.status, task.roomManaged?.reason, managedFailure(task.result) ?? task.result,
+      ...(task.roomManaged?.phase === 'summary' ? (task.roomManaged.checklist ?? []).map(item =>
+        [item.label, item.status, item.evidence].filter(Boolean).join(' · ')) : []),
       task.worktree?.path, task.worktree?.branch, task.worktreePatchHash, task.deliveryReceipt?.pr,
       ...(task.publicationTests ?? []).map(test => test.command + ' · exit ' + test.exitCode),
       ...(task.publicationArtifacts ?? []).map(file => file.name + ' · ' + file.size + ' B · ' + file.sha256),

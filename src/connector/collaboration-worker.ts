@@ -1,4 +1,5 @@
 import { ManagedActivity, checkedTransfer } from './managed-activity.js';
+import { ManagedDebugApk, managedArtifacts } from './managed-artifacts.js';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ import { restoreReviewedWork, reviewFailedTask } from './worktree-review.js';
 import { PublicationBaselines, publicationAccess, runPublicationAgy, workerReport, workerReplyPrompt, type PublicationWorkspace } from './publication-execution.js';
 import { deliverPublication, recoverPublicationDelivery, refreshPublicationDelivery } from './publication-delivery.js';
 import type { PublicationDeliveryReceipt } from '../shared/publication-delivery.js';
-import { WORKER_EVIDENCE_DIR, ROOM_ATTACHMENT_MAX_WORKER_FILES, type RoomAttachmentGrant } from '../shared/room-attachments.js';
+import { WORKER_EVIDENCE_DIR, type RoomAttachmentGrant } from '../shared/room-attachments.js';
 import { uploadPublicationArtifacts } from './publication-artifacts.js';
 import { connectedDeviceTest } from '../shared/managed-checks.js';
 import { localTestDevice, readRoomAndroidDiagnostics, type RoomAndroidDiagnostics } from './room-android-diagnostics.js';
@@ -86,8 +87,11 @@ function taskPrompt({ projectName, task, context, files, previousResults, patche
 }
 
 async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: CollabAssignment, taskSignal: AbortSignal, worktree: TaskWorktree | null, permissionMode: PermissionMode,
-  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[], milestone?: (kind: RoomReplyMilestone) => void, activity?: ManagedActivity) {
+  pollApproval: (id: string, summary: string) => Promise<BridgeFrame>, prompt?: string, tests?: {command: string; exitCode: number}[], milestone?: (kind: RoomReplyMilestone) => void,
+  activity?: ManagedActivity, debugApk?: ManagedDebugApk) {
   const lifetime = new AbortController();
+  if (activity && assignment.task.workspaceEdits === false && runtime.closeForHandoff)
+    taskSignal = activity.watchRead(taskSignal);
   const signal = AbortSignal.any([taskSignal, lifetime.signal]);
   let threadId = '';
   let turnId = '';
@@ -142,9 +146,11 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
             if (payload.publicSummary === true && typeof payload.text === 'string') activity?.publicSummary(payload.text);
             break;
           case 'tool.started':
+            if (payload.debugApkBuild) debugApk?.observe(payload.debugApkBuild);
             activity?.tool(payload.managedStage ?? (payload.runningCheck ? 'test' : 'tool'));
             milestone?.(payload.runningCheck ? 'testing' : 'tool'); break;
           case 'tool.completed':
+            if (payload.debugApkBuild) debugApk?.observe(payload.debugApkBuild, payload.built === true);
             activity?.toolDone();
             if (tests && payload.testEvidence) {
               if (tests.length === 16) tests.shift();
@@ -214,7 +220,7 @@ async function runTask(runtime: CollaborationRuntime, cwd: string, assignment: C
   } finally {
     cleanup();
     lifetime.abort();
-    if (activity?.canPreserve && assignment.managedControl?.preserveWork && runtime.closeForHandoff) {
+    if (activity && (activity.stalledRead || (activity.canPreserve && assignment.managedControl?.preserveWork)) && runtime.closeForHandoff) {
       activity.stopped = await runtime.closeForHandoff();
     } else await runtime.close();
   }
@@ -421,17 +427,20 @@ export class CollaborationWorker {
               const deviceTarget = managed?.phase === 'work' && assignment.task.workspaceEdits && assignment.roomAndroidDiagnostics
                 ? managed.deviceTarget : undefined;
               const serial = deviceTarget ? await localTestDevice(deviceTarget, taskSignal) : undefined;
+              const requested = managed?.phase === 'work' && assignment.task.workspaceEdits && !transferredPaths &&
+                this.options.runtimeName === 'codex' && assignment.workerArtifacts ? assignment.requestedArtifacts : undefined;
+              const debugApk = requested?.debugApk ? new ManagedDebugApk(taskCwd) : undefined;
               const run = (prompt: string) => {
                 const writable = transferredPaths ?? (publication === 'write' ? [...assignment.task.allowedPaths!, ...(tree?.evidence ? [WORKER_EVIDENCE_DIR] : [])] : undefined);
                 if (access && this.options.runtimeName === 'antigravity') return runPublicationAgy(this.options.antigravityBin || 'agy', taskCwd, prompt,
-                  writable ?? [], taskSignal, botModel, activity && (() => activity.mark('reply')));
+                  writable ?? [], taskSignal, botModel, activity);
                 if (claude) return runClaudeCode(this.options.claudeBin || 'claude', taskCwd, prompt,
                   !roomDirectory && assignment.task.workspaceEdits === true, taskSignal, assignment.task.webSearch, writable, botModel);
                 return runTask(this.options.createRuntime(taskCwd, permissionMode, assignment.task.webSearch,
                   !!roomDirectory || access === 'read', !!access, botModel, assignment.roomToolApprovals,
                   managed && assignment.task.workspaceEdits ? assignment.requestedChecks : undefined), taskCwd, assignment, taskSignal, tree, permissionMode,
                   (approvalId, summary) => this.request('collab.pollApproval', { projectId: assignment.projectId,
-                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone, activity);
+                    taskId: assignment.task.id, claimId: assignment.claimId, approvalId, summary }), prompt, publicationTests, milestone, activity, debugApk);
               };
               if (assignment.patches?.length && access !== 'read') {
                 if (!tree) throw new Error('collab_dependency_requires_git_worktree');
@@ -464,7 +473,9 @@ export class CollaborationWorker {
                 deliveryReceipt = await deliverPublication(tree, assignment.task, taskSignal);
                 result = 'Git commit: ' + deliveryReceipt.commit;
               } else {
-                if (tree && assignment.workerArtifacts && !(await readdir(tree.path)).some(name => name.toLowerCase() === WORKER_EVIDENCE_DIR)) {
+                // Keep work products out of a managed code patch even when the
+                // owner only wants the local path and the relay withholds uploads.
+                if (tree && (assignment.workerArtifacts || managed) && !(await readdir(tree.path)).some(name => name.toLowerCase() === WORKER_EVIDENCE_DIR)) {
                   await mkdir(join(tree.path, WORKER_EVIDENCE_DIR));
                   tree.evidence = true;
                 }
@@ -473,9 +484,13 @@ export class CollaborationWorker {
                 const artifactPrompt = tree?.evidence ? '\nSave any generated evidence files inside ' + WORKER_EVIDENCE_DIR + '/. The optional "artifacts" array in worker_done lists up to four paths relative to that evidence directory, such as "tests.log". Include actual output produced for this task. Evidence is delivered separately from the Git patch.' : '';
                 const replyInstructions = workerReplyPrompt + artifactPrompt;
                 let prompt = workerReplies ? originalPrompt + '\n\n' + replyInstructions : originalPrompt;
-                if (managed && tree?.evidence) {
+                if (managed && tree && !(assignment.workerArtifacts && tree.evidence)) {
+                  prompt += '\n本次不上传成果文件。不要把构建输出、附件或日志放入 Git 补丁，仅报告本地结果和必要的测试回执。';
+                } else if (managed && tree?.evidence) {
                   prompt += '\n交付文件：如需向本项目交付 APK、压缩包、文档、报告或截图，请将本轮实际产出复制到当前工作树的 ' +
                     WORKER_EVIDENCE_DIR + '/ 顶层，最多 4 个普通文件，每个不超过 128 MiB。此目录会自动上传至项目成果交付中心，不参与代码补丁。禁止放入密钥、配置、私人数据、链接或与本轮无关的文件。';
+                  if (debugApk) prompt += '\n请在工作树根目录单独运行 ./gradlew :app:assembleDebug（Windows 可用 .\\gradlew.bat :app:assembleDebug）。构建成功时，连接器会自动交付本次新生成的 app/build/outputs/apk/debug/app-debug.apk。自定义输出仍需手动复制到证据目录。';
+                  if (requested?.testReport) prompt += '\n请单独运行测试命令。连接器会根据测试回执生成 test-report.md，无需复制原始日志。';
                 }
                 const answers: { event: string; message: string; reply: string }[] = [];
                 for (;;) {
@@ -515,21 +530,22 @@ export class CollaborationWorker {
               if (deviceTarget && serial && connectedDeviceTest(publicationTests)) {
                 deviceTestMatched = serial === await localTestDevice(deviceTarget, taskSignal);
               }
-              if (managed && tree?.evidence && this.options.relayUrl) {
+              if (managed && assignment.workerArtifacts && tree?.evidence && this.options.relayUrl) {
                 const dir = join(tree.path, WORKER_EVIDENCE_DIR);
-                // Only this connector-created directory is eligible. A task cannot nominate arbitrary host paths.
+                // A worker can nominate files only from this connector-created directory.
                 try {
                   if (!(await lstat(dir)).isDirectory()) throw new Error('collab_publication_artifact_path_invalid');
                   const outputs = await readdir(dir, { withFileTypes: true });
-                  if (outputs.length > ROOM_ATTACHMENT_MAX_WORKER_FILES || outputs.some(e => !e.isFile() ||
-                      e.name.startsWith('.') || /\.(?:pem|key|p12|pfx|jks|keystore|env|kdbx|ovpn)$/i.test(e.name))) {
+                  if (outputs.some(e => !e.isFile())) {
                     throw new Error('collab_publication_artifact_selection_invalid');
                   }
-                  if (outputs.length) {
+                  const sources = managedArtifacts(outputs.map(file => file.name), debugApk?.snapshot,
+                    requested?.testReport ? publicationTests : undefined);
+                  if (sources.length) {
+                    activity?.mark('delivery');
                     const grant = await this.request('collab.workerArtifactGrant', { projectId: assignment.projectId,
                       taskId: assignment.task.id, claimId: assignment.claimId }) as RoomAttachmentGrant;
-                    const files = await uploadPublicationArtifacts(this.options.relayUrl, tree.path,
-                      outputs.map(file => WORKER_EVIDENCE_DIR + '/' + file.name), grant, taskSignal,
+                    const files = await uploadPublicationArtifacts(this.options.relayUrl, tree.path, sources, grant, taskSignal,
                       { projectId: assignment.projectId, claimId: assignment.claimId });
                     artifactIds = files.map(file => file.id);
                   }
@@ -559,6 +575,8 @@ export class CollaborationWorker {
           } catch (error) {
             status = 'failed';
             result = deadline?.aborted && control && control.remainingMs <= 30 * 60_000 ? 'collab_managed_budget_reached' : publicError(error);
+            if (activity?.stalledRead && !deadline?.aborted)
+              result = activity.stopped ? 'collab_managed_read_stalled' : 'collab_managed_stop_unconfirmed';
             if (tree && control?.preserveWork && activity?.stopped && !signal.aborted && !deadline?.aborted &&
                 /quota|insufficient.balance|rate.limit|model.unavailable|HTTP.?429|timeout|network|no_final_reply|overloaded|service.unavailable/i.test(result)) {
               const checkout = tree;

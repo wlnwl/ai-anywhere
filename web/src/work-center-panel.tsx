@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CollabProject, CollabTask } from '../../src/shared/collaboration';
 import { t, dateLocale } from './i18n';
 import { RoomAttachmentList, useRoomAttachmentAccess, type RoomAttachmentRequest } from './room-attachments';
-import { managedStatus, managedRole, managedVerdict, recoveryLabel, RoomReplyProgress } from './room-reply-progress';
+import { managedHeadline, ManagedProgress, managedRole, managedVerdict, recoveryLabel, RoomReplyProgress } from './room-reply-progress';
 import { rememberDirectDevice } from './direct-channels';
-import { reportText, stateLabels, workEntries, type CenterView, type DirectDevice, type WorkEntry } from './work-center';
+import { managedFailure, reportText, stateLabels, workEntries, type CenterView, type DirectDevice, type WorkEntry } from './work-center';
 import { ProjectMemory, type ProjectPolicy } from './project-memory';
 import { TaskPush } from './task-push';
-import { AcceptanceChecklist, Handover } from './managed-evidence';
+import { AcceptanceChecklist, Handover, Patch, downloadText } from './managed-evidence';
 import './work-center-panel.css';
 
 const clock = new Intl.DateTimeFormat(dateLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -28,44 +28,6 @@ type Props = {
   openThread(projectId: string, spaceId: string, messageId: string): void;
 };
 
-function download(filename: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function Patch({ projectId, task, request, online }: { projectId: string; task: CollabTask } & Pick<Props, 'request' | 'online'>) {
-  const [patch, setPatch] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  async function load() {
-    setLoading(true);
-    setFailed(false);
-    try {
-      setPatch((await request<{ content: string }>('collab.taskPatch', { projectId, taskId: task.id })).content);
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }
-  return <div className="center-patch">
-    <code title={task.worktreePatchHash}>SHA-256 · {task.worktreePatchHash?.slice(0, 12)}</code>
-    {patch == null
-      ? <button type="button" disabled={loading || !online} onClick={() => void load()}>
-          {loading ? t('读取中…', 'Loading…') : t('查看补丁', 'View patch')}</button>
-      : <><button type="button" onClick={() => setPatch(undefined)}>{t('收起', 'Hide')}</button>
-          <button type="button" onClick={() => download(task.id + '.patch', patch)}>{t('下载补丁', 'Download patch')}</button>
-          <pre dir="ltr">{patch || t('没有代码改动', 'No changes')}</pre></>}
-    {failed && <span role="alert">{t('读取或校验补丁失败，请重试。', 'Could not read or verify this patch. Try again.')}</span>}
-  </div>;
-}
-
 function stageLabel(task: CollabTask) {
   if (task.roomCourtStage) return {
     draft: t('拟案', 'Draft'), review: t('方案复核', 'Review'), dispatch: t('派工', 'Dispatch'),
@@ -77,6 +39,7 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
   { entry: WorkEntry; back(): void }) {
   const { project, tasks, message, run, summary, focus } = entry;
   const access = useRoomAttachmentAccess(project.id, online ? request : undefined);
+  const loadPatch = async (taskId: string) => (await request<{ content: string }>('collab.taskPatch', { projectId: project.id, taskId })).content;
   const source = new URLSearchParams({ project: project.id });
   if (run) {
     source.set('run', run.id);
@@ -105,7 +68,7 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
           <code>{command}</code><b data-ok={exitCode === 0}>{t('退出码', 'Exit')} {exitCode}</b>
         </div>)}
         {task.worktree && <p className="center-meta">{task.worktree.branch}<br />{task.worktree.path}</p>}
-        {task.worktreePatchHash && <Patch key={task.worktreePatchHash} task={task} projectId={project.id} request={request} online={online} />}
+        {task.worktreePatchHash && <Patch key={task.worktreePatchHash} task={task} load={online ? loadPatch : undefined} preview />}
         {task.deliveryReceipt && <p>Git · <code>{task.deliveryReceipt.commit}</code>
           {task.deliveryReceipt.pr?.startsWith('https://github.com/') &&
             <> · <a href={task.deliveryReceipt.pr} target="_blank" rel="noopener">GitHub PR ↗</a></>}</p>}
@@ -116,7 +79,7 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
       <button type="button" className="center-back" onClick={back}>← {t('列表', 'List')}</button>
       <span className="center-state" data-state={entry.state}>{stateLabels[entry.state]}</span>
       <span className="center-tools-spacer" />
-      <button type="button" onClick={() => download('AI-Anywhere-' + (focus?.id ?? run?.id) + '.txt', reportText(entry))}>{t('导出报告', 'Export report')}</button>
+      <button type="button" onClick={() => downloadText('AI-Anywhere-' + (focus?.id ?? run?.id) + '.txt', reportText(entry))}>{t('导出报告', 'Export report')}</button>
       {message ? <button type="button" className="collab-primary"
         onClick={() => openThread(project.id, message.workspaceId || '', message.id)}>{t('查看原帖', 'Open thread')} ↗</button>
         : <a href={'/workspace?' + source} target="_blank" rel="noopener">{pending ? t('查看并确认方案', 'Review plan') : run ? t('打开作业', 'Open run') : t('项目任务', 'Project tasks')} ↗</a>}
@@ -131,13 +94,14 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
       {run.plan?.steps.length ? <ol>{run.plan.steps.map(step => <li key={step.key}>{step.title} · {name(step.assigneeId)}</li>)}</ol>
         : <p>{t('打开作业，添加分工并确认后开始执行。', 'Open the run, assign steps and confirm the plan to start.')}</p>}
     </section>}
+    {entry.managed && <ManagedProgress run={entry.managed} />}
     {checklist?.length ? <AcceptanceChecklist items={checklist} /> : null}
-    {focus && managedStatus(focus) && <p role="status">{managedStatus(focus)}</p>}
     {focus?.approval?.decision === null && <pre>{focus.approval.summary}</pre>}
     {focus?.workerEvents?.filter(e => !e.repliedAt).map(event => <pre key={event.id}>{event.message}</pre>)}
     {receipt?.result && <section className="center-report">
-      <h4>{receipt === summary ? t('总指挥汇总', 'Coordinator summary') : t('最新回报', 'Latest report')}</h4>
-      <pre>{receipt.result}</pre>
+      <h4>{receipt.roomManaged?.systemSummaryCause ? t('系统汇总', 'System summary')
+        : receipt === summary ? t('总指挥汇总', 'Coordinator summary') : t('最新回报', 'Latest report')}</h4>
+      <pre>{managedFailure(receipt.result) ?? receipt.result}</pre>
       {receipt.status === 'completed' && policy.canManage && <ProjectMemory key={receipt.id} {...policy} project={project}
         suggestion={receipt.result} />}
     </section>}
@@ -152,13 +116,13 @@ function Details({ entry, name, request, online, openThread, view, back, policy 
     {!!tasks.length && <><h4>{t('执行记录', 'Activity')} · {tasks.length}</h4>
     <ol className="center-stages">
       {tasks.map(task => <li key={task.id} data-state={task.status}>
-        <div><strong>{task.roomAgentName || name(task.deviceId || task.targetDeviceId || '')}</strong>
+        <div><strong>{task.roomManaged?.systemSummaryCause ? t('系统', 'System') : task.roomAgentName || name(task.deviceId || task.targetDeviceId || '')}</strong>
           <time>{clock.format(task.updatedAt)}</time></div>
         <p>{stageLabel(task)} · {task.status === 'failed' ? t('失败', 'Failed') : stateLabels[task.status]}</p>
         {task.handover && <Handover value={task.handover} name={name} />}
         {managedVerdict(task) && <p>{managedVerdict(task)}</p>}
         {task.roomManaged?.phase === 'summary' && recoveryLabel(task) && <p>{recoveryLabel(task)}</p>}
-        {task.result && task !== receipt && <details><summary>{t('查看回报', 'View report')}</summary><pre>{task.result}</pre></details>}
+        {task.result && task !== receipt && <details><summary>{t('查看回报', 'View report')}</summary><pre>{managedFailure(task.result) ?? task.result}</pre></details>}
         {task.roomProgress && <RoomReplyProgress task={task} sentAt={task.createdAt} />}
       </li>)}
     </ol></>}
@@ -269,6 +233,7 @@ export default function WorkCenter({ policy, projects, viewerId, devices, name, 
                   ? [row.files && t(row.files + ' 个文件', row.files + ' files'), row.patches && t(row.patches + ' 份补丁', row.patches + ' patches'),
                       row.checks && t(row.checks + ' 条测试记录', row.checks + ' checks')].filter(Boolean).join(' · ') || t('文字报告', 'Report')
                   : row.run?.status === 'proposed' ? t('待确认方案', 'Awaiting plan confirmation')
+                  : row.managed ? managedHeadline(row.managed)
                   : row.focus && [row.focus.roomAgentName || row.routes.map(name).join(' / '), managedRole(row.focus) || recoveryLabel(row.focus)].filter(Boolean).join(' · ')}
               </span>
             </button>)}

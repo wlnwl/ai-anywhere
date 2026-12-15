@@ -5,8 +5,12 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -27,12 +31,14 @@ import static local.ai.anywhere.CommandLedger.*;
 
 /** Account-level view over the existing, authorized project and connector directory. */
 final class TaskCenterUi {
+    private static final String[] STAGES = {"拟案", "复核", "派工", "执行", "验收", "汇总"};
     private final MainActivity app;
     final ResultExports exports;
     private final ProjectControls controls;
     private String account = "", origin = "", request = "", status = "全部", query = "";
     private Dialog dialog;
     private DialogUi.Sheet detail;
+    private Run detailRun;
     private AppPalette palette;
     private LinearLayout list, tabs, filters;
     private ScrollView scroll;
@@ -59,6 +65,7 @@ final class TaskCenterUi {
     void close() {
         if (detail != null) detail.dismiss();
         detail = null;
+        detailRun = null;
         if (dialog != null) dialog.dismiss();
         exports.cancel();
         clear();
@@ -214,6 +221,7 @@ final class TaskCenterUi {
             runs = collect(data);
             sync.setText("最近同步 " + ChatSurfaceUi.formatTime(System.currentTimeMillis()));
             draw();
+            refreshManagedDetail();
         }
         schedule(dirty ? 250 : 30000);
     }
@@ -266,7 +274,8 @@ final class TaskCenterUi {
             title.setMaxLines(2);
             title.setEllipsize(TextUtils.TruncateAt.END);
             card.addView(title);
-            if (!run.detail.isEmpty()) card.addView(label(run.detail, 13, palette.text, false));
+            if (run.managed) addProgress(card, palette, run);
+            else if (!run.detail.isEmpty()) card.addView(label(run.detail, 13, palette.text, false));
             if (!run.reason.isEmpty() && !run.state.equals(DONE)) {
                 TextView reason = label(run.reason, 13, palette.muted, false);
                 reason.setMaxLines(2);
@@ -276,7 +285,8 @@ final class TaskCenterUi {
             String evidence = (run.files > 0 ? "文件 " + run.files + " · " : "") +
                     (run.patches > 0 ? "补丁 " + run.patches + " · " : "") +
                     (run.tests > 0 ? "测试命令 " + (run.tests - run.failedTests) + "/" + run.tests + " · " : "");
-            card.addView(label(evidence + time + "   ›", 12, palette.muted, false));
+            if (!run.managed || !evidence.isEmpty())
+                card.addView(label(evidence + (run.managed ? "详情" : time) + "   ›", 12, palette.muted, false));
             card.setFocusable(true);
             card.setOnClickListener(v -> showDetails(run));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -338,12 +348,20 @@ final class TaskCenterUi {
             card.setBackground(ChatSurfaceUi.rounded(app, palette.panelSurface, palette.rim, DesignTokens.RADIUS_PANEL));
             card.addView(label(name, 15, palette.text, true));
             card.addView(label(agentState(state), 13, palette.accent, true));
+            if ("offline".equals(state) && !id.startsWith("api:")) {
+                long seen = route.optLong("lastSeenAt");
+                if (seen > 0) card.addView(label("最后在线 " + format.format(new java.util.Date(seen)), 12, palette.muted, false));
+                card.addView(label("托管任务可由项目已授权的候补接管，直聊仍等待原设备。", 13, palette.muted, false));
+            }
             if (entry != null) {
                 StringBuilder info = new StringBuilder();
                 String[] keys = {"checkedAt","lastSuccess","expiresAt","blockedUntil"};
                 String[] titles = {"检查于","最近成功","登录到期","暂停派发至"};
                 for (int i = 0; i < keys.length; i++) if (entry.optLong(keys[i]) > 0)
                     info.append(titles[i]).append(" ").append(format.format(new java.util.Date(entry.optLong(keys[i])))).append("   ");
+                long due = entry.optLong("nextProbeAt");
+                if (entry.optInt("failures") > 0 && due > System.currentTimeMillis() && due != entry.optLong("blockedUntil"))
+                    info.append("最早复查 ").append(format.format(new java.util.Date(due))).append("   ");
                 if (entry.has("latencyMs")) info.append(entry.optLong("latencyMs")).append(" ms   ");
                 if (entry.optInt("failures") > 0) info.append("连续失败 ").append(entry.optInt("failures")).append(" 次");
                 if (info.length() > 0) card.addView(label(info.toString().trim(), 12, palette.muted, false));
@@ -402,16 +420,69 @@ final class TaskCenterUi {
 
     private void toast(String value) { Toast.makeText(app, value, Toast.LENGTH_SHORT).show(); }
 
+    void addProgress(LinearLayout target, AppPalette colors, Run run) {
+        target.addView(label(run.progress(), 13, colors.accent, true));
+        boolean live = run.state.equals(RUNNING) || run.state.equals(ACTION);
+        if (live && run.stage > 0) {
+            SpannableStringBuilder flow = new SpannableStringBuilder();
+            for (int i = 0; i < STAGES.length; i++) {
+                if (i > 0) flow.append(" › ");
+                int start = flow.length();
+                flow.append(STAGES[i]);
+                if (i + 1 == run.stage) {
+                    flow.setSpan(new ForegroundColorSpan(colors.accent), start, flow.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    flow.setSpan(new StyleSpan(Typeface.BOLD), start, flow.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            TextView path = label("", 12, colors.muted, false);
+            path.setText(flow);
+            target.addView(path);
+        }
+        if (!run.detail.isEmpty()) target.addView(label(run.detail, 13, colors.text, false));
+        String time = run.progressAt > 0 ? "最近进展 " + ChatSurfaceUi.formatTime(run.progressAt) : live ? "等待首次进展" : "";
+        String elapsed = run.elapsed(System.currentTimeMillis());
+        if (!elapsed.isEmpty()) time += (time.isEmpty() ? "" : " · ") + "已用 " + elapsed;
+        if (!time.isEmpty()) target.addView(label(time, 12, colors.muted, false));
+        String note = !run.retained.isEmpty() ? "沿用 " + run.retained.size() + " 份回执" : "";
+        if (live && run.deadline > 0) note += (note.isEmpty() ? "" : " · ") + "本轮截止 " + ChatSurfaceUi.formatTime(run.deadline);
+        if (!note.isEmpty()) target.addView(label(note, 12, colors.muted, false));
+    }
+
+    private void refreshManagedDetail() {
+        if (detail == null || detailRun == null) return;
+        for (Run next : runs) {
+            if (!next.managed || next.post == null || next.round != detailRun.round ||
+                    !next.project.optString("id").equals(detailRun.project.optString("id")) ||
+                    !next.post.optString("id").equals(detailRun.post.optString("id"))) continue;
+            if (detailRun.latest == next.latest && detailRun.latestAccepted == next.latestAccepted &&
+                    detailRun.at == next.at && (detailRun.state.equals(DONE) || detailRun.state.equals(BLOCKED))) return;
+            detail.content.removeAllViews();
+            fillDetails(detail, next);
+            return;
+        }
+        detail.dismiss();
+    }
+
     private void showDetails(Run run) {
-        DialogUi.Sheet sheet = app.popupUi.create(run.project.optString("name"), run.state +
+        DialogUi.Sheet sheet = app.popupUi.create(run.project.optString("name"), run.managed ? "总指挥托管 · 第 " + run.round + " 轮" : run.state +
                 (run.publication != null ? " · 作业" : run.post == null ? "" : " · 第 " + run.round + " 轮" + (run.latestAccepted ? " · 最新验收通过" : !run.latest ? " · 历史" : "")), null);
+        detail = sheet;
+        sheet.dialog.setOnDismissListener(v -> { if (detail == sheet) { detail = null; detailRun = null; } });
+        fillDetails(sheet, run);
+        sheet.show();
+    }
+
+    private void fillDetails(DialogUi.Sheet sheet, Run run) {
+        detailRun = run.managed && run.post != null ? run : null;
         TextView goal = label(run.title, 14, palette.text, true);
         goal.setMaxLines(3);
         goal.setEllipsize(TextUtils.TruncateAt.END);
         goal.setOnClickListener(v -> goal.setMaxLines(goal.getMaxLines() == 3 ? Integer.MAX_VALUE : 3));
         sheet.content.addView(goal);
-        detail = sheet;
-        sheet.dialog.setOnDismissListener(v -> { if (detail == sheet) detail = null; });
+        if (run.managed) {
+            sheet.content.addView(label(run.state + (run.latest ? "" : " · 历史"), 13, run.state.equals(BLOCKED) ? palette.error : palette.accent, true));
+            addProgress(sheet.content, palette, run);
+        }
         if (!run.reason.isEmpty()) sheet.content.addView(app.popupUi.label(run.reason));
         if (run.publication != null) {
             if (run.state.equals(ACTION)) sheet.content.addView(app.popupUi.label("请由发布者进入工作台查看并确认方案。"));
@@ -442,14 +513,13 @@ final class TaskCenterUi {
         }
         sheet.content.addView(app.popupUi.actionLink("项目记忆与故障接管", "查看项目共享信息和候补节点",
                 () -> controls.open(directory, account, origin, run.project)));
-        sheet.setSecondary("导出报告", () -> exports.report(run));
+        sheet.setSecondary("导出报告", () -> exports.report(run, false));
         sheet.setPrimary(run.publication != null ? ("proposed".equals(run.publication.optString("status")) ? "查看方案" : "打开作业")
                 : run.post == null ? "查看项目" : "查看原帖", () -> {
             sheet.dismiss();
             openSource(run);
             if (dialog != null) dialog.dismiss();
         });
-        sheet.show();
     }
 
     private String routeName(String id) {
@@ -465,7 +535,7 @@ final class TaskCenterUi {
         String statusName = "completed".equals(state) ? "完成" : "failed".equals(state) ? "失败" :
                 "queued".equals(state) ? "排队" : "running".equals(state) ? "执行中" : "已取消";
         String name = task.optString("roomAgentName", task.optString("title"));
-        String line = (role.isEmpty() ? "" : role + " · ") + name + " · " + statusName;
+        String line = (systemSummary(task) ? role : (role.isEmpty() ? "" : role + " · ") + name) + " · " + statusName;
         String verdict = verdict(task);
         String prefix = historical ? "已替换 · " : run.retained.contains(task.optString("id")) ? "沿用 · " : "";
         target.addView(label(prefix + line + (verdict.isEmpty() ? "" : " · " + verdict), 14, palette.accent, true));
@@ -473,7 +543,7 @@ final class TaskCenterUi {
         if (handover != null) target.addView(app.popupUi.label("故障接管 · " + routeName(handover.optString("from")) +
                 " → " + routeName(handover.optString("to")) + " · " + ChatSurfaceUi.formatTime(handover.optLong("at")) +
                 "\n" + handover.optString("reason")));
-        String note = task.optString("result");
+        String note = resultText(task);
         if (!note.isEmpty()) {
             TextView body = label(note, 14, palette.text, false);
             body.setMaxLines(5);

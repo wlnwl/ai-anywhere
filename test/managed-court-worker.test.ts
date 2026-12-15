@@ -83,7 +83,9 @@ test('managed Works hands off an isolated Git patch and observed test while ordi
             assert.equal(worktree?.base, base);
             assert.equal(await readFile(join(cwd, 'tracked.txt'), 'utf8'), 'baseline\n');
             await writeFile(join(cwd, 'tracked.txt'), 'implemented\n');
-            const probe = spawnSync(process.execPath, ['--test', 'probe.test.cjs'], { cwd, windowsHide: true, encoding: 'utf8' });
+            const probe = spawnSync(process.execPath, ['--test', 'probe.test.cjs'], {
+              cwd, windowsHide: true, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+            });
             assert.equal(probe.status, 0, probe.stdout + probe.stderr);
             emit('tool.completed', { testEvidence: observedPublicationTest('node --test probe.test.cjs', probe.status, checks) });
           } else {

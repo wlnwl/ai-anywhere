@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { CollabAssignment } from '../shared/collaboration.js';
-import { transferPaths, type ManagedStage } from '../shared/managed-policy.js';
+import { activityTimeout, transferPaths, type ManagedStage } from '../shared/managed-policy.js';
 import { normalizeTurnProgress, type TurnProgress } from '../shared/turn-progress.js';
 
 export function commandStage(command: unknown, test: boolean): ManagedStage {
@@ -22,6 +22,7 @@ export class ManagedActivity {
   private readonly timer: NodeJS.Timeout;
   private tools = 0;
   private safe = true;
+  private read?: { controller: AbortController; lastProgress: number; firstResponseOnly: boolean };
   ended = false;
   stopped = false;
 
@@ -30,11 +31,26 @@ export class ManagedActivity {
     this.timer.unref();
   }
   private send() {
+    const read = this.read;
+    // Leave the first warning window for slow models. The connector, not the
+    // relay, can distinguish a silent read from a live command or approval.
+    if (read && this.safe && !this.ended && this.tools === 0 &&
+        (this.stage === 'model' || (this.stage === 'reply' && !read.firstResponseOnly)) &&
+        Date.now() - read.lastProgress >= 2 * activityTimeout(this.stage, false)) {
+      read.controller.abort(new Error('collab_managed_stop_unconfirmed'));
+      return;
+    }
     if (this.sending) return;
     this.sending = true;
     void this.publish(this.stage, this.sequence).catch(() => {}).finally(() => { this.sending = false; });
   }
+  watchRead(signal: AbortSignal, firstResponseOnly = false) {
+    this.read = { controller: new AbortController(), lastProgress: Date.now(), firstResponseOnly };
+    return AbortSignal.any([signal, this.read.controller.signal]);
+  }
+  get stalledRead() { return this.read?.controller.signal.aborted === true; }
   mark(stage: ManagedStage = this.stage) {
+    if (this.read) this.read.lastProgress = Date.now();
     ++this.sequence;
     const changed = this.stage !== stage;
     this.stage = stage;
