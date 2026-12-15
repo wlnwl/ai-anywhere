@@ -900,7 +900,6 @@ public class MainActivity extends Activity {
        taskCenter.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        researchRoom.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
        localAgentRelay.authenticated(e.optString("teamAccountId"),e.optString("relayOrigin"));
-       if (localAgentUi != null) localAgentUi.onRelayStateChanged();
        teamUsername=e.optString("teamAccount");authenticatedDraftOrigin=relayOrigin(server);bindComposerDraft();dismissTeamDialog();
        phoneShellAccount = e.optString("teamAccountId", "");
        if (phoneShellAccount.isEmpty()) phoneShellAccount = teamUsername;
@@ -1302,7 +1301,6 @@ public class MainActivity extends Activity {
    taskCenter.close();
    researchRoom.disconnected();
    localAgentRelay.disconnected();
-   if (localAgentUi != null) localAgentUi.onRelayStateChanged();
    relayAuthenticated=false;inventory=new JSONArray();dismissDeviceSheet();invalidateDeviceConnection();
  }
 

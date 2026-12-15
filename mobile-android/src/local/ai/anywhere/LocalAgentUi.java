@@ -77,7 +77,10 @@ final class LocalAgentUi {
     private TextView attachmentName, attachmentLabel;
     private LocalAgentAttachment selectedAttachment;
     private AttachmentRead attachmentRead;
-    private boolean computerVision;
+    // Only presentation data lives in the chat. Actual sends still resolve the current credentials.
+    private boolean computerVision, modelReady;
+    private String textRecipient, visionRecipient;
+    private long labelRevision;
     private String attachmentPickerSession;
     private JSONObject session;
     private String sessionId = "";
@@ -96,9 +99,9 @@ final class LocalAgentUi {
         credentials = new LocalAgentCredentials(activity);
         usageLedger = new LocalAgentUsageLedger(activity.getNoBackupFilesDir());
         usageUi = new LocalAgentUsageUi(activity, usageLedger);
-        modelProfiles = new LocalAgentModelProfilesUi(activity, () -> {
+        modelProfiles = new LocalAgentModelProfilesUi(activity, state -> {
             if (status != null && !running) status.setVisibility(View.GONE);
-            updateModelLabel();
+            if (dialog != null) updateModelLabel(state);
         }, this::sheet, usageUi::open);
         skills = new LocalAgentSkillsUi(activity);
         memory = new LocalAgentMemoryUi(activity);
@@ -197,6 +200,9 @@ final class LocalAgentUi {
     }
 
     private void showChat() {
+        modelReady = false;
+        computerVision = false;
+        textRecipient = visionRecipient = "";
         palette = AppPalette.read(activity);
         ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, palette);
         dialog = screen.dialog;
@@ -273,7 +279,7 @@ final class LocalAgentUi {
         attachmentLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         file.addView(attachmentLabel);
         attachmentRow.addView(file, new LinearLayout.LayoutParams(0, -2, 1f));
-        removeAttachment = pill("移除附件", () -> { draftRevision++; clearAttachment(); updateModelLabel(); });
+        removeAttachment = pill("移除附件", () -> { draftRevision++; clearAttachment(); });
         attachmentRow.addView(removeAttachment);
         LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.bottomMargin = dp(4);
         panel.addView(attachmentRow, attLp);
@@ -341,7 +347,7 @@ final class LocalAgentUi {
             dialog = null; input = null; rows = null; scroll = null; status = null;
         });
         render();
-        updateModelLabel();
+        updateModelLabel(null);
         dialog.show();
         panel.requestFocus();
         queueUi.refresh();
@@ -409,6 +415,7 @@ final class LocalAgentUi {
     }
     private void send(boolean human) {
         if(input==null)return;
+        if (modelProfiles.isSwitching()) { banner("正在切换模型，请稍后发送。", false); return; }
         String original = input.getText().toString();
         if (NativeWorkspaces.matches(original)) {
             if(!human || queueUi.queueing()) {banner("请从当前对话打开本机工具",false);return;}
@@ -1097,42 +1104,46 @@ final class LocalAgentUi {
         modelProfiles.openActiveEditor();
     }
 
-    void onRelayStateChanged() {
-        if (dialog != null && dialog.isShowing()) {
-            updateModelLabel();
-            if (transcript.length() == 0) render();
+    private void updateModelLabel(LocalAgentCredentials.Snapshot saved) {
+        long revision = ++labelRevision;
+        if (saved != null) {
+            displayModel(saved);
+            return;
         }
+        modelReady = false;
+        updateControls();
+        modelProfiles.readForChat(models -> {
+            if (revision == labelRevision && dialog != null && dialog.isShowing()) displayModel(models);
+        });
     }
 
-    private void updateModelLabel() {
-        if (modelButton == null) return;
-        try {
-            LocalAgentCredentials.Snapshot models = credentials.snapshot();
+    private void displayModel(LocalAgentCredentials.Snapshot models) {
+        modelReady = true;
+        if (models != null) {
             LocalAgentCredentials.Profile profile = models.active();
             LocalAgentCredentials.Profile vision = models.vision();
             computerVision = vision != null && vision.config.isComputerModel();
             modelButton.setText(profile == null ? "选用模型" : profile.name);
             modelButton.setContentDescription(profile == null ? "选用模型" : "模型设置，" + profile.name + "，" + profile.config.model);
-            if (selectedAttachment != null) {
-                boolean visual = selectedAttachment.usesVision();
-                LocalAgentCredentials.Profile recipient = visual ? vision : profile;
-                String destination = recipient != null
-                        ? (visual ? "图片模型 · " : "文字模型 · ") + recipient.name + "（" + recipient.config.model + "）"
-                        : visual ? visionUnavailable(models) : "请先选用模型";
-                attachmentLabel.setText(destination);
-                attachmentLabel.setTooltipText(destination);
-                if (computerVision && selectedAttachment.pickedPdf != null && attachmentRead == null)
-                    readPickedAttachment(selectedAttachment.pickedPdf, false);
-            }
-            if (transcript.length() == 0 && rows != null) render();
-        } catch (Exception error) {
-            if (selectedAttachment != null) {
-                attachmentLabel.setText("无法读取模型配置");
-                attachmentLabel.setTooltipText(null);
-            }
+            textRecipient = profile == null ? "请先选用模型" : "文字模型 · " + profile.name + "（" + profile.config.model + "）";
+            visionRecipient = vision == null ? visionUnavailable(models) : "图片模型 · " + vision.name + "（" + vision.config.model + "）";
+        } else {
+            computerVision = false;
+            textRecipient = visionRecipient = "无法读取模型配置";
             modelButton.setText("重新配置模型");
             modelButton.setContentDescription("重新配置模型");
             banner("模型凭据暂不可读，请重新配置。", true);
+        }
+        updateRecipient();
+    }
+
+    private void updateRecipient() {
+        if (selectedAttachment != null) {
+            String destination = !modelReady ? "正在读取模型配置…" : selectedAttachment.usesVision() ? visionRecipient : textRecipient;
+            attachmentLabel.setText(destination);
+            attachmentLabel.setTooltipText(destination);
+            if (modelReady && computerVision && selectedAttachment.pickedPdf != null && attachmentRead == null)
+                readPickedAttachment(selectedAttachment.pickedPdf, false);
         }
         updateControls();
     }
@@ -1383,7 +1394,7 @@ final class LocalAgentUi {
     }
     /** Keep the reader in place during updates, including when the keyboard changes the viewport. */
     private final class ConversationScroll extends ScrollView {
-        static final int PAGE_SIZE = 64;
+        static final int INITIAL_ROWS = 40, PAGE_SIZE = 64;
         final Button latest;
         boolean following = true;
         boolean jumpRequested, unread;
@@ -1429,7 +1440,7 @@ final class LocalAgentUi {
         }
 
         int pageStart(int end, boolean details) {
-            int remaining = PAGE_SIZE;
+            int remaining = end == transcript.length() ? INITIAL_ROWS : PAGE_SIZE;
             for (int i = end - 1; i >= 0; i--) {
                 if (visibleRow(transcript.optJSONObject(i), details) && --remaining == 0) return i;
             }
@@ -1610,8 +1621,8 @@ final class LocalAgentUi {
         boolean adding=queueUi.queueing();
         boolean enabled = adding ? attachmentRead==null && selectedAttachment==null && !input.getText().toString().trim().isEmpty()
                 : !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null && (selectedAttachment != null || !input.getText().toString().trim().isEmpty());
-        enabled=enabled && !sessionId.equals(deletingSession);
-        attachButton.setEnabled(!adding && !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null);
+        enabled=enabled && modelReady && !sessionId.equals(deletingSession);
+        attachButton.setEnabled(modelReady && !adding && !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null);
         if (send.isEnabled() != enabled) {
             send.setEnabled(enabled);
             ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
@@ -1746,7 +1757,7 @@ final class LocalAgentUi {
         updateRemoveLabel();
         attachmentRow.setVisibility(View.VISIBLE);
         status.setVisibility(View.GONE);
-        updateModelLabel();
+        updateRecipient();
     }
     private void clearAttachment() {
         if (attachmentRead != null) { attachmentRead.cancel(); attachmentRead = null; }

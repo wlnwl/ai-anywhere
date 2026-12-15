@@ -460,6 +460,14 @@ public final class SendFlightSmoke extends Instrumentation {
                 check(!saved.contains("PRIVATE_") && new JSONObject(saved).getJSONArray("history").length() == 401,
                         "memory or attachment leaked, or history lost");
                 check(messages.toString().contains("PRIVATE_DATA"), "active input mutated");
+                long renderStart = android.os.SystemClock.elapsedRealtimeNanos();
+                rows.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    public boolean onPreDraw() {
+                        rows.getViewTreeObserver().removeOnPreDrawListener(this);
+                        result.putLong("firstLayoutUs", (android.os.SystemClock.elapsedRealtimeNanos() - renderStart) / 1000);
+                        return true;
+                    }
+                });
                 started = android.os.Debug.threadCpuTimeNanos();
                 call(chat, "render");
                 result.putLong("renderCpuUs", (android.os.Debug.threadCpuTimeNanos() - started) / 1000);
@@ -467,6 +475,7 @@ public final class SendFlightSmoke extends Instrumentation {
             });
             awaitLayout(rows, 0);
             result.putInt("initialRows", rows.getChildCount());
+            check(result.getLong("firstLayoutUs") > 0, "missing first layout");
             check(!scroll.canScrollVertically(1) && findText(rows,"第 200 次验收") != null, "not showing latest messages");
             check(rows.getChildCount() <= 65 && findText(rows,"第 1 次验收") == null, "built entire long transcript");
             String marker = "第 186 次验收";
@@ -695,9 +704,12 @@ public final class SendFlightSmoke extends Instrumentation {
             awaitLayout(rows, 0);
             int emptyHeight = composer.getHeight();
             result.putString("composer", emptyHeight + "," + composer.getWidth());
+            // Earlier rows may be paged out. Follow a message by identity even after prepends.
+            JSONObject selected = sample.getJSONObject(41);
             TextView paragraph = ui(() -> {
                 check(!scroll.canScrollVertically(1) && scroll.canScrollVertically(-1), "chat did not start at bottom");
-                TextView text = (TextView) rows.getChildAt(31);
+                TextView text = rows.findViewWithTag(selected);
+                check(text != null, "assistant paragraph not loaded");
                 scroll.scrollTo(0, text.getTop());
                 android.text.Selection.setSelection((android.text.Spannable) text.getText(), 0, 4);
                 return text;
@@ -721,9 +733,9 @@ public final class SendFlightSmoke extends Instrumentation {
             captureBubbles(rows, "reading");
             result.putString("scroll", offset + "," + afterReceipt + "," + scroll.getScrollY());
             check(offset > 0 && offset == afterReceipt && offset == scroll.getScrollY(), "updates moved the reader");
-            check(paragraph == rows.getChildAt(31) && paragraph.getSelectionStart() == 0 && paragraph.getSelectionEnd() == 4,
+            check(paragraph == rows.findViewWithTag(selected) && paragraph.getSelectionStart() == 0 && paragraph.getSelectionEnd() == 4,
                     "updates rebuilt selected text");
-            check(findReceipt(rows.getChildAt(60), "对方已收到") != null, "receipt lost on append");
+            check(findReceipt(rows.findViewWithTag(last), "对方已收到") != null, "receipt lost on append");
             Button latest = (Button) field(scroll, "latest");
             check(latest.isShown() && "有新消息".contentEquals(latest.getContentDescription()), "unread reply not indicated");
             check(draft.getMaxLines() == 1 && composer.getHeight() <= Math.round(58 * draft.getResources().getDisplayMetrics().density),

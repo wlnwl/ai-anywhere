@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -27,19 +28,21 @@ import java.util.function.Supplier;
 /** Named model configurations; saving and selecting are local operations, never a test request. */
 final class LocalAgentModelProfilesUi {
     interface SheetFactory { DialogUi.Sheet create(String eyebrow, String title, String detail); }
-    private static final ExecutorService READER = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "local-agent-model-read"); thread.setDaemon(true); return thread;
+    private static final ExecutorService MODEL_IO = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "local-agent-model-io"); thread.setDaemon(true); return thread;
     });
     private final MainActivity activity;
     private final LocalAgentCredentials credentials;
-    private final Runnable changed, openUsage;
+    private final Consumer<LocalAgentCredentials.Snapshot> changed;
+    private final Runnable openUsage;
+    private boolean switching;
     private final SheetFactory factory;
     private final List<DialogUi.Sheet> owned = new ArrayList<>();
     private final List<EditorRequests> editors = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private volatile DialogUi.Sheet reading;
 
-    LocalAgentModelProfilesUi(MainActivity activity, Runnable changed, SheetFactory factory, Runnable openUsage) {
+    LocalAgentModelProfilesUi(MainActivity activity, Consumer<LocalAgentCredentials.Snapshot> changed, SheetFactory factory, Runnable openUsage) {
         this.activity = activity; this.credentials = new LocalAgentCredentials(activity);
         this.changed = changed; this.factory = factory; this.openUsage = openUsage;
     }
@@ -86,15 +89,22 @@ final class LocalAgentModelProfilesUi {
             public void onViewDetachedFromWindow(View view) { action.run(); }
         });
     }
+    private LocalAgentCredentials.Snapshot readSnapshot() {
+        try { return credentials.snapshot(); } catch (Exception error) { return null; }
+    }
+    void readForChat(Consumer<LocalAgentCredentials.Snapshot> ready) {
+        MODEL_IO.execute(() -> {
+            LocalAgentCredentials.Snapshot result = readSnapshot();
+            handler.post(() -> ready.accept(result));
+        });
+    }
     // Each read belongs to a single visible sheet. Never cache decrypted profiles between openings.
     private void readProfiles(DialogUi.Sheet owner, Consumer<LocalAgentCredentials.Snapshot> ready) {
         reading = owner;
-        READER.execute(() -> {
+        MODEL_IO.execute(() -> {
             if (reading != owner) return;
-            LocalAgentCredentials.Snapshot state;
-            try { state = credentials.snapshot(); } catch (Exception error) { state = null; }
+            LocalAgentCredentials.Snapshot result = readSnapshot();
             if (reading != owner) return;
-            LocalAgentCredentials.Snapshot result = state;
             handler.post(() -> {
                 if (reading != owner) return;
                 reading = null;
@@ -110,23 +120,15 @@ final class LocalAgentModelProfilesUi {
     private void manager(LocalAgentCredentials.Snapshot initial) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         DialogUi.Sheet sheet = sheet("模型配置", "选择用于手机 Agent 对话的模型，也可为图片和 PDF 指定单独的模型。");
-        sheet.setPrimary("添加自定义 API", () -> { sheet.dismiss(); editor(null, true, false); });
-        sheet.setSecondary("关闭", sheet::dismiss);
-        if (initial != null) {
-            populateManager(sheet, initial);
-            sheet.show();
-            return;
-        }
-        TextView loading = activity.popupUi.label("正在读取模型配置…");
-        sheet.content.addView(loading);
-        sheet.show();
-        readProfiles(sheet, state -> {
+        // Let the keystore work overlap dialog setup. The relay entry needs no saved credentials.
+        TextView loading = initial == null ? activity.popupUi.label("正在读取模型配置…") : null;
+        if (initial == null) readProfiles(sheet, state -> {
             if (state == null) { sheet.dismiss(); unavailable(); return; }
             sheet.content.removeView(loading);
             populateManager(sheet, state);
         });
-    }
-    private void populateManager(DialogUi.Sheet sheet, LocalAgentCredentials.Snapshot state) {
+        sheet.setPrimary("添加自定义 API", () -> { sheet.dismiss(); editor(null, true, false); });
+        sheet.setSecondary("关闭", sheet::dismiss);
         String relaySubtitle = activity.localAgentRelay.isConnected()
                 ? "电脑上的 Codex、agy 和服务器已启用的模型 API"
                 : "连接并登录 AI Anywhere 服务器后，可一键选用线上模型";
@@ -134,6 +136,11 @@ final class LocalAgentModelProfilesUi {
             sheet.dismiss();
             relayPicker();
         }));
+        if (initial == null) sheet.content.addView(loading);
+        else populateManager(sheet, initial);
+        sheet.show();
+    }
+    private void populateManager(DialogUi.Sheet sheet, LocalAgentCredentials.Snapshot state) {
         sheet.content.addView(activity.popupUi.actionLink("模型分工", LocalAgentModelRolesUi.mainLabel(state, state.activeId) + "\n"
                 + LocalAgentModelRolesUi.visionLabel(state, state.visionMode, state.visionProfileId, state.activeId),
                 () -> roles(() -> { if (sheet.dialog.isShowing()) { sheet.dismiss(); manager(); } })));
@@ -234,25 +241,16 @@ final class LocalAgentModelProfilesUi {
                         && origin.equalsIgnoreCase(currentActive.config.relayOrigin());
             }
             String title = option.channelName + " · " + option.model;
+            String provider = "antigravity".equals(option.provider) ? "agy" : "Codex";
             String subtitle = (active ? "当前使用 · " : "") + (computer
-                    ? ("antigravity".equals(option.provider) ? "agy" : "Codex") + (option.online ? " · 在线" : " · 电脑离线")
+                    ? provider + (option.online ? " · 在线" : " · 电脑离线")
                     : protocol(option.protocol));
-            View card = activity.popupUi.actionCard(title, subtitle, active, () -> {
-                if (!picker.dialog.isShowing()) return;
-                try {
-                    activateRelayOption(origin, option);
-                    picker.dismiss();
-                    changed.run();
-                    activity.notice("手机 Agent 已切换为 AI Anywhere：" + option.model);
-                } catch (IllegalArgumentException invalid) {
-                    picker.setError(invalid.getMessage());
-                } catch (Exception saveError) {
-                    picker.setError("无法保存所选 AI Anywhere 模型，请重试。");
-                }
-            });
+            View card = activity.popupUi.actionCard(title, subtitle, active,
+                    () -> choose(picker, () -> activateRelayOption(origin, option), false));
             card.setEnabled(option.online);
             if (!option.online) card.setAlpha(0.65f);
             String terms = option.channelName + " " + option.model + " " + option.provider;
+            if (computer) terms += " " + provider;
             card.setTag(terms.toLowerCase(Locale.ROOT));
             (computer ? computers : servers).rows.addView(card);
         }
@@ -286,43 +284,45 @@ final class LocalAgentModelProfilesUi {
         }
     }
 
-    private void activateRelayOption(String relayOrigin, LocalAgentRelay.ModelOption option) throws Exception {
-        LocalAgentRunner.Config config = LocalAgentRunner.Config.forRelay(option.protocol, relayOrigin, option.channelId, option.model);
-        LocalAgentCredentials.Snapshot state = credentials.snapshot();
-        for (LocalAgentCredentials.Profile existing : state.profiles) {
-            if (existing.config.isRelay()
-                    && existing.config.endpoint.equals(config.endpoint)
-                    && existing.config.model.equals(config.model)
-                    && existing.config.provider == config.provider) {
-                credentials.select(existing.id);
-                return;
+    boolean isSwitching() { return switching; }
+
+    private void choose(DialogUi.Sheet sheet, Callable<LocalAgentCredentials.Snapshot> save, boolean returnToManager) {
+        if (switching || !sheet.dialog.isShowing()) return;
+        switching = true;
+        sheet.setError(null);
+        sheet.setBusy(true, "正在切换…");
+        MODEL_IO.execute(() -> {
+            try {
+                LocalAgentCredentials.Snapshot state = save.call();
+                handler.post(() -> {
+                    switching = false;
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    changed.accept(state);
+                    if (!sheet.dialog.isShowing()) return;
+                    sheet.dismiss();
+                    if (returnToManager) manager(state);
+                    else activity.notice("手机 Agent 已切换为 AI Anywhere：" + state.active().config.model);
+                });
+            } catch (Exception error) {
+                String message = error instanceof IllegalArgumentException ? error.getMessage() : "模型选择未能保存，请重试。";
+                handler.post(() -> {
+                    switching = false;
+                    if (!sheet.dialog.isShowing()) return;
+                    sheet.setBusy(false, null);
+                    sheet.setError(message);
+                });
             }
-        }
+        });
+    }
+
+    private LocalAgentCredentials.Snapshot activateRelayOption(String relayOrigin, LocalAgentRelay.ModelOption option) throws Exception {
+        LocalAgentRunner.Config config = LocalAgentRunner.Config.forRelay(option.protocol, relayOrigin, option.channelId, option.model);
         String baseName = "AI Anywhere · " + option.channelName;
         if (option.model != null && !option.model.isEmpty() && !option.channelName.equalsIgnoreCase(option.model)) {
             String candidate = option.channelName + " · " + option.model;
             baseName = candidate.length() <= LocalAgentCredentials.MAX_NAME ? candidate : baseName;
         }
-        String uniqueName = uniqueProfileName(state, baseName);
-        credentials.saveProfile(null, uniqueName, config, true);
-    }
-
-    private static String uniqueProfileName(LocalAgentCredentials.Snapshot state, String rawBase) {
-        String base = rawBase.trim();
-        if (base.isEmpty()) base = "AI Anywhere";
-        if (base.length() > LocalAgentCredentials.MAX_NAME) base = base.substring(0, LocalAgentCredentials.MAX_NAME).trim();
-        String candidate = base;
-        for (int n = 2; n <= 32; n++) {
-            boolean collision = false;
-            for (LocalAgentCredentials.Profile profile : state.profiles) {
-                if (profile.name.equalsIgnoreCase(candidate)) { collision = true; break; }
-            }
-            if (!collision) return candidate;
-            String suffix = " " + n;
-            int maxBase = Math.max(1, LocalAgentCredentials.MAX_NAME - suffix.length());
-            candidate = (base.length() > maxBase ? base.substring(0, maxBase).trim() : base) + suffix;
-        }
-        return base;
+        return credentials.selectRelay(config, baseName);
     }
 
     private void detail(LocalAgentCredentials.Profile profile, boolean selected) {
@@ -359,17 +359,13 @@ final class LocalAgentModelProfilesUi {
             sheet.content.addView(activity.popupUi.actionLink("修改这项配置", "可改名称、协议、地址、模型或密钥", () -> { sheet.dismiss(); editor(profile, true, selected); }));
         }
         sheet.content.addView(activity.popupUi.actionLink("删除这项配置", "只删除这项；其他配置和聊天记录保留", () -> confirmDelete(profile, sheet, this::manager)));
-        sheet.setPrimary("使用这个配置", () -> {
-            try { credentials.select(profile.id); sheet.dismiss(); changed.run(); manager(); }
-            catch (IllegalArgumentException invalid) { sheet.setError(invalid.getMessage()); }
-            catch (Exception error) { sheet.setError("模型选择未能保存，请重试。"); }
-        });
+        sheet.setPrimary("使用这个配置", () -> choose(sheet, () -> credentials.select(profile.id), true));
         sheet.setSecondary("返回列表", () -> { sheet.dismiss(); manager(); }); sheet.show();
     }
     private void confirmDelete(LocalAgentCredentials.Profile profile, DialogUi.Sheet parent, Runnable after) {
         DialogUi.Sheet confirm = sheet("删除“" + profile.name + "”？", "只清除这项加密模型配置。若它是主模型，将清空主模型选择；若它被指定为图片与 PDF 的独立配置，会关闭图片与 PDF，不会自动改用其他账户。已发送的任务和本机聊天记录保持原状。");
         confirm.setPrimary("删除配置", () -> {
-            try { credentials.delete(profile.id); confirm.dismiss(); parent.dismiss(); changed.run(); if (after != null) after.run(); }
+            try { credentials.delete(profile.id); confirm.dismiss(); parent.dismiss(); changed.accept(null); if (after != null) after.run(); }
             catch (IllegalArgumentException invalid) { confirm.setError(invalid.getMessage()); }
             catch (Exception error) { confirm.setError("配置删除尚未完成，请重试。"); }
         });
@@ -450,7 +446,7 @@ final class LocalAgentModelProfilesUi {
                 requests.changed();
                 LocalAgentRunner.Config config = requests.config();
                 credentials.saveProfile(profile == null ? null : profile.id, name.getText().toString(), config, use.isChecked());
-                key.setText(""); sheet.dismiss(); changed.run(); if (fromManager) manager();
+                key.setText(""); sheet.dismiss(); changed.accept(null); if (fromManager) manager();
             } catch (IllegalArgumentException invalid) { sheet.setError(invalid.getMessage()); }
             catch (Exception error) { sheet.setError("无法加密保存模型配置，请重试。"); }
         });
@@ -458,7 +454,7 @@ final class LocalAgentModelProfilesUi {
     }
 
     private void roles(Runnable saved) {
-        new LocalAgentModelRolesUi(activity, credentials, (eyebrow, title, detail) -> sheet(title, detail), changed).open(saved);
+        new LocalAgentModelRolesUi(activity, credentials, (eyebrow, title, detail) -> sheet(title, detail), () -> changed.accept(null)).open(saved);
     }
 
     /** A blank key may reuse only the same saved provider and authority, before any network request. */

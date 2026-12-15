@@ -45,9 +45,40 @@ public final class LocalAgentCredentialsTest {
         check(migrated.provider == LocalAgentRunner.Provider.OPENAI_COMPATIBLE && migrated.apiKey.equals(config.apiKey), "pre-provider encrypted record remains OpenAI compatible");
         rejects(legacyEnvelope(new JSONObject(legacy).put("provider", "GUESS_FROM_FAILURE").toString(), key), key);
         profiles(generator, key, config);
+        relaySelection(config);
         roles(key, config);
         roleMigrationAndInvalidData(key, config);
         System.out.println("LocalAgentCredentialsTest: " + checks + " checks passed (AES-GCM envelope; no Android Keystore claim)");
+    }
+    private static void relaySelection(LocalAgentRunner.Config original) throws Exception {
+        MemoryPreferences prefs = new MemoryPreferences();
+        TestKeys keys = new TestKeys();
+        LocalAgentCredentials store = new LocalAgentCredentials(prefs, keys);
+        String name = "电脑 · model";
+        LocalAgentCredentials.Profile api = store.saveProfile(null, name, original, true);
+        store.setVision(LocalAgentCredentials.VisionMode.PROFILE, api.id);
+        LocalAgentRunner.Config pc = LocalAgentRunner.Config.forRelay(LocalAgentRunner.Provider.OPENAI_COMPATIBLE,
+                "https://example.test", "pc-model:office", "model");
+        int reads = keys.reads, writes = prefs.commits;
+        LocalAgentCredentials.Snapshot first = store.selectRelay(pc, name);
+        check(keys.reads == reads + 1 && prefs.commits == writes + 1, "one encrypted read and commit for a new choice");
+        check(first.profiles.size() == 2 && first.active().name.equals(name + " 2"), "same display name never replaces the API profile");
+        check(first.visionProfileId.equals(api.id) && first.vision() == first.active(), "computer sees images without erasing explicit vision");
+        String id = first.activeId;
+        store.selectRelay(pc, name);
+        check(prefs.commits == writes + 1, "selecting the same relay model is a no-op");
+        check(store.select(api.id).vision().id.equals(api.id), "returning to API restores assigned vision");
+        reads = keys.reads;
+        check(store.selectRelay(pc, "new display name").activeId.equals(id) && keys.reads == reads + 1,
+                "select by origin, channel and model in a single read");
+        LocalAgentRunner.Config other = LocalAgentRunner.Config.forRelay(pc.provider, "https://other.test", "pc-model:office", pc.model);
+        prefs.failCommit = true;
+        reject(IOException.class, () -> store.selectRelay(other, name), "failed save is not reported as selected");
+        prefs.failCommit = false;
+        check(store.snapshot().activeId.equals(id) && store.snapshot().profiles.size() == 2, "failed selection retains prior profile");
+        LocalAgentCredentials.Snapshot next = store.selectRelay(other, name);
+        check(!next.activeId.equals(id) && next.profiles.size() == 3, "different origins keep separate profiles");
+        reject(IllegalArgumentException.class, () -> store.selectRelay(original, name), "API key cannot enter relay picker");
     }
     private static void profiles(KeyGenerator generator, SecretKey originalKey, LocalAgentRunner.Config original) throws Exception {
         MemoryPreferences prefs = new MemoryPreferences(); TestKeys keys = new TestKeys(); keys.value = originalKey;
@@ -136,8 +167,10 @@ public final class LocalAgentCredentialsTest {
         reject(GeneralSecurityException.class, () -> LocalAgentCredentials.openProfiles(legacyEnvelope(malformed.toString(), correct), correct), "future unknown schema is rejected without repair or overwrite");
     }
     private static final class TestKeys implements LocalAgentCredentials.Keys {
+        int reads;
         SecretKey value; int created, cleared;
         public SecretKey get(boolean create) throws GeneralSecurityException {
+            if (!create) reads++;
             if (value == null && create) { KeyGenerator generator = KeyGenerator.getInstance("AES"); generator.init(256); value=generator.generateKey(); created++; }
             if (value == null) throw new GeneralSecurityException("fixture key missing"); return value;
         }

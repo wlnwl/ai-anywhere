@@ -114,12 +114,33 @@ final class LocalAgentCredentials {
         }
     }
     Profile saveProfile(String id, String name, LocalAgentRunner.Config config, boolean activate) throws IOException, GeneralSecurityException {
-        synchronized (LOCK) { return save(read(), id, name, config, activate); }
-    }
-    void select(String id) throws IOException, GeneralSecurityException {
         synchronized (LOCK) {
-            Snapshot old = read(); if (old.find(id) == null) throw new IllegalArgumentException("这项模型配置已不存在。");
-            if (!old.activeId.equals(id)) write(new Snapshot(old.profiles, id, old.visionMode, old.visionProfileId));
+            Snapshot updated = save(read(), id, name, config, activate);
+            return id == null || id.isEmpty() ? updated.profiles.get(updated.profiles.size() - 1) : updated.find(id);
+        }
+    }
+    Snapshot select(String id) throws IOException, GeneralSecurityException {
+        synchronized (LOCK) { return select(read(), id); }
+    }
+    private Snapshot select(Snapshot old, String id) throws IOException, GeneralSecurityException {
+        if (old.find(id) == null) throw new IllegalArgumentException("这项模型配置已不存在。");
+        if (old.activeId.equals(id)) return old;
+        Snapshot next = new Snapshot(old.profiles, id, old.visionMode, old.visionProfileId);
+        write(next);
+        return next;
+    }
+    // Match and persist against a single decrypted collection, including the existing vision assignment.
+    Snapshot selectRelay(LocalAgentRunner.Config config, String baseName) throws IOException, GeneralSecurityException {
+        if (!config.isRelay()) throw new IllegalArgumentException("请选择 AI Anywhere 模型通道。");
+        synchronized (LOCK) {
+            Snapshot old = read();
+            for (Profile profile : old.profiles) {
+                LocalAgentRunner.Config item = profile.config;
+                if (item.isRelay() && item.endpoint.equals(config.endpoint)
+                        && item.model.equals(config.model) && item.provider == config.provider)
+                    return select(old, profile.id);
+            }
+            return save(old, null, uniqueProfileName(old, baseName), config, true);
         }
     }
     void delete(String id) throws IOException, GeneralSecurityException {
@@ -136,7 +157,7 @@ final class LocalAgentCredentials {
         write(new Snapshot(next, old.activeId.equals(id) ? "" : old.activeId,
                 removedVision ? VisionMode.OFF : old.visionMode, removedVision ? "" : old.visionProfileId));
     }
-    private Profile save(Snapshot old, String id, String name, LocalAgentRunner.Config config, boolean activate) throws IOException, GeneralSecurityException {
+    private Snapshot save(Snapshot old, String id, String name, LocalAgentRunner.Config config, boolean activate) throws IOException, GeneralSecurityException {
         if (config == null) throw new IllegalArgumentException("请先填写模型配置。");
         name = checkedName(name);
         Profile previous = id == null || id.isEmpty() ? null : old.find(id);
@@ -148,7 +169,9 @@ final class LocalAgentCredentials {
         List<Profile> next = new ArrayList<>();
         for (Profile p : old.profiles) next.add(p == previous ? saved : p);
         if (previous == null) next.add(saved);
-        write(new Snapshot(next, activate ? saved.id : old.activeId, old.visionMode, old.visionProfileId)); return saved;
+        Snapshot result = new Snapshot(next, activate ? saved.id : old.activeId, old.visionMode, old.visionProfileId);
+        write(result);
+        return result;
     }
     private Snapshot read() throws IOException, GeneralSecurityException {
         if (prefs.contains("profiles")) return openProfiles(prefs.getString("profiles", ""), keys.get(false));
@@ -167,6 +190,19 @@ final class LocalAgentCredentials {
         // An empty OFF vault keeps the user's no-image choice encrypted even after the last account is deleted.
         String encrypted = sealProfiles(snapshot, keys.get(true));
         if (!prefs.edit().putString("profiles", encrypted).remove("configuration").commit()) throw new IOException("模型配置尚未确认保存，请重试。");
+    }
+    private static String uniqueProfileName(Snapshot state, String raw) {
+        String base = raw.trim();
+        if (base.isEmpty()) base = "AI Anywhere";
+        if (base.length() > MAX_NAME) base = base.substring(0, MAX_NAME).trim();
+        Set<String> used = new HashSet<>();
+        for (Profile profile : state.profiles) used.add(profile.name.toLowerCase(Locale.ROOT));
+        String candidate = base;
+        for (int n = 2; used.contains(candidate.toLowerCase(Locale.ROOT)); n++) {
+            String suffix = " " + n;
+            candidate = base.substring(0, Math.min(base.length(), MAX_NAME - suffix.length())).trim() + suffix;
+        }
+        return candidate;
     }
     private static String unusedName(Snapshot snapshot) {
         Set<String> used = new HashSet<>(); for (Profile p : snapshot.profiles) used.add(p.name.toLowerCase(Locale.ROOT));

@@ -540,14 +540,31 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
 
     private void verifySettings(Bundle report) throws Exception {
         stage = "model_settings_open_close";
+        setDraft("切换设置后保留的草稿");
+        ArrayList<Long> chatOpens = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            ui(() -> {
+                method(chat, "close").invoke(chat);
+                long start = SystemClock.elapsedRealtimeNanos();
+                method(chat, "open").invoke(chat);
+                chatOpens.add((SystemClock.elapsedRealtimeNanos() - start) / 1000);
+                return null;
+            });
+            waitFor(() -> ui(() -> {
+                TextView entry = (TextView) field(chat, "modelButton");
+                return entry.hasWindowFocus() && MAIN_NAME.contentEquals(entry.getText());
+            }), "current model restored on chat entry");
+        }
+        report.putString("chatOpenUs", chatOpens.toString());
+        verifyChatEntryWithoutKey(report);
         View button = (View) field(chat, "modelButton");
         Object profiles = field(chat, "modelProfiles");
         List<?> owned = (List<?>) field(profiles, "owned");
         ArrayList<Long> opens = new ArrayList<>(), times = new ArrayList<>();
-        ArrayList<Long> clicks = new ArrayList<>(), firstRows = new ArrayList<>();
-        setDraft("切换设置后保留的草稿");
+        ArrayList<Long> clicks = new ArrayList<>(), firstRows = new ArrayList<>(), channelsReady = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             AtomicLong firstRowUs = new AtomicLong();
+            AtomicLong channelUs = new AtomicLong();
             long start = SystemClock.elapsedRealtimeNanos();
             View panel = ui(() -> {
                 long clickStart = SystemClock.elapsedRealtimeNanos();
@@ -560,6 +577,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                     public void run() {
                         if (!root.isAttachedToWindow()) return;
                         long elapsed = SystemClock.elapsedRealtimeNanos() - clickStart;
+                        if (channelUs.get() == 0 && channelReady(root)) channelUs.set(elapsed / 1000);
                         if (activeRowReady(root)) firstRowUs.set(elapsed / 1000);
                         else if (elapsed < TimeUnit.SECONDS.toNanos(15)) root.postOnAnimation(this);
                     }
@@ -570,6 +588,8 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             waitFor(() -> ui(panel::hasWindowFocus), "settings got focus");
             opens.add((SystemClock.elapsedRealtimeNanos() - start) / 1000000);
             waitFor(() -> firstRowUs.get() > 0, "active model row is interactive");
+            check(channelUs.get() > 0, "relay entry available by the time the profile list is ready");
+            channelsReady.add(channelUs.get());
             firstRows.add(firstRowUs.get());
             ui(() -> ((View) field(owned.get(0), "secondary")).performClick());
             waitFor(() -> ui(button::hasWindowFocus), "chat regained focus");
@@ -577,6 +597,8 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         report.putString("openMs", opens.toString());
         report.putString("clickUs", clicks.toString());
         report.putString("firstRowUs", firstRows.toString());
+        report.putString("channelUs", channelsReady.toString());
+        verifyBlockedRead(report, button, profiles, owned);
         stage = "model_settings_search";
         // Supply only a model-list response. No credentials or network for the simulated relay.
         Object relay = field(activity, "localAgentRelay");
@@ -585,22 +607,11 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             JSONArray models = new JSONArray();
             for (int n = 0; n < 32; n++) models.put("demo-" + n);
             channels.put(new JSONObject().put("id", i == 0 ? "pc-model:qa" : "qa-api")
-                    .put("name", i == 0 ? "演示电脑" : "演示通道").put("provider", "codex")
+                    .put("name", i == 0 ? "演示电脑" : "演示通道").put("provider", i == 0 ? "antigravity" : "codex")
                     .put("protocol", "OPENAI_COMPATIBLE").put("online", i == 0).put("models", models));
         }
         try {
-            View root = ui(() -> {
-                method(relay, "authenticated", String.class, String.class).invoke(relay, "test", "https://example.invalid");
-                method(profiles, "openRelayPicker").invoke(profiles);
-                Map<?, ?> pending = (Map<?, ?>) field(relay, "pendingLists");
-                check(pending.size() == 1, "one model list request");
-                method(relay, "event", JSONObject.class).invoke(relay, new JSONObject()
-                        .put("requestId", pending.keySet().iterator().next()).put("ok", true)
-                        .put("data", new JSONObject().put("channels", channels)));
-                return (View) field(owned.get(0), "content");
-            });
-            waitFor(() -> ui(() -> root.hasWindowFocus() && find(root, "演示通道 · demo-31") != null),
-                    "both channel groups ready");
+            View root = simulatedPicker(profiles, relay, owned, channels);
             EditText search = (EditText) ui(() -> find(root, "搜索 AI Anywhere 模型"));
             String[] queries = {"d","de","dem","demo","demo-","demo-3","demo-31","none","电脑","通道",""};
             for (int pass = 0; pass < 3; pass++) {
@@ -613,7 +624,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                     times.add(duration);
                     waitForIdleSync();
                     ui(() -> {
-                        check(visible(root, "演示电脑 · demo-31") == "演示电脑 demo-31 codex".contains(q),
+                        check(visible(root, "演示电脑 · demo-31") == "演示电脑 demo-31 antigravity".contains(q),
                                 "filtered computer model");
                         check(visible(root, "演示通道 · demo-31") == "演示通道 demo-31 codex".contains(q),
                                 "filtered API model");
@@ -627,15 +638,143 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             report.putLong("medianUs", times.get(times.size() / 2));
             report.putLong("p95Us", times.get((int) Math.ceil(times.size() * .95) - 1));
             DeviceQa.capture(this, root, "model-settings");
+            report.putBoolean("agyAlias", ui(() -> {
+                search.setText("AGY");
+                boolean match = visible(root, "演示电脑 · demo-31") && !visible(root, "演示通道 · demo-31");
+                search.setText("antigravity");
+                check(visible(root, "演示电脑 · demo-31"), "provider name remains searchable");
+                search.setText("");
+                return match;
+            }));
+            check(report.getBoolean("agyAlias"), "agy finds a computer with a custom name");
+            stage = "model_switch";
+            method(credentials, "setVision", visionMode, String.class)
+                    .invoke(credentials, enumValue(visionMode, "PROFILE"), visionId);
+            ArrayList<Long> switches = new ArrayList<>(), ready = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                View content = i == 0 ? root : simulatedPicker(profiles, relay, owned, channels);
+                String model = "demo-" + (i % 2);
+                String title = "演示电脑 · " + model;
+                AtomicLong readyUs = new AtomicLong();
+                switches.add(ui(() -> {
+                    View card = clickableParent(find(content, title));
+                    check(card.isEnabled() && !clickableParent(find(content, "演示通道 · " + model)).isEnabled(),
+                            "online and offline models");
+                    long start = SystemClock.elapsedRealtimeNanos();
+                    check(card.performClick(), "choose computer model");
+                    long elapsed = (SystemClock.elapsedRealtimeNanos() - start) / 1000;
+                    button.postOnAnimation(new Runnable() {
+                        public void run() {
+                            if (!button.isAttachedToWindow()) return;
+                            long time = SystemClock.elapsedRealtimeNanos() - start;
+                            if (button.hasWindowFocus() && title.contentEquals(((TextView) button).getText()))
+                                readyUs.set(time / 1000);
+                            else if (time < TimeUnit.SECONDS.toNanos(15)) button.postOnAnimation(this);
+                        }
+                    });
+                    return elapsed;
+                }));
+                waitFor(() -> readyUs.get() > 0, "selection reflected in chat header");
+                ready.add(readyUs.get());
+                check(profiles().size() == (i == 0 ? 3 : 4) && visionId.equals(visionProfile()),
+                        "profile reuse keeps separate vision assignment");
+            }
+            report.putString("switchUs", switches.toString());
+            report.putString("switchReadyUs", ready.toString());
+            verifySlowSwitch(report, profiles, relay, owned, channels, button);
         } finally {
             ui(() -> {
                 method(profiles, "close").invoke(profiles);
                 method(relay, "forgetAccount").invoke(relay);
                 return null;
             });
+            for (Object profile : profiles()) {
+                Object config = field(profile, "config");
+                if ("https://example.invalid".equals(method(config, "relayOrigin").invoke(config))
+                        && "pc-model:qa".equals(method(config, "relayChannelId").invoke(config))) {
+                    method(credentials, "delete", String.class).invoke(credentials, field(profile, "id"));
+                }
+            }
+            method(credentials, "setRoles", String.class, visionMode, String.class)
+                    .invoke(credentials, mainId, enumValue(visionMode, "FOLLOW_MAIN"), "");
         }
-        verifyBlockedRead(report, button, profiles, owned);
         check("切换设置后保留的草稿".equals(draft()) && fixture.requests.get() == 0, "no draft loss or inference");
+    }
+
+    private void verifyChatEntryWithoutKey(Bundle report) throws Exception {
+        stage = "model_chat_blocked_read";
+        ui(() -> { method(chat, "close").invoke(chat); return null; });
+        // While the encrypted store is busy the chat must open and close normally.
+        synchronized (field(credentials, "LOCK")) {
+            FutureTask<Void> reopen = new FutureTask<>(() -> {
+                method(chat, "open").invoke(chat);
+                Dialog first = (Dialog) field(chat, "dialog");
+                check(first.isShowing(), "chat opens while its model label is pending");
+                method(chat, "close").invoke(chat);
+                method(chat, "open").invoke(chat);
+                check(!first.isShowing() && ((Dialog) field(chat, "dialog")).isShowing(),
+                        "close and reopen while the key is unavailable");
+                check(!((View) field(chat, "attachButton")).isEnabled(), "no attachment routed before the new profile is ready");
+                return null;
+            });
+            activity.runOnUiThread(reopen);
+            reopen.get(1500, TimeUnit.MILLISECONDS);
+        }
+        waitFor(() -> ui(() -> {
+            TextView button = (TextView) field(chat, "modelButton");
+            return button.hasWindowFocus() && MAIN_NAME.contentEquals(button.getText())
+                    && ((View) field(chat, "attachButton")).isEnabled();
+        }), "reopened chat has its actual model and attachment button");
+        report.putBoolean("blockedChatRecovery", true);
+    }
+
+    private void verifySlowSwitch(Bundle report, Object profiles, Object relay, List<?> owned,
+                                  JSONArray channels, View button) throws Exception {
+        stage = "model_switch_blocked_write";
+        View root = simulatedPicker(profiles, relay, owned, channels);
+        synchronized (field(credentials, "LOCK")) {
+            FutureTask<Void> choose = new FutureTask<>(() -> {
+                check(clickableParent(find(root, "演示电脑 · demo-0")).performClick(), "tap while storage is busy");
+                check(root.isShown() && (Boolean) field(profiles, "switching"), "switch does not block UI or dismiss early");
+                clickableParent(find(root, "演示电脑 · demo-2")).performClick();
+                return null;
+            });
+            activity.runOnUiThread(choose);
+            choose.get(1500, TimeUnit.MILLISECONDS);
+        }
+        waitFor(() -> ui(() -> button.hasWindowFocus() &&
+                "演示电脑 · demo-0".contentEquals(((TextView) button).getText())), "first tap wins");
+        check(profiles().size() == 4 && "demo-0".equals(field(method(credentials, "load").invoke(credentials), "model")),
+                "no duplicate writes on rapid taps");
+        report.putBoolean("blockedSwitchRecovery", true);
+    }
+
+    private View simulatedPicker(Object profiles, Object relay, List<?> owned, JSONArray channels) throws Exception {
+        View root = ui(() -> {
+            method(relay, "authenticated", String.class, String.class).invoke(relay, "test", "https://example.invalid");
+            method(profiles, "openRelayPicker").invoke(profiles);
+            Map<?, ?> pending = (Map<?, ?>) field(relay, "pendingLists");
+            check(pending.size() == 1, "one model list request");
+            method(relay, "event", JSONObject.class).invoke(relay, new JSONObject()
+                    .put("requestId", pending.keySet().iterator().next()).put("ok", true)
+                    .put("data", new JSONObject().put("channels", channels)));
+            return (View) field(owned.get(0), "content");
+        });
+        waitFor(() -> ui(() -> root.hasWindowFocus() && find(root, "演示通道 · demo-31") != null),
+                "both channel groups ready");
+        return root;
+    }
+
+    private static View clickableParent(View v) {
+        while (!v.isClickable() && v.getParent() instanceof View) v = (View) v.getParent();
+        return v;
+    }
+
+    private static boolean channelReady(View panel) {
+        View label = find(panel, "AI Anywhere 模型通道");
+        if (label == null) return false;
+        View row = clickableParent(label);
+        return row.isShown() && row.hasWindowFocus() && row.isLaidOut() && row.isClickable() && row.isEnabled();
     }
 
     private static boolean activeRowReady(View panel) {
@@ -666,6 +805,9 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             first = open.get(1500, TimeUnit.MILLISECONDS);
             View close = (View) field(first, "secondary");
             FutureTask<Object> reopen = new FutureTask<>(() -> {
+                boolean ready = channelReady((View) field(first, "panel"));
+                report.putBoolean("channelDuringRead", ready);
+                if (report.getBoolean("blockedChatRecovery")) check(ready, "model channel entry waits for the keystore");
                 check(field(profiles, "reading") == first && close.isEnabled() && close.performClick()
                         && !((Dialog) field(first, "dialog")).isShowing(), "close before read finishes");
                 check(button.performClick() && owned.size() == 1, "reopen before read finishes");
