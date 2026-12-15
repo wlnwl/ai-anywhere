@@ -3,6 +3,7 @@ package local.ai.anywhere.qa;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -26,10 +27,11 @@ import org.json.JSONObject;
 
 /** Exercises the installed APK's actual phone-agent composer without a relay or model call. */
 public final class SendFlightSmoke extends Instrumentation {
-    private boolean bubblesOnly;
+    private boolean bubblesOnly, keyboardOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         bubblesOnly = args != null && "true".equals(args.getString("bubblesOnly"));
+        keyboardOnly = args != null && "true".equals(args.getString("keyboardOnly"));
         start();
     }
     private Object chat;
@@ -48,10 +50,17 @@ public final class SendFlightSmoke extends Instrumentation {
             check(!(Boolean)field(activity,"ready"),"test requires a disconnected computer");
             chat=field(activity,"localAgentUi");
             ui(() -> { call(chat,"open"); call(chat,"newChat"); return null; });
-            waitForIdleSync();
+            awaitLayout((View) field(chat, "rows"), 0);
+            if (keyboardOnly) {
+                verifyKeyboard(activity, result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if (!bubblesOnly) verifyDrafts(result);
             verifyBubbleLayout(result);
+            verifyReading(result);
             if (bubblesOnly) {
-                result.putString("result", "PASS: compact bubbles, inline receipts and wrapped text");
+                result.putString("result", "PASS: compact bubbles, inline receipts, reading position, selection, jump and composer");
                 finish(Activity.RESULT_OK, result);
                 return;
             }
@@ -75,9 +84,12 @@ public final class SendFlightSmoke extends Instrumentation {
             check(ui(() -> (Boolean)field(send,"reduced"))==reduced,"motion did not follow system preference");
             SystemClock.sleep(720); capture("confirmed");
             check(users()==before+1 && input.length()==0,"drag should submit exactly one message");
-            ui(() -> { input.setText("/手机自检"); return null; });
+            View chatScroll = (View) field(chat, "scroll");
+            ui(() -> { chatScroll.scrollTo(0,0); input.setText("/手机自检"); return null; });
             gesture(MotionEvent.ACTION_DOWN,0); gesture(MotionEvent.ACTION_UP,0);
             SystemClock.sleep(240); check(users()==before+2,"tap should submit exactly one message");
+            awaitLayout(chatScroll, 0);
+            check(!chatScroll.canScrollVertically(1), "sending a message should return to latest");
             verifyRoundFeedback();
             verifyAssistantReceipts(activity);
             verifyRoomReceipts(activity);
@@ -87,6 +99,105 @@ public final class SendFlightSmoke extends Instrumentation {
             finish(Activity.RESULT_OK,result);
         } catch(Throwable e) { result.putString("failure",android.util.Log.getStackTraceString(e)); finish(Activity.RESULT_CANCELED,result); }
     }
+    // Run with -e keyboardOnly true on a landscape emulator with the soft keyboard enabled.
+    private void verifyKeyboard(Activity activity, Bundle result) throws Exception {
+        EditText editor = (EditText) field(chat, "input");
+        View composer = (View) field(chat, "composer");
+        View model = (View) field(chat, "modelButton");
+        String id = (String) field(chat, "sessionId");
+        android.view.inputmethod.InputMethodManager ime = activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+        View panel = (View) composer.getParent();
+        int originalHeight = panel.getHeight();
+        long ready = SystemClock.uptimeMillis() + 5000;
+        while (!editor.hasWindowFocus() && SystemClock.uptimeMillis() < ready) SystemClock.sleep(40);
+        ui(() -> {
+            editor.getLocationOnScreen(center);
+            center[0] += editor.getWidth() / 2;
+            center[1] += editor.getHeight() / 2;
+            return null;
+        });
+        gesture(MotionEvent.ACTION_DOWN, 0);
+        gesture(MotionEvent.ACTION_UP, 0);
+        long until = SystemClock.uptimeMillis() + 10000;
+        while (panel.getHeight() >= originalHeight && SystemClock.uptimeMillis() < until) SystemClock.sleep(50);
+        result.putString("viewport", originalHeight + "," + panel.getHeight() + "," + editor.hasFocus());
+        if (panel.getHeight() >= originalHeight) capture("keyboard-missing");
+        check(panel.getHeight() < originalHeight, "keyboard did not open");
+        awaitLayout(editor, 0);
+        String text = "AIA-095-draft---test-wrap-longer-draft-with-letters-and-many-words-on-phone-landscape-continue-typing-in-the-editor-and-save-draft-again-please-continue-and-more";
+        android.view.inputmethod.InputConnection connection = ui(() ->
+                editor.onCreateInputConnection(new android.view.inputmethod.EditorInfo()));
+        for (int i = 0; i < text.length(); i += 8) {
+            String chunk = text.substring(i, Math.min(i + 8, text.length()));
+            check(ui(() -> connection.commitText(chunk, 1)), "IME refused text");
+        }
+        awaitLayout(editor, 0);
+        check(text.contentEquals(editor.getText()), "IME changed the draft");
+        check(composer.getBottom() <= panel.getHeight() - panel.getPaddingBottom(), "keyboard clipped the composer");
+        check(composer.getTop() >= panel.getPaddingTop(), "draft above visible panel");
+        result.putString("keyboard", text.length() + "," + panel.getHeight() + "," + composer.getHeight());
+        capture("keyboard-open");
+        ui(() -> ime.hideSoftInputFromWindow(editor.getWindowToken(), 0));
+        until = SystemClock.uptimeMillis() + 10000;
+        while (panel.getHeight() != originalHeight && SystemClock.uptimeMillis() < until) SystemClock.sleep(50);
+        // Insets return before the IME finishes sliding off screen.
+        awaitLayout(editor, 600);
+        check(panel.getHeight() == originalHeight && model.isShown(), "header did not return after typing");
+        capture("keyboard-closed");
+        check(ui(() -> text.contentEquals(reopen(id).getText())), "keyboard draft not restored");
+        result.putString("result", "PASS: keyboard input, composer bounds, model, restored draft");
+    }
+
+    private void verifyDrafts(Bundle result) throws Exception {
+        ui(() -> {
+            String id = (String) field(chat, "sessionId");
+            SharedPreferences store = (SharedPreferences) field(chat, "store");
+            JSONArray log = (JSONArray) field(chat, "transcript");
+            JSONArray history = (JSONArray) field(chat, "history");
+            StringBuilder words = new StringBuilder();
+            for (int i = 0; i < 12; i++) words.append("逐条核对设备上的变更记录与检查结果。");
+            String paragraph = words.toString();
+            for (int i = 0; i < 60; i++) {
+                String role = i % 2 == 0 ? "user" : "assistant";
+                log.put(new JSONObject().put("role", role).put("text", paragraph));
+                history.put(new JSONObject().put("role", role).put("content", paragraph));
+            }
+            call(chat, "save");
+            EditText editor = (EditText) field(chat, "input");
+            String value = "保留这份未发送的草稿，切换对话后再继续编辑。";
+            int rewrites = 0;
+            String saved = store.getString("chat:" + id, "");
+            long started = SystemClock.elapsedRealtimeNanos();
+            for (int i = 0; i < value.length(); i++) {
+                editor.append(value, i, i + 1);
+                String current = store.getString("chat:" + id, "");
+                if (!saved.equals(current)) rewrites++;
+                saved = current;
+            }
+            result.putString("editing", value.length() + "," + rewrites + "," + (SystemClock.elapsedRealtimeNanos() - started) / 1000);
+            call(chat, "newChat");
+            check(((EditText) field(chat, "input")).length() == 0, "draft leaked to another chat");
+            EditText restored = reopen(id);
+            check(value.contentEquals(restored.getText()), "draft lost on chat switch");
+            restored.setText("");
+            check(reopen(id).length() == 0, "cleared draft came back");
+            check(((JSONArray) field(chat, "transcript")).length() == 60, "draft modified history");
+            check(rewrites == 0, "typing rewrote the entire transcript");
+            call(chat, "newChat");
+            return null;
+        });
+        awaitLayout((View) field(chat, "rows"), 0);
+    }
+
+    private EditText reopen(String id) throws Exception {
+        call(chat, "dismissChat");
+        Method load = chat.getClass().getDeclaredMethod("load", String.class);
+        load.setAccessible(true);
+        load.invoke(chat, id);
+        call(chat, "showChat");
+        return (EditText) field(chat, "input");
+    }
+
     private void verifyBubbleLayout(Bundle result) throws Exception {
         Object previous = field(chat, "transcript");
         ViewGroup rows = (ViewGroup) field(chat, "rows");
@@ -131,19 +242,22 @@ public final class SendFlightSmoke extends Instrumentation {
             });
         } finally {
             ui(() -> { set(chat, "transcript", previous); call(chat, "render"); return null; });
-            waitForIdleSync();
+            awaitLayout(rows, 0);
         }
     }
 
     private void captureBubbles(View rows, String name) throws Exception {
-        waitForIdleSync();
-        // An idle main thread can still have the previous frame on screen.
-        CountDownLatch drawn = new CountDownLatch(1);
         View scroll = (View) rows.getParent();
         long fade = bubblesOnly ? scroll.getScrollBarDefaultDelayBeforeFade() + scroll.getScrollBarFadeDuration() : 0;
-        rows.postOnAnimationDelayed(() -> rows.postOnAnimation(drawn::countDown), fade);
-        check(drawn.await(4, TimeUnit.SECONDS), "chat frame not rendered");
+        awaitLayout(rows, fade);
         capture(name);
+    }
+
+    // The composer animates continuously. Wait for layout to draw, not for the main queue to go idle.
+    private void awaitLayout(View view, long delay) throws Exception {
+        CountDownLatch drawn = new CountDownLatch(1);
+        view.postOnAnimationDelayed(() -> view.postOnAnimation(drawn::countDown), delay);
+        check(drawn.await(5, TimeUnit.SECONDS), "chat frame not rendered");
     }
 
     private static void checkInline(View bubble, String value, String label) {
@@ -157,6 +271,133 @@ public final class SendFlightSmoke extends Instrumentation {
         int lastLine = t[1] + body.getLayout().getLineTop(body.getLineCount() - 1);
         check(m[1] + mark.getHeight() > lastLine && m[1] < t[1] + text.getHeight()
                 && m[1] + mark.getHeight() <= b[1] + bubble.getHeight(), "receipt not beside final line");
+    }
+
+    private void verifyReading(Bundle result) throws Exception {
+        ViewGroup rows = (ViewGroup) field(chat, "rows");
+        android.widget.ScrollView scroll = (android.widget.ScrollView) field(chat, "scroll");
+        EditText draft = (EditText) field(chat, "input");
+        ViewGroup composer = (ViewGroup) field(chat, "composer");
+        Object previous = field(chat, "transcript");
+        Object previousFlight = field(chat, "flightRow");
+        String previousDraft = draft.getText().toString();
+        JSONArray sample = new JSONArray();
+        for (int i = 1; i <= 30; i++) {
+            sample.put(new JSONObject().put("role","user").put("text","第 " + i + " 条记录"));
+            sample.put(new JSONObject().put("role","assistant").put("text","横竖屏切换后，继续阅读上次看到的段落。"));
+        }
+        JSONObject last = new JSONObject().put("role","user").put("text","收到请回复").put("sentAt",1);
+        sample.put(last);
+        try {
+            ui(() -> {
+                set(chat, "transcript", sample);
+                set(chat, "flightRow", last);
+                call(chat, "render");
+                return null;
+            });
+            awaitLayout(rows, 0);
+            int emptyHeight = composer.getHeight();
+            result.putString("composer", emptyHeight + "," + composer.getWidth());
+            TextView paragraph = ui(() -> {
+                check(!scroll.canScrollVertically(1) && scroll.canScrollVertically(-1), "chat did not start at bottom");
+                TextView text = (TextView) rows.getChildAt(31);
+                scroll.scrollTo(0, text.getTop());
+                android.text.Selection.setSelection((android.text.Spannable) text.getText(), 0, 4);
+                return text;
+            });
+            awaitLayout(rows, 0);
+            int offset = scroll.getScrollY();
+            ui(() -> {
+                call(chat, "markLocalReceipt");
+                call(chat, "render");
+                return null;
+            });
+            awaitLayout(rows, 0);
+            int afterReceipt = scroll.getScrollY();
+            ui(() -> {
+                sample.put(new JSONObject().put("role","event").put("text","检查列表"));
+                call(chat, "render");
+                sample.put(new JSONObject().put("role","assistant").put("text","已完成检查，结果保存在本机。"));
+                call(chat, "render");
+                return null;
+            });
+            captureBubbles(rows, "reading");
+            result.putString("scroll", offset + "," + afterReceipt + "," + scroll.getScrollY());
+            check(offset > 0 && offset == afterReceipt && offset == scroll.getScrollY(), "updates moved the reader");
+            check(paragraph == rows.getChildAt(31) && paragraph.getSelectionStart() == 0 && paragraph.getSelectionEnd() == 4,
+                    "updates rebuilt selected text");
+            check(findReceipt(rows.getChildAt(60), "对方已收到") != null, "receipt lost on append");
+            Button latest = (Button) field(scroll, "latest");
+            check(latest.isShown() && "有新消息".contentEquals(latest.getText()), "unread reply not indicated");
+            check(draft.getMaxLines() == 1 && composer.getHeight() <= Math.round(58 * draft.getResources().getDisplayMetrics().density),
+                    "empty composer is taller than one row");
+            check(findReceipt(composer,"添加图片或文件") != null && findReceipt(composer,"语音输入") != null,
+                    "attachment or microphone missing an accessible name");
+            ui(() -> { draft.setText("第一行\n第二行\n第三行\n第四行\n第五行\n第六行"); return null; });
+            awaitLayout(rows, 0);
+            check(draft.getMaxLines() == 5 && draft.getLineCount() >= 6 && composer.getHeight() > emptyHeight,
+                    "composer did not expand for a real draft");
+            check(scroll.getScrollY() == offset, "draft expansion moved the reader");
+            // Reproduce the 134 dp left above a landscape keyboard, independent of the emulator's IME.
+            View panel = (View) composer.getParent();
+            int previousHeight = panel.getLayoutParams().height;
+            ui(() -> {
+                draft.requestFocus();
+                panel.getLayoutParams().height = Math.round(134 * draft.getResources().getDisplayMetrics().density);
+                panel.requestLayout();
+                return null;
+            });
+            awaitLayout(rows, 0);
+            awaitLayout(rows, 0);
+            check(draft.getMaxLines() <= 2 && draft.getLineCount() >= 6 && scroll.getHeight() > 0,
+                    "keyboard left no space to read");
+            check(composer.getBottom() <= panel.getHeight() - panel.getPaddingBottom()
+                    && composer.getTop() >= panel.getPaddingTop(), "keyboard clipped composer controls");
+            ui(() -> {
+                panel.getLayoutParams().height = previousHeight;
+                panel.requestLayout();
+                panel.requestFocus();
+                return null;
+            });
+            awaitLayout(rows, 0);
+            awaitLayout(rows, 0);
+            check(draft.getMaxLines() == 5 && scroll.getScrollY() == offset, "keyboard changed draft or reading position");
+            ui(() -> {
+                draft.setText("");
+                scroll.fling(-5000);
+                latest.performClick();
+                return null;
+            });
+            awaitLayout(rows, 0);
+            SystemClock.sleep(220);
+            check(!scroll.canScrollVertically(1) && !latest.isShown() && composer.getHeight() == emptyHeight,
+                    "jump or composer collapse failed");
+            ui(() -> {
+                sample.put(new JSONObject().put("role","assistant").put("text","接着看最新一条。"));
+                call(chat, "render");
+                return null;
+            });
+            awaitLayout(rows, 0);
+            check(!scroll.canScrollVertically(1) && !latest.isShown(), "new updates no longer follow bottom");
+            ui(() -> {
+                scroll.scrollTo(0, offset);
+                sample.put(new JSONObject().put("role","user").put("text","后台队列"));
+                call(chat, "render");
+                return null;
+            });
+            awaitLayout(rows, 0);
+            check(scroll.getScrollY() == offset && "回到最新".contentEquals(latest.getText()),
+                    "queued question interrupted reading or appeared as a reply");
+        } finally {
+            ui(() -> {
+                set(chat, "transcript", previous);
+                set(chat, "flightRow", previousFlight);
+                draft.setText(previousDraft);
+                call(chat, "render");
+                return null;
+            });
+            awaitLayout(rows, 0);
+        }
     }
 
     private void verifyAssistantReceipts(Activity activity) throws Exception {

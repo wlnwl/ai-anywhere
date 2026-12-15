@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
@@ -63,7 +64,7 @@ final class LocalAgentUi {
     private AppPalette palette;
     private LinearLayout rows;
     private BorderBeamCard composer;
-    private ScrollView scroll;
+    private ConversationScroll scroll;
     private EditText input;
     private TextView status, conversationHeading;
     private LinearLayout recoveryPanel;
@@ -201,6 +202,7 @@ final class LocalAgentUi {
         ChatSurfaceUi.Screen screen = ChatSurfaceUi.createFullscreen(activity, palette);
         dialog = screen.dialog;
         LinearLayout panel = screen.root;
+        panel.setGravity(Gravity.BOTTOM);
         LinearLayout header = new LinearLayout(activity);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.BACK, "关闭手机 Agent", false, this::close), new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -245,12 +247,17 @@ final class LocalAgentUi {
         for (Button button : new Button[]{continueTask, copyTask, abandonTask}) recoveryActions.addView(button, new LinearLayout.LayoutParams(0, -2, 1f));
         recoveryPanel.addView(recoveryActions); panel.addView(recoveryPanel);
 
-        scroll = new ScrollView(activity);
+        FrameLayout conversation = new FrameLayout(activity);
+        scroll = new ConversationScroll();
         rows = new LinearLayout(activity);
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setPadding(0, 0, 0, dp(8));
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        conversation.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams jump = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        jump.bottomMargin = dp(8);
+        conversation.addView(scroll.latest, jump);
+        panel.addView(conversation, new LinearLayout.LayoutParams(-1, 0, 1f));
         stop = pill("停止当前任务", () -> stopRun(true));
         panel.addView(stop);
         attachmentRow = new LinearLayout(activity); attachmentRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -265,36 +272,56 @@ final class LocalAgentUi {
         attachmentRow.setVisibility(View.GONE);
         composer = new BorderBeamCard(activity);
         composer.setGravity(Gravity.BOTTOM);
+        composer.setBaselineAligned(false);
         composer.setPadding(dp(5), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleComposerCard(activity, composer, palette, false);
-        attachButton = pill("＋", () -> pickAttachment(false));
-        attachButton.setTextSize(22);
-        attachButton.setPadding(0, 0, 0, 0);
-        attachButton.setContentDescription("添加图片或文件");
-        attachButton.setTooltipText("添加图片或文件");
+        attachButton = ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.PLUS,
+                "添加图片或文件", false, () -> pickAttachment(false));
         composer.addView(attachButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
         input = new EditText(activity);
-        input.setTextColor(palette.text); input.setHintTextColor(palette.tertiary); input.setTextSize(16);
-        input.setHint("问这部手机，或告诉 Agent 要做什么…");
-        input.setBackground(null); input.setMinLines(1); input.setMaxLines(5);
+        input.setTextColor(palette.text); input.setHintTextColor(palette.muted); input.setTextSize(16);
+        input.setHint("输入消息…");
+        input.setBackground(null);
+        input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        input.setMinHeight(dp(44));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64000)});
-        input.setPadding(dp(2), dp(8), dp(8), dp(8));
+        input.setPaddingRelative(dp(9), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleCursor(activity, input, palette);
         input.setText(session.optString("draft"));
         input.setSelection(input.length());
+        input.setMaxLines(input.length() == 0 ? 1 : 5);
         composer.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
-        Button voiceBtn = pill("语音", this::voice);
-        LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(-2, -2); voiceLp.setMarginEnd(dp(6));
+        Button voiceBtn = ChatSurfaceUi.headerIconButton(activity, palette, UiIcon.Shape.MICROPHONE,
+                "语音输入", false, this::voice);
+        LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        voiceLp.setMarginEnd(dp(6));
         composer.addView(voiceBtn, voiceLp);
         send = ChatSurfaceUi.createSendButton(activity, palette, this::send);
+        send.setEnabled(false);
         send.setContentDescription("发送给手机 Agent");
         composer.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
         panel.addView(composer);
+        EditText editor = input;
+        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int room = v.getHeight() - v.getPaddingTop() - v.getPaddingBottom();
+            // In landscape the keyboard can leave less than two rows of controls and one message.
+            boolean tight = editor.hasFocus() && room < dp(172);
+            header.setVisibility(tight ? View.GONE : View.VISIBLE);
+            fitDraftLines(editor, panel, header);
+        });
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { draftRevision++; put(session, "draft", s.toString()); save(); updateControls(); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                fitDraftLines(editor, panel, header);
+                draftRevision++;
+                // Keep the draft recoverable without serializing the transcript on every keystroke.
+                String draft = s.toString();
+                put(session, "draft", draft);
+                store.edit().putString("draft:" + sessionId, draft).apply();
+                updateControls();
+            }
             public void afterTextChanged(Editable value) {}
         });
         input.setOnFocusChangeListener((view, focused) -> ChatSurfaceUi.styleComposerCard(activity, composer, palette, focused));
@@ -311,6 +338,15 @@ final class LocalAgentUi {
         queueUi.refresh();
     }
 
+    private void fitDraftLines(EditText editor, LinearLayout panel, View header) {
+        int room = panel.getHeight() - panel.getPaddingTop() - panel.getPaddingBottom();
+        if (header.getVisibility() == View.VISIBLE) room -= header.getHeight() + dp(8);
+        // Leave space for a message above the composer, even when the draft itself scrolls.
+        int available = room - dp(48) - dp(12) - editor.getPaddingTop() - editor.getPaddingBottom();
+        int lines = editor.length() == 0 ? 1 : Math.max(1, Math.min(5, available / editor.getLineHeight()));
+        if (editor.getMaxLines() != lines) editor.setMaxLines(lines);
+    }
+
     private void send() {
         send(true);
     }
@@ -322,7 +358,7 @@ final class LocalAgentUi {
             if(!canStartPhoneAction())return;
             String id=sessionId; Dialog owner=dialog;
             activity.workspaces.handle(original,"local:"+id,()->dialog==owner && owner.isShowing() && id.equals(sessionId) && !running, result->{
-                addRow("user",original);addRow("status",result);
+                addQuestion(original); addRow("status", result);
                 if(input!=null && original.equals(input.getText().toString()))input.setText("");
                 save();render();banner(result,false);
             });return;
@@ -339,7 +375,7 @@ final class LocalAgentUi {
             Dialog owner = dialog; String id = sessionId;
             activity.wechatMessages.fromComposer(original, owner, () -> dialog == owner && owner.isShowing()
                     && id.equals(sessionId) && !id.equals(deletingSession) && !running, result -> {
-                addRow("user", original); addRow("status", result.text);
+                addQuestion(original); addRow("status", result.text);
                 if (result.status == WechatMessageAccessibilityService.Status.SENT_IN_UI && input != null
                         && original.equals(input.getText().toString())) input.setText("");
                 save(); render(); banner(result.text, result.status != WechatMessageAccessibilityService.Status.SENT_IN_UI);
@@ -494,7 +530,9 @@ final class LocalAgentUi {
         running = true;
         long activeRun = ++runId;
         String activeSession = sessionId;
-        addRow("user", text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，附件不保存到聊天记录】"));
+        String question = text + (attachment == null ? "" : "\n【已附加" + attachment.label() + "，附件不保存到聊天记录】");
+        if (human && claim == null) addQuestion(question);
+        else addRow("user", question);
         flightRow = null;
         if (human && claim==null && send!=null) {
             flightRow=transcript.optJSONObject(transcript.length()-1);
@@ -554,7 +592,7 @@ final class LocalAgentUi {
         return new LocalAgentRunner.Listener() {
                 public void onUsage(LocalAgentRunner.Provider provider, String model, LocalAgentTokenUsage usage) {
                     activity.syncHandler.post(() -> {
-                        if (current(activeRun, activeSession) && markLocalReceipt()) { save(); render(); }
+                        if (current(activeRun, activeSession) && markLocalReceipt()) save();
                     });
                     try {
                         usageLedger.record(provider, model, usage);
@@ -588,6 +626,11 @@ final class LocalAgentUi {
     private boolean markLocalReceipt() {
         if (flightRow == null || flightRow.has("receivedAt")) return false;
         put(flightRow, "receivedAt", System.currentTimeMillis());
+        LinearLayout bubble = rows.findViewWithTag(flightRow);
+        if (bubble != null) {
+            bubble.removeViewAt(1);
+            appendReceipt(bubble, flightRow);
+        }
         return true;
     }
     private boolean current(long activeRun, String activeSession) { return running && activeRun == runId && activeSession.equals(sessionId) && dialog != null; }
@@ -599,21 +642,40 @@ final class LocalAgentUi {
         if(claim==null && receipt.isEmpty()){refreshAfterStop(activeRun,activeSession);return;}
         // A genuine final result may arrive after closing the chat. Save only its original chat,
         // keeping the currently selected chat and its latest draft untouched.
-        JSONObject original=object(store.getString("chat:"+activeSession,"{}"));
+        JSONObject original = storedChat(activeSession);
         if(!activeSession.equals(original.optString("id"))){if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);return;}
         JSONArray updated=LocalAgentImage.forStorage(withoutKnowledge(messages));
         omitRecalledText(updated);
         JSONArray previous=original.optJSONArray("history"), log=original.optJSONArray("transcript");
         if(previous==null)previous=new JSONArray();if(log==null)log=new JSONArray();
-        if(!previous.toString().equals(updated.toString())) {
-            JSONObject result = row("assistant", answer); if (network) put(result, "networkCheck", true); log.put(result);
+        boolean sameOpenLog = activeSession.equals(sessionId) && !running && dialog != null
+                && transcript.length() == log.length() && transcript.toString().equals(log.toString());
+        JSONObject result = null;
+        if (!previous.toString().equals(updated.toString())) {
+            result = row("assistant", answer);
+            if (network) put(result, "networkCheck", true);
+            log.put(result);
         }
         put(original,"history",updated);put(original,"transcript",log);put(original,"pending",false);
         addQueueReceipt(original,claim==null?receipt:claim.receipt);
-        boolean recorded=store.edit().putString("chat:"+activeSession,original.toString()).commit();
+        boolean recorded = store.edit().putString("chat:" + activeSession, original.toString())
+                .remove("draft:" + activeSession).commit();
         if(recorded){
             try{checkpoints.discard(activeSession);}catch(java.io.IOException ignored){/* COMPLETE can be received locally again. */}
-            if(activeSession.equals(sessionId) && !running){session=original;history=updated;transcript=log;refreshRecovery();render();updateControls();}
+            if (activeSession.equals(sessionId) && !running) {
+                session = original;
+                history = updated;
+                if (sameOpenLog) {
+                    if (result != null) transcript.put(result);
+                    put(session, "transcript", transcript);
+                } else {
+                    transcript = log;
+                    if (result != null && scroll != null) scroll.noteReply();
+                }
+                refreshRecovery();
+                render();
+                updateControls();
+            }
             queueUi.completed(claim,activeSession);
         }else queueUi.failed(claim,LocalAgentQueue.Reason.FAILED);
     }
@@ -822,7 +884,7 @@ final class LocalAgentUi {
         Dialog owner = dialog; String id = sessionId; boolean[] recorded = {false};
         activity.phoneWebSearch.fromComposer(command, owner, () -> dialog == owner && owner.isShowing()
                 && id.equals(sessionId) && !id.equals(deletingSession), result -> {
-            if (!recorded[0]) { recorded[0] = true; addRow("user", command); }
+            if (!recorded[0]) { recorded[0] = true; addQuestion(command); }
             addRow("status", result); save(); render(); banner(result, false);
         });
     }
@@ -902,7 +964,7 @@ final class LocalAgentUi {
         task.preview(activity, current, receipt -> {
             if (!current.getAsBoolean() || received[0]) return;
             received[0] = true;
-            addRow("user", question); addRow("status", receipt); save(); render();
+            addQuestion(question); addRow("status", receipt); save(); render();
             banner(receipt + " 原目标保留在草稿，未自动重复执行。", false);
         }, this::sheet);
     }
@@ -911,7 +973,7 @@ final class LocalAgentUi {
         Dialog owner = dialog; String id = sessionId;
         appsUi.openLaunch(name, receipt -> {
             if (dialog != owner || !owner.isShowing() || !id.equals(sessionId) || id.equals(deletingSession)) return;
-            addRow("user", question); addRow("status", receipt); save(); render(); banner(receipt, false);
+            addQuestion(question); addRow("status", receipt); save(); render(); banner(receipt, false);
         });
     }
     void networkReceipt(String text) {
@@ -1195,7 +1257,8 @@ final class LocalAgentUi {
             if(!removed){if(removedId.equals(sessionId)){refreshRecovery();updateControls();banner("任务记录仍在处理或无法清除，对话已保留，请稍后再试。",true);}return;}
             JSONArray old=array(store.getString("index","[]")),next=new JSONArray();
             for(int i=0;i<old.length();i++)if(!removedId.equals(old.optString(i)))next.put(old.optString(i));
-            SharedPreferences.Editor editor=store.edit().remove("chat:"+removedId).putString("index",next.toString());
+            SharedPreferences.Editor editor = store.edit().remove("chat:" + removedId).remove("draft:" + removedId)
+                    .putString("index", next.toString());
             if(removedId.equals(store.getString("selected","")))editor.remove("selected");
             if(!editor.commit()){if(removedId.equals(sessionId)){refreshRecovery();updateControls();banner("对话删除尚未保存，请重试。",true);}return;}
             if(removedId.equals(sessionId)){
@@ -1204,8 +1267,15 @@ final class LocalAgentUi {
             }
         });
     }
+    private JSONObject storedChat(String id) {
+        JSONObject record = object(store.getString("chat:" + id, "{}"));
+        String draft = store.getString("draft:" + id, null);
+        if (draft != null) put(record, "draft", draft);
+        return record;
+    }
+
     private void load(String id) {
-        session = object(store.getString("chat:" + id, "{}"));
+        session = storedChat(id);
         if (id.isEmpty() || !id.equals(session.optString("id"))) {
             id = UUID.randomUUID().toString(); session = new JSONObject(); put(session, "id", id); put(session, "title", "新对话");
             JSONArray index = array(store.getString("index", "[]")); index.put(id); store.edit().putString("index", index.toString()).apply();
@@ -1231,28 +1301,105 @@ final class LocalAgentUi {
         put(session, "history", LocalAgentImage.forStorage(withoutKnowledge(history))); put(session, "transcript", transcript);
         JSONArray chosen = new JSONArray(); for (String id : selectedSkills) chosen.put(id); put(session, "skills", chosen);
         JSONArray memories = new JSONArray(); for (String id : selectedMemory) memories.put(id); put(session, "memory", memories);
-        SharedPreferences.Editor editor = store.edit().putString("chat:" + sessionId, session.toString()).putString("selected", sessionId);
+        SharedPreferences.Editor editor = store.edit().putString("chat:" + sessionId, session.toString())
+                .remove("draft:" + sessionId).putString("selected", sessionId);
         if (durable) return editor.commit();
         editor.apply(); return true;
     }
     private void addRow(String role, String text) { transcript.put(row(role, text)); }
+    private void addQuestion(String text) {
+        addRow("user", text);
+        scroll.showLatest();
+    }
     void refreshProcessView() { if (dialog != null && dialog.isShowing()) render(); }
     private static boolean isModelRoundNotice(String text) {
         return text.startsWith("正在请求模型（第 ") && text.endsWith(" 轮）…");
     }
+    /** Keep the reader in place during updates, including when the keyboard changes the viewport. */
+    private final class ConversationScroll extends ScrollView {
+        final Button latest;
+        boolean following = true;
+        boolean jumpRequested, unread;
+        JSONArray rendered;
+        int count;
+        boolean full;
+
+        ConversationScroll() {
+            super(LocalAgentUi.this.activity);
+            latest = ChatSurfaceUi.pillButton(activity, palette, "回到最新", false, false, this::showLatest);
+            latest.setElevation(dp(3));
+            latest.setCompoundDrawablePadding(dp(3));
+            latest.setMinHeight(dp(40));
+            latest.setVisibility(INVISIBLE);
+            styleLatest();
+        }
+
+        private void styleLatest() {
+            int ink = unread ? palette.primaryCtaInk : palette.text;
+            int fill = unread ? palette.primaryCtaFill : palette.dialogStart;
+            latest.setText(unread ? "有新消息" : "回到最新");
+            latest.setTextColor(ink);
+            latest.setCompoundDrawablesRelative(ChatSurfaceUi.icon(activity, UiIcon.Shape.CHEVRON_DOWN, ink, 18), null, null, null);
+            latest.setBackground(ChatSurfaceUi.ripple(activity, palette, fill | 0xff000000, palette.rim, DesignTokens.RADIUS_PILL));
+        }
+
+        void noteReply() {
+            if (following || unread) return;
+            unread = true;
+            styleLatest();
+        }
+
+        void showLatest() {
+            jumpRequested = true;
+            requestLayout();
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            boolean pin = following;
+            super.onLayout(changed, l, t, r, b);
+            if (pin || jumpRequested) scrollTo(0, getChildAt(0).getHeight());
+            if (jumpRequested) {
+                // Stop an upward fling at the new bottom, after the outgoing row has been measured.
+                jumpRequested = false;
+                fling(0);
+            }
+            updatePosition();
+        }
+
+        @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+            super.onScrollChanged(x, y, oldX, oldY);
+            updatePosition();
+        }
+
+        private void updatePosition() {
+            int remaining = getChildAt(0).getHeight() - getHeight() - getScrollY();
+            following = remaining <= dp(2);
+            if (following && unread) {
+                unread = false;
+                styleLatest();
+            }
+            latest.setVisibility(unread || remaining > dp(48) ? VISIBLE : INVISIBLE);
+        }
+    }
+
     private void render() {
         if (rows == null) return;
-        rows.removeAllViews();
+        // Rows are appended within one transcript. A different log or process filter needs a fresh projection.
+        boolean full = activity.showFullProcess();
+        boolean append = scroll.rendered == transcript && scroll.full == full && scroll.count > 0
+                && scroll.count <= transcript.length();
+        if (!append) rows.removeAllViews();
         if (transcript.length() == 0) {
             TextView intro = text("可以查询这部手机的状态，也可以选择模型开始聊天。", 14, palette.muted);
             intro.setPadding(dp(6), dp(16), dp(6), 0);
             rows.addView(intro);
         }
-        for (int i = 0; i < transcript.length(); i++) {
+        for (int i = append ? scroll.count : 0; i < transcript.length(); i++) {
             JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
             String role = item.optString("role"), value = item.optString("text");
             if (role.equals("event") && isModelRoundNotice(value)) continue;
-            if ((role.equals("event") || role.equals("tool")) && !activity.showFullProcess()) continue;
+            if ((role.equals("event") || role.equals("tool")) && !full) continue;
+            if (append && (role.equals("assistant") || role.equals("error"))) scroll.noteReply();
             boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
             TextView body = text(value, event ? 12 : 16, own ? palette.userText : error ? palette.error : event ? palette.muted : palette.text);
             body.setTextIsSelectable(true);
@@ -1265,7 +1412,10 @@ final class LocalAgentUi {
             if (own) {
                 LinearLayout card = outgoingBubble(body, item);
                 rows.addView(card, layout);
-                if (item == flightRow && send != null) send.arrive(Long.toString(runId), card);
+                if (item == flightRow && send != null) {
+                    card.setTag(item);
+                    send.arrive(Long.toString(runId), card);
+                }
             } else {
                 if (!event) {
                     layout.setMarginEnd(dp(14));
@@ -1278,7 +1428,9 @@ final class LocalAgentUi {
                 rows.addView(pill("网络检查与设置", this::openNetwork));
             if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));
         }
-        scroll.post(() -> { if (scroll != null && rows != null) scroll.fullScroll(View.FOCUS_DOWN); });
+        scroll.rendered = transcript;
+        scroll.count = transcript.length();
+        scroll.full = full;
     }
 
     private LinearLayout outgoingBubble(TextView body, JSONObject item) {
@@ -1296,16 +1448,19 @@ final class LocalAgentUi {
         card.setBaselineAligned(false);
         card.setGravity(Gravity.BOTTOM);
         card.setBackground(ChatSurfaceUi.bubble(activity, palette, true));
-        long sentAt = item.optLong("sentAt"), receivedAt = item.optLong("receivedAt");
+        long sentAt = item.optLong("sentAt");
         card.setPaddingRelative(dp(14), dp(10), dp(sentAt > 0 ? 10 : 14), dp(10));
         // Only the text may shrink. Keep the receipt next to the bottom line.
         LinearLayout.LayoutParams content = new LinearLayout.LayoutParams(-2, -2, 1f);
         if (sentAt > 0) content.setMarginEnd(dp(5));
         card.addView(body, content);
-        if (sentAt > 0) {
-            MessageReceipt.append(card, "", receivedAt > 0, receivedAt > 0 ? receivedAt : sentAt, palette.userMeta);
-        }
+        if (sentAt > 0) appendReceipt(card, item);
         return card;
+    }
+
+    private void appendReceipt(LinearLayout card, JSONObject item) {
+        long received = item.optLong("receivedAt");
+        MessageReceipt.append(card, "", received > 0, received > 0 ? received : item.optLong("sentAt"), palette.userMeta);
     }
 
     private void updateControls() {
@@ -1317,7 +1472,10 @@ final class LocalAgentUi {
                 : !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null && (selectedAttachment != null || !input.getText().toString().trim().isEmpty());
         enabled=enabled && !sessionId.equals(deletingSession);
         attachButton.setEnabled(!adding && !running && !active && recovery == null && !recoveryReadFailed && attachmentRead == null);
-        send.setEnabled(enabled); ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
+        if (send.isEnabled() != enabled) {
+            send.setEnabled(enabled);
+            ChatSurfaceUi.styleSendButton(activity, send, palette, enabled, false);
+        }
         send.setContentDescription(adding?"加入待办队列":"发送给手机 Agent"); stop.setVisibility(running ? View.VISIBLE : View.GONE);
         recoveryPanel.setVisibility(!running && (active || recovery != null || recoveryReadFailed) ? View.VISIBLE : View.GONE);
         abandonTask.setVisibility(active ? View.GONE : View.VISIBLE);
