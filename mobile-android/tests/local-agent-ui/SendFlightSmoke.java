@@ -27,12 +27,14 @@ import org.json.JSONObject;
 
 /** Exercises the installed APK's actual phone-agent composer without a relay or model call. */
 public final class SendFlightSmoke extends Instrumentation {
-    private boolean bubblesOnly, keyboardOnly, sheetsOnly;
+    private boolean bubblesOnly, keyboardOnly, sheetsOnly, longOnly, attachmentOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         bubblesOnly = args != null && "true".equals(args.getString("bubblesOnly"));
         keyboardOnly = args != null && "true".equals(args.getString("keyboardOnly"));
         sheetsOnly = args != null && "true".equals(args.getString("sheetsOnly"));
+        longOnly = args != null && "true".equals(args.getString("longOnly"));
+        attachmentOnly = args != null && "true".equals(args.getString("attachmentOnly"));
         start();
     }
     private Object chat;
@@ -57,6 +59,12 @@ public final class SendFlightSmoke extends Instrumentation {
             chat=field(activity,"localAgentUi");
             ui(() -> { call(chat,"open"); call(chat,"newChat"); return null; });
             awaitLayout((View) field(chat, "rows"), 0);
+            if (longOnly || attachmentOnly) {
+                if (longOnly) verifyLongChat(activity, result);
+                else verifyAttachment(activity, result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (keyboardOnly) {
                 verifyKeyboard(activity, result);
                 finish(Activity.RESULT_OK, result);
@@ -365,6 +373,164 @@ public final class SendFlightSmoke extends Instrumentation {
                 && m[1] + mark.getHeight() <= b[1] + bubble.getHeight(), "receipt not beside final line");
     }
 
+    private void verifyLongChat(Activity activity, Bundle result) throws Exception {
+        SharedPreferences prefs = (SharedPreferences) field(activity, "prefs");
+        boolean initial = (Boolean) ui(() -> {
+            Method mode = activity.getClass().getDeclaredMethod("showFullProcess");
+            mode.setAccessible(true);
+            return mode.invoke(activity);
+        });
+        SharedPreferences store = (SharedPreferences) field(chat, "store");
+        String id = (String) field(chat, "sessionId");
+        JSONArray messages = new JSONArray(), log = new JSONArray();
+        for (int i = 1; i <= 200; i++) {
+            String question = "第 " + i + " 次验收";
+            String answer = "已核对测试记录 " + i + "，切换网络后可以继续查看之前的结果。";
+            log.put(new JSONObject().put("role", "user").put("text", question));
+            if (i % 4 == 0) log.put(new JSONObject().put("role", "event").put("text", "正在核对 " + i));
+            log.put(new JSONObject().put("role", "assistant").put("text", answer));
+            messages.put(new JSONObject().put("role", "user").put("content", question));
+            messages.put(new JSONObject().put("role", "assistant").put("content", answer));
+        }
+        messages.put(new JSONObject().put("role", "system").put("content", field(chat, "MEMORY_MARKER") + "PRIVATE_MEMORY"));
+        messages.put(new JSONObject().put("role", "user").put("content", "附件").put("_localImage","PRIVATE_DATA"));
+        ViewGroup rows = (ViewGroup) field(chat, "rows");
+        android.widget.ScrollView scroll = (android.widget.ScrollView) field(chat, "scroll");
+        try {
+            ui(() -> {
+                prefs.edit().putBoolean("agentFullProcess", true).apply();
+                set(chat, "history", messages);
+                set(chat, "transcript", log);
+                call(chat, "save");
+                long started = android.os.Debug.threadCpuTimeNanos();
+                for (int i = 0; i < 8; i++) call(chat, "save");
+                result.putLong("saveCpuUs", (android.os.Debug.threadCpuTimeNanos() - started) / 1000);
+                String saved = store.getString("chat:" + id, "");
+                check(!saved.contains("PRIVATE_") && new JSONObject(saved).getJSONArray("history").length() == 401,
+                        "memory or attachment leaked, or history lost");
+                check(messages.toString().contains("PRIVATE_DATA"), "active input mutated");
+                started = android.os.Debug.threadCpuTimeNanos();
+                call(chat, "render");
+                result.putLong("renderCpuUs", (android.os.Debug.threadCpuTimeNanos() - started) / 1000);
+                return null;
+            });
+            awaitLayout(rows, 0);
+            result.putInt("initialRows", rows.getChildCount());
+            check(!scroll.canScrollVertically(1) && findText(rows,"第 200 次验收") != null, "not showing latest messages");
+            check(rows.getChildCount() <= 65 && findText(rows,"第 1 次验收") == null, "built entire long transcript");
+            String marker = "第 186 次验收";
+            int anchor = ui(() -> {
+                View bubble = (View) findText(rows, marker).getParent();
+                scroll.scrollTo(0, bubble.getTop() + 7);
+                return bubble.getTop() - scroll.getScrollY();
+            });
+            for (boolean full : new boolean[] {false, true}) {
+                ui(() -> {
+                    prefs.edit().putBoolean("agentFullProcess", full).apply();
+                    call(chat, "refreshProcessView");
+                    return null;
+                });
+                awaitLayout(rows, 0);
+                View bubble = (View) findText(rows, marker).getParent();
+                check(bubble.getTop() - scroll.getScrollY() == anchor, "filter moved the reader");
+                check((findText(rows, "正在核对 188") != null) == full, "process filter ignored");
+            }
+            View pivot = rows.getChildAt(2);
+            int before = ui(() -> {
+                scroll.scrollTo(0, 0);
+                return pivot.getTop() - scroll.getScrollY();
+            });
+            awaitLayout(rows, 180);
+            check(rows.getChildCount() > 65 && pivot.getTop() - scroll.getScrollY() == before,
+                    "prepending messages changed the reading position");
+            result.putInt("pageDelta", pivot.getTop() - scroll.getScrollY() - before);
+            capture("older-anchored");
+            for (int page = 0; page < 9 && findText(rows, "第 1 次验收") == null; page++) {
+                ui(() -> { scroll.scrollTo(0, 0); return null; });
+                awaitLayout(rows, 100);
+            }
+            check(rows.getChildCount() == log.length() && findText(rows, "第 1 次验收") != null,
+                    "some older messages were lost or duplicated");
+            ui(() -> { scroll.scrollTo(0, 0); return null; });
+            awaitLayout(rows, 0);
+            capture("older-first");
+            check(new JSONObject(store.getString("chat:" + id, "")).getJSONArray("transcript").length() == 450,
+                    "view paging rewrote history");
+            result.putInt("totalRows", rows.getChildCount());
+            result.putString("result", "PASS: lazy first page, prepend, process filter, history, private data");
+        } finally {
+            prefs.edit().putBoolean("agentFullProcess", initial).apply();
+        }
+    }
+
+    private void verifyAttachment(Activity activity, Bundle result) throws Exception {
+        EditText draft = (EditText) field(chat, "input");
+        View composer = (View) field(chat, "composer");
+        View panel = (View) composer.getParent();
+        View rows = (View) field(chat, "rows");
+        View scroll = (View) field(chat, "scroll");
+        View row = (View) field(chat, "attachmentRow");
+        View remove = (View) field(chat, "removeAttachment");
+        int originalHeight = panel.getLayoutParams().height;
+        int fullHeight = panel.getHeight();
+        android.view.inputmethod.InputMethodManager ime = activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+        String text = "请核对附件中的任务安排。\n第一项\n第二项\n第三项\n原始草稿要保留。";
+        ui(() -> {
+            JSONArray log = new JSONArray().put(new JSONObject().put("role","assistant").put("text","请把文档发给我。"));
+            set(chat, "transcript", log);
+            call(chat, "render");
+            Class<?> type = Class.forName("local.ai.anywhere.LocalAgentAttachment");
+            java.lang.reflect.Constructor<?> ctor = type.getDeclaredConstructor(String.class, String.class);
+            ctor.setAccessible(true);
+            Method attach = chat.getClass().getDeclaredMethod("showAttachment", type);
+            attach.setAccessible(true);
+            attach.invoke(chat, ctor.newInstance("项目交付进度与验收报告-第一阶段-技术组修订-20261215-终版.txt", "测试附件"));
+            draft.setText(text);
+            draft.setSelection(text.length());
+            draft.requestFocus();
+            if (!keyboardOnly) {
+                panel.getLayoutParams().height = Math.round(134 * draft.getResources().getDisplayMetrics().density);
+                panel.requestLayout();
+            }
+            return null;
+        });
+        if (keyboardOnly) {
+            awaitLayout(rows, 250);
+            ui(() -> ime.showSoftInput(draft, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+            long until = SystemClock.uptimeMillis() + 10000;
+            while (panel.getHeight() >= fullHeight && SystemClock.uptimeMillis() < until) SystemClock.sleep(60);
+            check(panel.getHeight() < fullHeight, "keyboard did not open for attachment");
+        }
+        awaitLayout(rows, keyboardOnly ? 850 : 300);
+        capture("attachment-tight");
+        result.putString("attachment", panel.getHeight()+","+scroll.getHeight()+","+row.getHeight()+","+composer.getHeight());
+        TextView message = (TextView) findText(rows, "请把文档发给我。");
+        int top = message.getTop() + message.getTotalPaddingTop() - scroll.getScrollY();
+        result.putString("visibleText", top + "," + (top + message.getLayout().getHeight()) + "," + scroll.getHeight());
+        check(top >= 0 && top + message.getLayout().getHeight() <= scroll.getHeight(),
+                "last line of the message is clipped above the attachment");
+        check(row.isShown() && remove.isShown() && row.getTop() >= panel.getPaddingTop() && scroll.getHeight() >= draft.getLineHeight(),
+                "attachment hides conversation or removal button");
+        check(composer.getBottom() <= panel.getHeight() - panel.getPaddingBottom() && ((View) field(chat, "send")).isEnabled(),
+                "send controls clipped or disabled");
+        ui(() -> {
+            if (keyboardOnly) ime.hideSoftInputFromWindow(draft.getWindowToken(), 0);
+            panel.getLayoutParams().height = originalHeight;
+            panel.requestLayout();
+            panel.requestFocus();
+            return null;
+        });
+        awaitLayout(rows, 750);
+        capture("attachment-normal");
+        check(panel.getHeight() == fullHeight && ((View)field(chat,"modelButton")).isShown()
+                && text.contentEquals(draft.getText()) && row.isShown(), "draft, model or attachment lost on resize");
+        ui(() -> { remove.performClick(); return null; });
+        awaitLayout(rows, 0);
+        check(!row.isShown() && text.contentEquals(draft.getText()) && field(chat, "selectedAttachment") == null,
+                "remove attachment also discarded the draft");
+        result.putString("result", "PASS: long attachment label, draft, keyboard bounds and removal");
+    }
+
     private void verifyReading(Bundle result) throws Exception {
         ViewGroup rows = (ViewGroup) field(chat, "rows");
         android.widget.ScrollView scroll = (android.widget.ScrollView) field(chat, "scroll");
@@ -441,6 +607,8 @@ public final class SendFlightSmoke extends Instrumentation {
             });
             awaitLayout(rows, 0);
             awaitLayout(rows, 0);
+            result.putString("compactDraft", draft.getMaxLines() + "," + draft.getLineCount() + ","
+                    + scroll.getHeight() + "," + composer.getHeight() + "," + panel.getHeight());
             check(draft.getMaxLines() <= 2 && draft.getLineCount() >= 6 && scroll.getHeight() > 0,
                     "keyboard left no space to read");
             check(composer.getBottom() <= panel.getHeight() - panel.getPaddingBottom()

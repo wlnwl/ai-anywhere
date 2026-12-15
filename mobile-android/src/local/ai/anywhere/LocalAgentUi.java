@@ -75,7 +75,7 @@ final class LocalAgentUi {
     private JSONObject flightRow;
     private LinearLayout attachmentRow;
     private ImageView imagePreview;
-    private TextView attachmentLabel;
+    private TextView attachmentName, attachmentLabel;
     private LocalAgentAttachment selectedAttachment;
     private AttachmentRead attachmentRead;
     private boolean computerVision;
@@ -263,11 +263,21 @@ final class LocalAgentUi {
         attachmentRow = new LinearLayout(activity); attachmentRow.setGravity(Gravity.CENTER_VERTICAL);
         imagePreview = new ImageView(activity); imagePreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
         imagePreview.setContentDescription("本次选中的图片预览");
-        attachmentRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        attachmentLabel = text("", 12, palette.muted); attachmentRow.addView(attachmentLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+        attachmentRow.addView(imagePreview, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout file = new LinearLayout(activity);
+        file.setOrientation(LinearLayout.VERTICAL);
+        file.setPaddingRelative(dp(6), 0, dp(6), 0);
+        attachmentName = text("", 13, palette.text);
+        attachmentName.setSingleLine();
+        attachmentName.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        file.addView(attachmentName);
+        attachmentLabel = text("", 12, palette.muted);
+        attachmentLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        file.addView(attachmentLabel);
+        attachmentRow.addView(file, new LinearLayout.LayoutParams(0, -2, 1f));
         removeAttachment = pill("移除附件", () -> { draftRevision++; clearAttachment(); updateModelLabel(); });
         attachmentRow.addView(removeAttachment);
-        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.topMargin = dp(4); attLp.bottomMargin = dp(6);
+        LinearLayout.LayoutParams attLp = new LinearLayout.LayoutParams(-1, -2); attLp.bottomMargin = dp(4);
         panel.addView(attachmentRow, attLp);
         attachmentRow.setVisibility(View.GONE);
         composer = new BorderBeamCard(activity);
@@ -285,7 +295,7 @@ final class LocalAgentUi {
         input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         input.setMinHeight(dp(44));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(64000)});
         input.setPaddingRelative(dp(9), dp(6), dp(6), dp(6));
         ChatSurfaceUi.styleCursor(activity, input, palette);
@@ -304,13 +314,8 @@ final class LocalAgentUi {
         composer.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
         panel.addView(composer);
         EditText editor = input;
-        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            int room = v.getHeight() - v.getPaddingTop() - v.getPaddingBottom();
-            // In landscape the keyboard can leave less than two rows of controls and one message.
-            boolean tight = editor.hasFocus() && room < dp(172);
-            header.setVisibility(tight ? View.GONE : View.VISIBLE);
-            fitDraftLines(editor, panel, header);
-        });
+        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                fitDraftLines(editor, panel, header));
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -327,7 +332,7 @@ final class LocalAgentUi {
         input.setOnFocusChangeListener((view, focused) -> ChatSurfaceUi.styleComposerCard(activity, composer, palette, focused));
         dialog.setOnDismissListener(ignored -> {
             stopRun(false);
-            clearAttachment(); history = LocalAgentImage.forStorage(history); save();
+            clearAttachment(); save();
             closeSheets();
             dialog = null; input = null; rows = null; scroll = null; status = null;
         });
@@ -339,10 +344,33 @@ final class LocalAgentUi {
     }
 
     private void fitDraftLines(EditText editor, LinearLayout panel, View header) {
-        int room = panel.getHeight() - panel.getPaddingTop() - panel.getPaddingBottom();
+        if (editor != input || panel.getHeight() == 0) return;
+        // Only the conversation is flexible. Reserve the measured rows before growing the editor.
+        int room = panel.getHeight();
+        for (int i = 0; i < panel.getChildCount(); i++) {
+            View row = panel.getChildAt(i);
+            if (row == header || row == composer) continue;
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) row.getLayoutParams();
+            if (row.getVisibility() != View.GONE && lp.weight == 0)
+                room -= row.getHeight() + lp.topMargin + lp.bottomMargin;
+        }
+        // The attachment label may wrap when the keyboard closes. Decide independent of its measured height.
+        boolean withFile = attachmentRow.getVisibility() == View.VISIBLE;
+        boolean tight = editor.hasFocus() && panel.getHeight() < dp(withFile ? 232 : 188);
+        header.setVisibility(tight ? View.GONE : View.VISIBLE);
+        // Only trim the frame for attachments. Preserve normal draft sizing and the 44 dp buttons.
+        boolean compactFile = tight && withFile;
+        rows.setPadding(0, 0, 0, compactFile ? 0 : dp(8));
+        int inset = dp(compactFile ? 3 : 6);
+        composer.setPadding(dp(5), inset, dp(6), inset);
+        int details = compactFile ? 1 : Integer.MAX_VALUE;
+        if (attachmentLabel.getMaxLines() != details) attachmentLabel.setMaxLines(details);
+        panel.setPadding(panel.getPaddingLeft(), dp(compactFile ? 2 : (palette.compact ? 4 : 6)),
+                panel.getPaddingRight(), dp(compactFile ? 2 : (palette.compact ? 6 : 10)));
+        room -= panel.getPaddingTop() + panel.getPaddingBottom();
         if (header.getVisibility() == View.VISIBLE) room -= header.getHeight() + dp(8);
         // Leave space for a message above the composer, even when the draft itself scrolls.
-        int available = room - dp(48) - dp(12) - editor.getPaddingTop() - editor.getPaddingBottom();
+        int available = room - dp(48) - 2 * inset - editor.getPaddingTop() - editor.getPaddingBottom();
         int lines = editor.length() == 0 ? 1 : Math.max(1, Math.min(5, available / editor.getLineHeight()));
         if (editor.getMaxLines() != lines) editor.setMaxLines(lines);
     }
@@ -644,8 +672,7 @@ final class LocalAgentUi {
         // keeping the currently selected chat and its latest draft untouched.
         JSONObject original = storedChat(activeSession);
         if(!activeSession.equals(original.optString("id"))){if(claim!=null)queueUi.failed(claim,LocalAgentQueue.Reason.CANCELLED);return;}
-        JSONArray updated=LocalAgentImage.forStorage(withoutKnowledge(messages));
-        omitRecalledText(updated);
+        JSONArray updated = storedHistory(messages);
         JSONArray previous=original.optJSONArray("history"), log=original.optJSONArray("transcript");
         if(previous==null)previous=new JSONArray();if(log==null)log=new JSONArray();
         boolean sameOpenLog = activeSession.equals(sessionId) && !running && dialog != null
@@ -682,16 +709,16 @@ final class LocalAgentUi {
     private void completed(String answer, JSONArray messages,LocalAgentQueue.Claim claim,String receipt,boolean network) {
         tools.endTurn();
         running = false; call = null; sampling = null;
-        JSONArray updated = LocalAgentImage.forStorage(withoutKnowledge(messages));
+        JSONArray updated = storedHistory(messages);
         Set<String> visibleNetwork = currentNetworkReceipts(transcript);
         for (int i = history.length(); i < updated.length(); i++) {
             JSONObject item = updated.optJSONObject(i);
             if (item != null && "tool".equals(item.optString("role")) && !visibleNetwork.contains(item.optString("content")))
                 addRow("tool", "工具返回结果\n" + item.optString("content"));
         }
-        omitRecalledText(updated);
         boolean alreadySaved = history.toString().equals(updated.toString());
         history = updated;
+        put(session, "history", history);
         if (!alreadySaved) {
             JSONObject result = row("assistant", answer == null || answer.trim().isEmpty() ? "任务已结束，模型没有返回文字。" : answer);
             if (network) put(result, "networkCheck", true); transcript.put(result);
@@ -1063,13 +1090,17 @@ final class LocalAgentUi {
                 String destination = recipient != null
                         ? (visual ? "图片模型 · " : "文字模型 · ") + recipient.name + "（" + recipient.config.model + "）"
                         : visual ? visionUnavailable(models) : "请先选用模型";
-                attachmentLabel.setText(selectedAttachment.description() + "\n" + destination);
+                attachmentLabel.setText(destination);
+                attachmentLabel.setTooltipText(destination);
                 if (computerVision && selectedAttachment.pickedPdf != null && attachmentRead == null)
                     readPickedAttachment(selectedAttachment.pickedPdf, false);
             }
             if (transcript.length() == 0 && rows != null) render();
         } catch (Exception error) {
-            if (selectedAttachment != null) attachmentLabel.setText(selectedAttachment.label() + "\n无法读取模型配置");
+            if (selectedAttachment != null) {
+                attachmentLabel.setText("无法读取模型配置");
+                attachmentLabel.setTooltipText(null);
+            }
             modelButton.setText("重新配置模型");
             modelButton.setContentDescription("重新配置模型");
             banner("模型凭据暂不可读，请重新配置。", true);
@@ -1282,8 +1313,9 @@ final class LocalAgentUi {
         }
         sessionId = id;
         flightRow = null;
-        JSONArray storedHistory = session.optJSONArray("history");
-        history = storedHistory == null ? new JSONArray() : LocalAgentImage.forStorage(storedHistory);
+        JSONArray previous = session.optJSONArray("history");
+        history = previous == null ? new JSONArray() : storedHistory(previous);
+        put(session, "history", history);
         transcript = session.optJSONArray("transcript"); if (transcript == null) transcript = new JSONArray();
         selectedSkills.clear(); JSONArray chosen = session.optJSONArray("skills");
         if (chosen != null) for (int i = 0; i < chosen.length(); i++) selectedSkills.add(chosen.optString(i));
@@ -1298,7 +1330,12 @@ final class LocalAgentUi {
     }
     private boolean save(boolean durable) {
         if (session == null || sessionId.isEmpty()) return true;
-        put(session, "history", LocalAgentImage.forStorage(withoutKnowledge(history))); put(session, "transcript", transcript);
+        // History is replaced on completion. Receipts and tool status only change the transcript.
+        if (session.optJSONArray("history") != history) {
+            history = storedHistory(history);
+            put(session, "history", history);
+        }
+        put(session, "transcript", transcript);
         JSONArray chosen = new JSONArray(); for (String id : selectedSkills) chosen.put(id); put(session, "skills", chosen);
         JSONArray memories = new JSONArray(); for (String id : selectedMemory) memories.put(id); put(session, "memory", memories);
         SharedPreferences.Editor editor = store.edit().putString("chat:" + sessionId, session.toString())
@@ -1317,12 +1354,15 @@ final class LocalAgentUi {
     }
     /** Keep the reader in place during updates, including when the keyboard changes the viewport. */
     private final class ConversationScroll extends ScrollView {
+        static final int PAGE_SIZE = 64;
         final Button latest;
         boolean following = true;
         boolean jumpRequested, unread;
         JSONArray rendered;
-        int count;
+        int first, count;
         boolean full;
+        private JSONObject anchor;
+        private int anchorOffset;
 
         ConversationScroll() {
             super(LocalAgentUi.this.activity);
@@ -1354,10 +1394,47 @@ final class LocalAgentUi {
             requestLayout();
         }
 
+        int pageStart(int end, boolean details) {
+            int remaining = PAGE_SIZE;
+            for (int i = end - 1; i >= 0; i--) {
+                if (visibleRow(transcript.optJSONObject(i), details) && --remaining == 0) return i;
+            }
+            return 0;
+        }
+
+        void rememberPosition(boolean details) {
+            if (following || jumpRequested) return;
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                View v = rows.getChildAt(i);
+                if (v.getBottom() <= getScrollY() || !(v.getTag() instanceof JSONObject)) continue;
+                JSONObject item = (JSONObject) v.getTag();
+                if (!visibleRow(item, details)) continue;
+                anchor = item;
+                anchorOffset = v.getTop() - getScrollY();
+                return;
+            }
+        }
+
+        private void readEarlier() {
+            if (scroll != this || first == 0 || getScrollY() > dp(72) || jumpRequested) return;
+            rememberPosition(full);
+            int end = first;
+            first = pageStart(end, full);
+            renderRows(first, end, 0, full, false);
+        }
+
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
             boolean pin = following;
             super.onLayout(changed, l, t, r, b);
             if (pin || jumpRequested) scrollTo(0, getChildAt(0).getHeight());
+            else if (anchor != null) {
+                View row = getChildAt(0).findViewWithTag(anchor);
+                if (row != null) {
+                    scrollTo(0, row.getTop() - anchorOffset);
+                    fling(0);
+                }
+            }
+            anchor = null;
             if (jumpRequested) {
                 // Stop an upward fling at the new bottom, after the outgoing row has been measured.
                 jumpRequested = false;
@@ -1369,6 +1446,7 @@ final class LocalAgentUi {
         @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
             super.onScrollChanged(x, y, oldX, oldY);
             updatePosition();
+            if (first > 0 && oldY > dp(72) && y <= dp(72)) post(this::readEarlier);
         }
 
         private void updatePosition() {
@@ -1382,23 +1460,41 @@ final class LocalAgentUi {
         }
     }
 
+    private static boolean visibleRow(JSONObject item, boolean full) {
+        if (item == null) return false;
+        String role = item.optString("role");
+        if (role.equals("event")) return full && !isModelRoundNotice(item.optString("text"));
+        return full || !role.equals("tool");
+    }
+
     private void render() {
         if (rows == null) return;
-        // Rows are appended within one transcript. A different log or process filter needs a fresh projection.
+        // Keep the complete log for storage and model context. Build only the newest page on open.
         boolean full = activity.showFullProcess();
-        boolean append = scroll.rendered == transcript && scroll.full == full && scroll.count > 0
-                && scroll.count <= transcript.length();
-        if (!append) rows.removeAllViews();
+        boolean same = scroll.rendered == transcript && scroll.count > 0 && scroll.count <= transcript.length();
+        boolean append = same && scroll.full == full;
+        if (!append) {
+            if (same) scroll.rememberPosition(full);
+            int start = scroll.pageStart(transcript.length(), full);
+            scroll.first = same ? Math.min(start, scroll.first) : start;
+            rows.removeAllViews();
+        }
         if (transcript.length() == 0) {
             TextView intro = text("可以查询这部手机的状态，也可以选择模型开始聊天。", 14, palette.muted);
             intro.setPadding(dp(6), dp(16), dp(6), 0);
             rows.addView(intro);
         }
-        for (int i = append ? scroll.count : 0; i < transcript.length(); i++) {
-            JSONObject item = transcript.optJSONObject(i); if (item == null) continue;
+        renderRows(append ? scroll.count : scroll.first, transcript.length(), rows.getChildCount(), full, append);
+        scroll.rendered = transcript;
+        scroll.count = transcript.length();
+        scroll.full = full;
+    }
+
+    private void renderRows(int start, int end, int index, boolean full, boolean append) {
+        for (int i = start; i < end; i++) {
+            JSONObject item = transcript.optJSONObject(i);
+            if (!visibleRow(item, full)) continue;
             String role = item.optString("role"), value = item.optString("text");
-            if (role.equals("event") && isModelRoundNotice(value)) continue;
-            if ((role.equals("event") || role.equals("tool")) && !full) continue;
             if (append && (role.equals("assistant") || role.equals("error"))) scroll.noteReply();
             boolean own = role.equals("user"), event = role.equals("event"), error = role.equals("error");
             TextView body = text(value, event ? 12 : 16, own ? palette.userText : error ? palette.error : event ? palette.muted : palette.text);
@@ -1411,9 +1507,9 @@ final class LocalAgentUi {
             layout.topMargin = dp(8);
             if (own) {
                 LinearLayout card = outgoingBubble(body, item);
-                rows.addView(card, layout);
+                card.setTag(item);
+                rows.addView(card, index++, layout);
                 if (item == flightRow && send != null) {
-                    card.setTag(item);
                     send.arrive(Long.toString(runId), card);
                 }
             } else {
@@ -1422,15 +1518,13 @@ final class LocalAgentUi {
                     body.setBackground(ChatSurfaceUi.bubble(activity, palette, false));
                 }
                 body.setPadding(dp(14), dp(11), dp(14), dp(11));
-                rows.addView(body, layout);
+                body.setTag(item);
+                rows.addView(body, index++, layout);
             }
             if (role.equals("network") || item.optBoolean("networkCheck"))
-                rows.addView(pill("网络检查与设置", this::openNetwork));
-            if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness));
+                rows.addView(pill("网络检查与设置", this::openNetwork), index++);
+            if (item.optBoolean("agentReadiness")) rows.addView(pill("查看自检与修复入口", this::openReadiness), index++);
         }
-        scroll.rendered = transcript;
-        scroll.count = transcript.length();
-        scroll.full = full;
     }
 
     private LinearLayout outgoingBubble(TextView body, JSONObject item) {
@@ -1512,7 +1606,7 @@ final class LocalAgentUi {
         sheet.dialog.setOnDismissListener(ignored -> sheets.remove(sheet)); return sheet;
     }
     private void closeSheets() { activity.phoneWebSearch.cancelOwner(dialog); activity.wechatMessages.cancelOwner(dialog); readinessUi.close(); fileShareUi.close(); if(textPreview!=null)textPreview.close(); networkUi.close(); appsUi.close(); modelProfiles.close(); usageUi.close(); queueUi.close(); skills.close(); memory.close(); if (pdf != null) pdf.close(); for (DialogUi.Sheet sheet : new ArrayList<>(sheets)) sheet.dismiss(); sheets.clear(); }
-    private void dismissChat() { clearAttachment(); history = LocalAgentImage.forStorage(history); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
+    private void dismissChat() { clearAttachment(); closeSheets(); if (dialog != null) { dialog.setOnDismissListener(null); dialog.dismiss(); dialog = null; } }
     void close() { stopRun(false); save(); dismissChat(); input = null; rows = null; scroll = null; status = null; }
     void pause() { queueUi.pause(); readinessUi.pause(); fileShareUi.pause(); appsUi.pause(); networkUi.pause(); tools.onPause(); }
     void resume() { tools.onResume(); readinessUi.resume(); fileShareUi.resume(); networkUi.resume(); if(dialog!=null)queueUi.refresh(); }
@@ -1595,6 +1689,8 @@ final class LocalAgentUi {
     }
     private void showAttachment(LocalAgentAttachment attachment) {
         selectedAttachment = attachment;
+        attachmentName.setText(attachment.description());
+        attachmentName.setTooltipText(attachment.description());
         imagePreview.setImageDrawable(null);
         imagePreview.setVisibility(attachment.images.isEmpty() ? View.GONE : View.VISIBLE);
         if (!attachment.images.isEmpty()) {
@@ -1685,12 +1781,26 @@ final class LocalAgentUi {
         }
     }
 
+    private static JSONArray storedHistory(JSONArray messages) {
+        JSONArray saved = LocalAgentImage.forStorage(messages);
+        for (int i = saved.length() - 1; i >= 0; i--) {
+            if (turnContext(saved.optJSONObject(i))) saved.remove(i);
+        }
+        omitRecalledText(saved);
+        return saved;
+    }
+
+    private static boolean turnContext(JSONObject item) {
+        return item != null && "system".equals(item.optString("role"))
+                && (item.optString("content").startsWith(KNOWLEDGE_MARKER)
+                || item.optString("content").startsWith(MEMORY_MARKER));
+    }
+
     static JSONArray withoutKnowledge(JSONArray messages) {
         JSONArray result = new JSONArray();
         for (int i = 0; i < messages.length(); i++) {
             JSONObject item = messages.optJSONObject(i); if (item == null) continue;
-            if ("system".equals(item.optString("role")) && (item.optString("content").startsWith(KNOWLEDGE_MARKER)
-                    || item.optString("content").startsWith(MEMORY_MARKER))) continue;
+            if (turnContext(item)) continue;
             result.put(object(item.toString()));
         }
         return result;

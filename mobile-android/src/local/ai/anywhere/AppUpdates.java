@@ -15,6 +15,7 @@ import android.widget.ProgressBar;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,6 +51,7 @@ final class AppUpdates {
     private final Supplier<String> relayOrigin, account;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Future<?> task;
+    private Download activeDownload;
     private AlertDialog dialog;
     private int generation;
     private boolean foreground, manual;
@@ -171,7 +173,7 @@ final class AppUpdates {
     }
 
     private static String metadata(String url) throws IOException {
-        HttpsURLConnection connection = open(url, false);
+        HttpsURLConnection connection = open(url, false, null, 0);
         try (InputStream stream = connection.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             byte[] chunk = new byte[8192];
             int count;
@@ -207,13 +209,16 @@ final class AppUpdates {
         manual = true;
         if (!currentCheck()) return;
         checkedAccount = account.get();
-        DownloadProgress progress = downloadProgress(release);
+        Download download = new Download(release, downloadProgress(release));
+        activeDownload = download;
         run(() -> {
             File output = UpdateApkProvider.file(activity, release.version);
             File part = File.createTempFile("ai-update-", ".apk", activity.getCacheDir());
             try {
-                transfer(release, part, progress);
+                download.transfer(part);
+                download.check();
                 verify(part, release.version);
+                download.check();
                 Files.move(part.toPath(), output.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally { part.delete(); }
             return release;
@@ -225,6 +230,7 @@ final class AppUpdates {
 
     interface DownloadProgress {
         void report(boolean github, long received);
+        default void resuming(long received) {}
     }
 
     private DownloadProgress downloadProgress(UpdateRelease release) {
@@ -236,11 +242,21 @@ final class AppUpdates {
                 .setMessage("正在连接下载源…").setView(bar)
                 .setNegativeButton("取消", (d, w) -> cancel()).setOnCancelListener(d -> cancel()));
         AlertDialog active = dialog;
-        return (github, received) -> activity.runOnUiThread(() -> {
-            if (dialog != active || !active.isShowing()) return;
-            bar.setProgress((int) (100 * received / release.size));
-            active.setMessage(downloadStatus(github, received, release.size));
-        });
+        return new DownloadProgress() {
+            public void report(boolean github, long received) {
+                update(received, downloadStatus(github, received, release.size));
+            }
+            public void resuming(long received) {
+                update(received, "连接中断，正在从本站续传 · " + (100 * received / release.size) + "%");
+            }
+            private void update(long received, String text) {
+                activity.runOnUiThread(() -> {
+                    if (dialog != active || !active.isShowing()) return;
+                    bar.setProgress((int) (100 * received / release.size));
+                    active.setMessage(text);
+                });
+            }
+        };
     }
 
     static String downloadStatus(boolean github, long received, long total) {
@@ -251,49 +267,108 @@ final class AppUpdates {
     }
 
     static void transfer(UpdateRelease release, File part, DownloadProgress progress) throws Exception {
-        if (release.relayUrl != null && CookieHandler.getDefault() == null) {
-            try {
-                fetchApk(release, part, release.relayUrl, false, progress);
-                return;
-            } catch (IOException unavailable) {
-                if (Thread.currentThread().isInterrupted()) throw unavailable;
-                // Reopen the temporary file from byte zero and check the same digest.
-            }
-        }
-        fetchApk(release, part, release.url, true, progress);
+        new Download(release, progress).transfer(part);
     }
 
-    private static void fetchApk(UpdateRelease release, File part, String url, boolean github,
-                                 DownloadProgress progress) throws Exception {
-        if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
-        progress.report(github, 0);
-        HttpsURLConnection connection = open(url, github);
-        try (InputStream stream = connection.getInputStream(); FileOutputStream dest = new FileOutputStream(part)) {
-            MessageDigest hash = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[32768];
-            long bytes = 0;
-            long lastPercent = -1;
-            int count;
-            while ((count = stream.read(buffer)) != -1) {
-                if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
-                bytes += count;
-                if (bytes > release.size) throw new IOException("安装包大小与发布记录不符。");
-                dest.write(buffer, 0, count);
-                hash.update(buffer, 0, count);
-                // Publish at most once per percent. Show completion only after checking the digest.
-                long percent = 100 * bytes / release.size;
-                if (percent != lastPercent && bytes < release.size) {
-                    progress.report(github, bytes);
-                    lastPercent = percent;
+    static final class Download {
+        private final UpdateRelease release;
+        private final DownloadProgress progress;
+        private volatile boolean cancelled;
+        private volatile HttpsURLConnection connection;
+
+        Download(UpdateRelease release, DownloadProgress progress) {
+            this.release = release;
+            this.progress = progress;
+        }
+
+        void cancel() {
+            cancelled = true;
+            HttpsURLConnection current = connection;
+            if (current != null) new Thread(current::disconnect, "update-close").start();
+        }
+
+        void check() throws IOException {
+            if (cancelled || Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
+        }
+
+        void transfer(File part) throws Exception {
+            if (release.relayUrl != null && CookieHandler.getDefault() == null) {
+                try {
+                    long received = fetchApk(part, false, 0);
+                    if (received < release.size) fetchApk(part, false, received);
+                    return;
+                } catch (IOException unavailable) {
+                    check();
+                    // Never splice a failed mirror response into a GitHub download.
                 }
             }
-            if (bytes != release.size) throw new IOException("安装包下载不完整，请重试。");
-            StringBuilder digest = new StringBuilder("sha256:");
-            for (byte b : hash.digest()) digest.append(String.format(Locale.ROOT, "%02x", b & 255));
-            if (!release.digest.isEmpty() && !digest.toString().equalsIgnoreCase(release.digest))
-                throw new IOException("安装包 SHA-256 摘要与发布记录不一致。");
-            progress.report(github, bytes);
-        } finally { connection.disconnect(); }
+            fetchApk(part, true, 0);
+        }
+
+        // Only the first mirror response can yield a partial count for a single retry.
+        private long fetchApk(File part, boolean github, long offset) throws Exception {
+            check();
+            if (offset == 0) progress.report(github, 0);
+            else progress.resuming(offset);
+            boolean canResume = !github && offset == 0;
+            byte[] buffer = new byte[32768];
+            HttpsURLConnection source = open(github ? release.url : release.relayUrl, github, this, offset);
+            try {
+                boolean append = offset > 0 && source.getResponseCode() == 206;
+                MessageDigest hash = MessageDigest.getInstance("SHA-256");
+                int count;
+                if (append) {
+                    String expected = "bytes " + offset + "-" + (release.size - 1) + "/" + release.size;
+                    if (part.length() != offset || !expected.equals(source.getHeaderField("Content-Range")))
+                        throw new IOException("安装包续传位置不匹配。");
+                    try (InputStream prefix = new FileInputStream(part)) {
+                        while ((count = prefix.read(buffer)) != -1) {
+                            check();
+                            hash.update(buffer, 0, count);
+                        }
+                    }
+                } else if (offset > 0) {
+                    // A 200 response ignores Range or has a different ETag. Start over.
+                    progress.report(github, 0);
+                }
+                long bytes = append ? offset : 0;
+                long lastPercent = append ? 100 * offset / release.size : -1;
+                try (InputStream stream = source.getInputStream(); FileOutputStream dest = new FileOutputStream(part, append)) {
+                    while (true) {
+                        check();
+                        try { count = stream.read(buffer); }
+                        catch (IOException dropped) {
+                            if (!canResume || bytes == 0 || bytes >= release.size) throw dropped;
+                            break;
+                        }
+                        if (count == -1) break;
+                        bytes += count;
+                        if (bytes > release.size) throw new IOException("安装包大小与发布记录不符。");
+                        dest.write(buffer, 0, count);
+                        hash.update(buffer, 0, count);
+                        long percent = 100 * bytes / release.size;
+                        if (percent != lastPercent && bytes < release.size) {
+                            progress.report(github, bytes);
+                            lastPercent = percent;
+                        }
+                    }
+                }
+                check();
+                if (bytes != release.size) {
+                    if (canResume && bytes > 0) return bytes;
+                    throw new IOException("安装包下载不完整，请重试。");
+                }
+                StringBuilder digest = new StringBuilder("sha256:");
+                for (byte b : hash.digest()) digest.append(String.format(Locale.ROOT, "%02x", b & 255));
+                if (!release.digest.isEmpty() && !digest.toString().equalsIgnoreCase(release.digest))
+                    throw new IOException("安装包 SHA-256 摘要与发布记录不一致。");
+                progress.report(github, bytes);
+                return bytes;
+            } finally {
+                connection = null;
+                source.disconnect();
+            }
+        }
     }
 
     private void install(String version) {
@@ -355,7 +430,7 @@ final class AppUpdates {
         return values == null ? Collections.emptySet() : new HashSet<>(Arrays.asList(values));
     }
 
-    private static HttpsURLConnection open(String address, boolean githubDownload) throws IOException {
+    private static HttpsURLConnection open(String address, boolean githubDownload, Download download, long offset) throws IOException {
         URL url = new URL(address);
         if (!"https".equals(url.getProtocol()) || url.getUserInfo() != null || url.getRef() != null
                 || (url.getQuery() != null && !address.startsWith(UpdateRelease.LIST + "?")))
@@ -369,8 +444,17 @@ final class AppUpdates {
             conn.setUseCaches(false);
             conn.setRequestProperty("User-Agent", "AI-Anywhere-Android");
             try {
+                if (download != null) {
+                    download.connection = conn;
+                    download.check();
+                    conn.setRequestProperty("Accept-Encoding", "identity");
+                    if (offset > 0) {
+                        conn.setRequestProperty("Range", "bytes=" + offset + "-");
+                        conn.setRequestProperty("If-Range", "\"" + download.release.digest.substring(7).toLowerCase(Locale.ROOT) + "\"");
+                    }
+                }
                 int code = conn.getResponseCode();
-                if (code == 200) return conn;
+                if (code == 200 || (code == 206 && offset > 0)) return conn;
                 String location = conn.getHeaderField("Location");
                 if (code < 300 || code >= 400 || !githubDownload || location == null)
                     throw new IOException("更新请求失败（HTTP " + code + "），请稍后重试。");
@@ -402,6 +486,7 @@ final class AppUpdates {
 
     private boolean finish(int token) {
         if (token != generation || activity.isDestroyed() || activity.isFinishing()) return false;
+        activeDownload = null;
         task = null;
         if (dialog != null) dialog.dismiss();
         return true;
@@ -409,6 +494,8 @@ final class AppUpdates {
 
     private void cancel() {
         generation++;
+        if (activeDownload != null) activeDownload.cancel();
+        activeDownload = null;
         if (task != null) task.cancel(true);
         task = null;
     }

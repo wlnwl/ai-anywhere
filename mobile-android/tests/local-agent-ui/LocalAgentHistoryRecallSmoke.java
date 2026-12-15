@@ -134,6 +134,7 @@ public final class LocalAgentHistoryRecallSmoke extends Instrumentation {
 
             stage = "real_compression_then_paged_history_recall";
             Recall recall = new Recall(true, ANSWER);
+            int firstNewRow = ((JSONArray) field(chat, "transcript")).length();
             int mainRequests = runTurn(QUESTION, recall, ANSWER, false);
             check(
                     recall.listPages >= 2 && recall.bodyPages >= 2,
@@ -148,6 +149,20 @@ public final class LocalAgentHistoryRecallSmoke extends Instrumentation {
             report.putInt("recall_https_requests", mainRequests);
             report.putInt("first_request_chars", recall.firstChars);
             assertOriginalPreserved();
+            JSONArray displayed = new JSONObject(chats.getString("chat:" + primary, "{}")).getJSONArray("transcript");
+            int receipts = 0;
+            boolean answered = false;
+            for (int i = firstNewRow; i < displayed.length(); i++) {
+                JSONObject row = displayed.getJSONObject(i);
+                String text = row.optString("text");
+                // Only the requested final quote should contain the markers, not the raw tool pages.
+                if ("assistant".equals(row.optString("role")) && ANSWER.equals(text)) answered = true;
+                else check(!text.contains(TOOL_MARK) && !text.contains(ANSWER_MARK),
+                        "raw historical page was copied into the transcript");
+                if ("tool".equals(row.optString("role")) && text.contains("已回读本机历史")) receipts++;
+            }
+            check(answered, "requested quote absent from the final answer");
+            check(receipts == recall.listPages + recall.bodyPages, "history receipt count differs from pages read");
             assertOnlyNewHistoryTools((JSONArray) field(chat, "history"), QUESTION);
             assertClosedDispatcher();
 

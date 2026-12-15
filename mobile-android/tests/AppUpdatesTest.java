@@ -39,6 +39,12 @@ public final class AppUpdatesTest {
     private static final List<String> violations = new CopyOnWriteArrayList<>();
     private static volatile String redirect;
     private static volatile String slow;
+    private static String rangeReply = "bytes 2-4/5", ifRange;
+    private static int rangeStatus = 206;
+    private static byte[] rangeBody = Arrays.copyOfRange(BYTES, 2, 5);
+    private static boolean dropRead, blockRange;
+    private static final List<String> ranges = new CopyOnWriteArrayList<>();
+    private static CountDownLatch blocked;
     private static final String ASSET = "https://release-assets.githubusercontent.com/github-production-release-asset/file?sig=fixture";
     private static int checks;
 
@@ -59,13 +65,17 @@ public final class AppUpdatesTest {
         return value.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    private static String digest(byte[] bytes) throws Exception {
+        StringBuilder hash = new StringBuilder("sha256:");
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes)) hash.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return hash.toString();
+    }
+
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
             protected URLConnection openConnection(URL url) { return new Response(url); }
         } : null);
-        StringBuilder hash = new StringBuilder("sha256:");
-        for (byte b : MessageDigest.getInstance("SHA-256").digest(BYTES)) hash.append(String.format(Locale.ROOT, "%02x", b & 255));
-        String digest = hash.toString();
+        String digest = digest(BYTES);
         JSONObject current = metadata("0.9.3", BYTES.length, digest);
         routes.put(UpdateRelease.LATEST, json(current));
         check(AppUpdates.matchesScope(ORIGIN, "", ORIGIN, "a"), "foreground check before initial sign-in");
@@ -134,29 +144,99 @@ public final class AppUpdatesTest {
             routes.put(PUBLIC, BYTES);
             requests.clear();
             List<String> events = new java.util.ArrayList<>();
-            AppUpdates.DownloadProgress progress = (github, received) ->
-                    events.add((github ? "github:" : "mirror:") + received);
+            AppUpdates.DownloadProgress progress = new AppUpdates.DownloadProgress() {
+                public void report(boolean github, long received) { events.add((github ? "github:" : "mirror:") + received); }
+                public void resuming(long received) { events.add("resume:" + received); }
+            };
             AppUpdates.transfer(release, part, progress);
             check(events.equals(Arrays.asList("mirror:0", "mirror:5")), "mirror start and verified end");
             check(AppUpdates.downloadStatus(false, 1048576, 4194304).equals("本站 · 25%\n1.0 / 4.0 MB"), "real units");
             check(AppUpdates.downloadStatus(true, 42, 85).startsWith("GitHub · 49%"), "round progress down");
             check(AppUpdates.downloadStatus(true, 5, 5).contains("正在校验"), "report verification separately");
             check(requests.equals(Collections.singletonList(APK)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())), "fast mirror only");
-            redirect = APK;
-            fallback(release, part, "no APK redirects from mirror");
-            redirect = null;
-            routes.remove(APK);
-            fallback(release, part, "mirror missing");
-            routes.put(APK, new byte[]{1, 2});
-            fallback(release, part, "mirror truncated");
+            cancelDuringTransfer(release, part, false);
+            routes.put(APK, Arrays.copyOf(BYTES, 2));
+            requests.clear();
             events.clear();
             AppUpdates.transfer(release, part, progress);
-            check(events.equals(Arrays.asList("mirror:0", "mirror:2", "github:0", "github:5")),
+            check(requests.equals(Arrays.asList(APK, APK)) && ranges.equals(Collections.singletonList("bytes=2-")),
+                    "resume the interrupted mirror once, without GitHub");
+            check(("\"" + digest.substring(7) + "\"").equals(ifRange) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())),
+                    "pin the mirror's strong ETag and retain the actual prefix");
+            check(events.equals(Arrays.asList("mirror:0", "mirror:2", "resume:2", "mirror:5")), "continue progress after early EOF");
+            dropRead = true;
+            cancelDuringTransfer(release, part, true);
+            requests.clear();
+            AppUpdates.transfer(release, part, IGNORE);
+            check(requests.equals(Arrays.asList(APK, APK)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())),
+                    "resume a socket read failure and allow immediate retry after cancel");
+            dropRead = false;
+
+            requests.clear();
+            AppUpdates.transfer(release, part, new AppUpdates.DownloadProgress() {
+                public void report(boolean github, long received) {}
+                public void resuming(long received) {
+                    try { Files.write(part.toPath(), new byte[]{0, 0}); }
+                    catch (IOException error) { throw new AssertionError(error); }
+                }
+            });
+            check(requests.equals(Arrays.asList(APK, APK, PUBLIC)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())),
+                    "rehash the on-disk prefix and replace corrupt data with a clean official download");
+            for (String invalid : Arrays.asList(null, "bytes 1-4/5", "bytes 2-3/5", "bytes 2-4/6")) {
+                rangeReply = invalid;
+                fallback(release, part, true, "reject a mismatched 206 range: " + invalid);
+            }
+            rangeReply = "bytes 2-4/5";
+            rangeStatus = 416;
+            fallback(release, part, true, "unsatisfiable range");
+            rangeStatus = 200;
+            rangeBody = BYTES;
+            events.clear();
+            requests.clear();
+            AppUpdates.transfer(release, part, progress);
+            check(requests.equals(Arrays.asList(APK, APK)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath()))
+                    && events.equals(Arrays.asList("mirror:0", "mirror:2", "resume:2", "mirror:0", "mirror:5")),
+                    "a full 200 response replaces the prefix and resets progress");
+            rangeStatus = 206;
+            rangeBody = new byte[]{3};
+            fallback(release, part, true, "a second interruption goes directly to GitHub");
+            rangeBody = new byte[]{3, 2, 0};
+            fallback(release, part, true, "checksum includes the resumed suffix");
+            routes.put(APK, BYTES);
+            redirect = APK;
+            fallback(release, part, false, "no APK redirects from mirror");
+            redirect = null;
+            routes.remove(APK);
+            fallback(release, part, false, "mirror missing");
+            routes.put(APK, new byte[0]);
+            fallback(release, part, false, "mirror with no prefix");
+            routes.put(APK, Arrays.copyOf(BYTES, 2));
+            events.clear();
+            AppUpdates.transfer(release, part, progress);
+            check(events.equals(Arrays.asList("mirror:0", "mirror:2", "resume:2", "github:0", "github:5")),
                     "restart the count on a new source");
+
+            byte[] large = new byte[4 * 1024 * 1024];
+            new java.util.Random(96).nextBytes(large);
+            int cut = 3 * 1024 * 1024 + 123;
+            routes.put(APK, Arrays.copyOf(large, cut));
+            rangeReply = "bytes " + cut + "-" + (large.length - 1) + "/" + large.length;
+            rangeBody = Arrays.copyOfRange(large, cut, large.length);
+            UpdateRelease bigRelease = UpdateRelease.fromRelay(metadata("0.9.3", large.length, digest(large)), ORIGIN);
+            requests.clear();
+            ranges.clear();
+            List<Long> counts = new java.util.ArrayList<>();
+            AppUpdates.transfer(bigRelease, part, (github, received) -> counts.add(received));
+            check(requests.equals(Arrays.asList(APK, APK)) && ranges.equals(Collections.singletonList("bytes=" + cut + "-"))
+                    && Arrays.equals(large, Files.readAllBytes(part.toPath())), "resume after a non-aligned 3 MiB prefix");
+            check(counts.size() <= 102 && counts.get(counts.size() - 1) == large.length
+                    && counts.equals(new java.util.ArrayList<>(new java.util.TreeSet<>(counts))),
+                    "multi-buffer progress is increasing, throttled and completes once");
+
             routes.put(APK, new byte[]{1, 2, 3, 4, 5, 6});
-            fallback(release, part, "mirror too large");
+            fallback(release, part, false, "mirror too large");
             routes.put(APK, new byte[]{1, 2, 3, 4, 5});
-            fallback(release, part, "mirror checksum mismatch");
+            fallback(release, part, false, "mirror checksum mismatch");
             routes.put(PUBLIC, new byte[]{0, 0, 0, 0, 0});
             events.clear();
             try { AppUpdates.transfer(release, part, progress); throw new AssertionError("invalid fallback body"); }
@@ -183,32 +263,91 @@ public final class AppUpdatesTest {
                 + millis + " ms, mirror slow: " + mirrorMillis + " ms.");
     }
 
-    private static void fallback(UpdateRelease release, File part, String message) throws Exception {
+    private static void cancelDuringTransfer(UpdateRelease release, File part, boolean resume) throws Exception {
+        requests.clear();
+        List<String> events = new CopyOnWriteArrayList<>();
+        blocked = new CountDownLatch(1);
+        blockRange = resume;
+        slow = resume ? null : APK;
+        AppUpdates.Download download = new AppUpdates.Download(release, (github, count) -> events.add("mirror:" + count));
+        Thread worker = new Thread(() -> {
+            try { download.transfer(part); }
+            catch (IOException cancelled) { events.add("cancelled"); }
+            catch (Exception unexpected) { throw new AssertionError(unexpected); }
+        });
+        worker.start();
+        check(blocked.await(2, TimeUnit.SECONDS), "mirror is blocked in network I/O");
+        download.cancel();
+        if (!resume) worker.interrupt(); // The resumed read must be released by disconnect() alone.
+        worker.join(2000);
+        slow = null;
+        blockRange = false;
+        check(!worker.isAlive() && requests.equals(resume ? Arrays.asList(APK, APK) : Collections.singletonList(APK))
+                && events.equals(resume ? Arrays.asList("mirror:0", "mirror:2", "cancelled") : Arrays.asList("mirror:0", "cancelled")),
+                "cancel during network I/O must not start GitHub or finish");
+    }
+
+    private static void fallback(UpdateRelease release, File part, boolean resume, String message) throws Exception {
         requests.clear();
         AppUpdates.transfer(release, part, IGNORE);
-        check(requests.equals(Arrays.asList(APK, PUBLIC)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())), message);
+        check(requests.equals(resume ? Arrays.asList(APK, APK, PUBLIC) : Arrays.asList(APK, PUBLIC))
+                && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())), message);
     }
 
     private static final class Response extends HttpsURLConnection {
+        private final CountDownLatch disconnected = new CountDownLatch(1);
+        private boolean ranged;
         Response(URL url) { super(url); }
         public int getResponseCode() throws IOException {
+            if (connected) return responseCode;
             String target = url.toString();
             requests.add(target);
             if (getInstanceFollowRedirects() || getUseCaches() || getRequestProperty("Cookie") != null
                     || getRequestProperty("Authorization") != null || url.getUserInfo() != null
                     || (target.startsWith(ORIGIN) && !target.equals(META) && !target.equals(APK))) violations.add(target);
+            String range = getRequestProperty("Range");
+            if (range != null) {
+                ranged = true;
+                ranges.add(range);
+                ifRange = getRequestProperty("If-Range");
+                if (!target.equals(APK) || !"identity".equals(getRequestProperty("Accept-Encoding"))) violations.add(target);
+                connected = true;
+                return responseCode = rangeStatus;
+            }
             if (target.equals(redirect)) return 302;
             if (target.equals(slow)) {
+                if (target.equals(APK)) blocked.countDown();
                 try { new CountDownLatch(1).await(10, TimeUnit.SECONDS); }
                 catch (InterruptedException interrupted) { throw new IOException("interrupted"); }
                 throw new IOException("timeout");
             }
             return routes.containsKey(target) ? 200 : 404;
         }
-        public String getHeaderField(String name) { return routes.containsKey(ASSET) ? ASSET : "https://unknown.example/fake.apk"; }
-        public InputStream getInputStream() { return new ByteArrayInputStream(routes.get(url.toString())); }
+        public String getHeaderField(String name) {
+            if ("Content-Range".equalsIgnoreCase(name)) return rangeReply;
+            return routes.containsKey(ASSET) ? ASSET : "https://unknown.example/fake.apk";
+        }
+        public InputStream getInputStream() {
+            if (ranged && blockRange) return new InputStream() {
+                public int read() throws IOException {
+                    blocked.countDown();
+                    try { disconnected.await(10, TimeUnit.SECONDS); }
+                    catch (InterruptedException interrupted) { throw new IOException("interrupted"); }
+                    throw new IOException("disconnected");
+                }
+            };
+            if (ranged) return new ByteArrayInputStream(rangeBody);
+            if (dropRead && url.toString().equals(APK)) return new InputStream() {
+                private int index;
+                public int read() throws IOException {
+                    if (index == 2) throw new IOException("connection reset");
+                    return BYTES[index++];
+                }
+            };
+            return new ByteArrayInputStream(routes.get(url.toString()));
+        }
         public void connect() {}
-        public void disconnect() {}
+        public void disconnect() { disconnected.countDown(); }
         public boolean usingProxy() { return false; }
         public String getCipherSuite() { return ""; }
         public Certificate[] getLocalCertificates() { return null; }

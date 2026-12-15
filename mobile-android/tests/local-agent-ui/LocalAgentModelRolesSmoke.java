@@ -608,21 +608,16 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             }
             // The ordinary tool entry constructs the dialog owner. Return only our generated URI;
             // page rendering, selection, and adding the attachment use production native controls.
+            Dialog owner = (Dialog) field(chat, "dialog");
             ui(
                     () -> {
                         method(chat, "openPdf").invoke(chat);
                         return null;
                     });
-            waitFor(
-                    () ->
-                            getUiAutomation().getRootInActiveWindow() != null
-                                    && String.valueOf(
-                                                    getUiAutomation()
-                                                            .getRootInActiveWindow()
-                                                            .getPackageName())
-                                            .endsWith(".documentsui"),
-                    "actual Android PDF picker visible");
-            for (int i = 0; i < 12 && !(Boolean) field(activity, "foreground"); i++) {
+            Object reader = field(chat, "pdf");
+            waitFor(this::pickerFocused, "actual Android PDF picker visible");
+            // Never send another Back to the chat while the picker is returning its result.
+            for (int i = 0; i < 12 && pickerFocused(); i++) {
                 try {
                     getUiAutomation()
                             .executeAndWaitForEvent(
@@ -646,10 +641,9 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                 }
                 getUiAutomation().waitForIdle(250, 3500);
             }
-            waitFor(
-                    () -> (Boolean) field(activity, "foreground"),
-                    "returned from system PDF picker");
-            Object reader = field(chat, "pdf");
+            waitFor(() -> ui(() -> owner.getWindow().getDecorView().hasWindowFocus()
+                            && !(Boolean) field(reader, "picking")),
+                    "system picker finished and returned focus to the chat");
             ui(
                     () -> {
                         setField(reader, "picking", true);
@@ -684,8 +678,9 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                                 "native explicit two-page attachment action");
                         return null;
                     });
+            Object selected = field(chat, "selectedAttachment");
             check(
-                    ((List<?>) field(field(chat, "selectedAttachment"), "images")).size() == 2
+                    selected != null && ((List<?>) field(selected, "images")).size() == 2
                             && field(reader, "document") == null,
                     "two rendered images attached and PDF source closed");
         } finally {
@@ -693,6 +688,12 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                     activity.getContentResolver().delete(uri, null, null) == 1,
                     "own PDF fixture removed");
         }
+    }
+
+    private boolean pickerFocused() throws Exception {
+        android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        return root != null && String.valueOf(root.getPackageName()).endsWith(".documentsui")
+                && ui(() -> !(Boolean) field(activity, "foreground"));
     }
 
     private void queueMessage(String text, Object config) throws Exception {
