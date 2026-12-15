@@ -262,7 +262,8 @@ final class DialogUi {
 
                 @Override protected void onMeasure(int widthSpec, int heightSpec) {
                     int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
-                    int visibleHeight = visibleDialogHeight();
+                    // The owner already refreshes this on attach and each keyboard/window layout.
+                    int visibleHeight = lastVisibleHeight > 0 ? lastVisibleHeight : visibleDialogHeight();
                     int cap = Math.min(screenHeight - dp(48), Math.max(dp(120), visibleHeight - dp(20)));
                     int supplied = View.MeasureSpec.getSize(heightSpec);
                     if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED && supplied > 0) {

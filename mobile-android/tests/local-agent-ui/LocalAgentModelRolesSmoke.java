@@ -95,9 +95,11 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         SSLSocketFactory original = HttpsURLConnection.getDefaultSSLSocketFactory();
         boolean keepSeed = false;
         try {
-            LocalAgentCalendarSmoke.guard(this);
+            boolean device = DeviceQa.isolated(this);
+            if (device) check("files".equals(mode) || "picker".equals(mode) || "settings".equals(mode), "device fixture required");
+            else LocalAgentCalendarSmoke.guard(this);
             check(
-                    "all".equals(mode) || "seed".equals(mode) || "verify".equals(mode),
+                    device || "all".equals(mode) || "seed".equals(mode) || "verify".equals(mode),
                     "known role QA mode");
             fixturePrefs = getTargetContext().getSharedPreferences(PREFS, 0);
             SSLContext tls = ChatModelFixture.tls(getContext());
@@ -107,8 +109,8 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             fixture = new Fixture(tls, port);
             fixture.start(); // Observe any erroneous automatic startup request before the Activity
             // exists.
-            activity =
-                    startActivitySync(
+            activity = device ? DeviceQa.launch(this, false)
+                    : startActivitySync(
                             new Intent(Intent.ACTION_MAIN)
                                     .setClassName(
                                             "local.ai.anywhere", "local.ai.anywhere.MainActivity")
@@ -147,7 +149,11 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                             return null;
                         });
                 session = (String) field(chat, "sessionId");
-                if ("seed".equals(mode)) {
+                if (device && "settings".equals(mode)) {
+                    verifySettings(report);
+                } else if (device) {
+                    verifyDeviceFiles(report);
+                } else if ("seed".equals(mode)) {
                     chooseRoles(null, "使用独立配置", VISION_NAME, true);
                     seedCheckpointAndQueue();
                     check(
@@ -528,12 +534,163 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         return id;
     }
 
+    private void verifySettings(Bundle report) throws Exception {
+        stage = "model_settings_open_close";
+        View button = (View) field(chat, "modelButton");
+        Object profiles = field(chat, "modelProfiles");
+        List<?> owned = (List<?>) field(profiles, "owned");
+        ArrayList<Long> opens = new ArrayList<>(), times = new ArrayList<>();
+        setDraft("切换设置后保留的草稿");
+        for (int i = 0; i < 6; i++) {
+            long start = SystemClock.elapsedRealtimeNanos();
+            View panel = ui(() -> {
+                check(button.performClick(), "open model settings");
+                return (View) field(owned.get(0), "panel");
+            });
+            waitForIdleSync();
+            waitFor(() -> ui(panel::hasWindowFocus), "settings got focus");
+            opens.add((SystemClock.elapsedRealtimeNanos() - start) / 1000000);
+            ui(() -> ((View) field(owned.get(0), "secondary")).performClick());
+            waitFor(() -> ui(button::hasWindowFocus), "chat regained focus");
+        }
+        report.putString("openMs", opens.toString());
+        stage = "model_settings_search";
+        // Supply only a model-list response. No credentials or network for the simulated relay.
+        Object relay = field(activity, "localAgentRelay");
+        JSONArray channels = new JSONArray();
+        for (int i = 0; i < 2; i++) {
+            JSONArray models = new JSONArray();
+            for (int n = 0; n < 32; n++) models.put("demo-" + n);
+            channels.put(new JSONObject().put("id", i == 0 ? "pc-model:qa" : "qa-api")
+                    .put("name", i == 0 ? "演示电脑" : "演示通道").put("provider", "codex")
+                    .put("protocol", "OPENAI_COMPATIBLE").put("online", i == 0).put("models", models));
+        }
+        try {
+            View root = ui(() -> {
+                method(relay, "authenticated", String.class, String.class).invoke(relay, "test", "https://example.invalid");
+                method(profiles, "openRelayPicker").invoke(profiles);
+                Map<?, ?> pending = (Map<?, ?>) field(relay, "pendingLists");
+                check(pending.size() == 1, "one model list request");
+                method(relay, "event", JSONObject.class).invoke(relay, new JSONObject()
+                        .put("requestId", pending.keySet().iterator().next()).put("ok", true)
+                        .put("data", new JSONObject().put("channels", channels)));
+                return (View) field(owned.get(0), "content");
+            });
+            waitFor(() -> ui(() -> root.hasWindowFocus() && find(root, "演示通道 · demo-31") != null),
+                    "both channel groups ready");
+            EditText search = (EditText) ui(() -> find(root, "搜索 AI Anywhere 模型"));
+            String[] queries = {"d","de","dem","demo","demo-","demo-3","demo-31","none","电脑","通道",""};
+            for (int pass = 0; pass < 3; pass++) {
+                for (String q : queries) {
+                    long duration = ui(() -> {
+                        long start = SystemClock.elapsedRealtimeNanos();
+                        search.setText(q);
+                        return (SystemClock.elapsedRealtimeNanos() - start) / 1000;
+                    });
+                    times.add(duration);
+                    waitForIdleSync();
+                    ui(() -> {
+                        check(visible(root, "演示电脑 · demo-31") == "演示电脑 demo-31 codex".contains(q),
+                                "filtered computer model");
+                        check(visible(root, "演示通道 · demo-31") == "演示通道 demo-31 codex".contains(q),
+                                "filtered API model");
+                        check(visible(root, "没有匹配的模型，请清空搜索词重试。") == q.equals("none"), "empty filter");
+                        return null;
+                    });
+                }
+            }
+            report.putString("filterUs", times.toString());
+            Collections.sort(times);
+            report.putLong("medianUs", times.get(times.size() / 2));
+            report.putLong("p95Us", times.get((int) Math.ceil(times.size() * .95) - 1));
+            DeviceQa.capture(this, root, "model-settings");
+        } finally {
+            ui(() -> {
+                method(profiles, "close").invoke(profiles);
+                method(relay, "forgetAccount").invoke(relay);
+                return null;
+            });
+        }
+        check("切换设置后保留的草稿".equals(draft()) && fixture.requests.get() == 0, "no draft loss or inference");
+    }
+
+    private static boolean visible(View root, String label) {
+        View v = find(root, label);
+        return v != null && v.isShown();
+    }
+
+    private void verifyDeviceFiles(Bundle report) throws Exception {
+        View composer = (View) field(chat, "composer");
+        stage = "plus_png";
+        attachImage();
+        DeviceQa.capture(this, composer, "image-preview");
+        expect(MAIN, "检查合成图片", 1, "收到一张绿色图片", false, false);
+        send("检查合成图片", "收到一张绿色图片");
+        report.putBoolean("image_received", true);
+        stage = "plus_pdf";
+        attachPdf();
+        DeviceQa.capture(this, composer, "pdf-preview");
+        expect(MAIN, "检查合成文档", 2, "收到两页，第一页蓝色，第二页红色", false, false);
+        send("检查合成文档", "收到两页，第一页蓝色，第二页红色");
+        report.putBoolean("two_pdf_pages_received", true);
+        stage = "no_stale_image";
+        expect(MAIN, "下一条仅文字", 0, "收到文字，没有附件", false, false);
+        send("下一条仅文字", "收到文字，没有附件");
+        check(fixture.requests.get() == 3 && field(chat, "selectedAttachment") == null,
+                "exactly one request per send and no retained attachment");
+        waitForIdleSync();
+        DeviceQa.capture(this, composer, "files-received");
+    }
+
+    private void pickFromComposer(Uri uri, int pages, String filename) throws Exception {
+        ActivityMonitor picker = null;
+        if ("picker".equals(mode)) {
+            ContentValues ready = new ContentValues();
+            ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            check(activity.getContentResolver().update(uri, ready, null, null) == 1, "fixture ready");
+        } else {
+            android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
+            filter.addCategory(Intent.CATEGORY_OPENABLE);
+            filter.addDataType("*/*");
+            picker = addMonitor(filter, new ActivityResult(Activity.RESULT_OK, new Intent().setData(uri)), true);
+        }
+        try {
+            ui(() -> {
+                View button = (View) field(chat, "attachButton");
+                check(button.isShown() && button.isEnabled() && button.performClick(), "attachment button");
+                return null;
+            });
+            if (picker == null) waitFor(() -> selectOwnDocument(filename), "system picker did not show the generated file");
+            else check(picker.getHits() == 1, "composer opened exactly one file picker");
+            waitFor(() -> field(chat, "attachmentRead") == null && field(chat, "selectedAttachment") != null,
+                    "attachment decoded from picker result");
+            waitForIdleSync();
+            Object selected = field(chat, "selectedAttachment");
+            check(((List<?>) field(selected, "images")).size() == pages && !(Boolean) field(chat, "running"),
+                    "expected pages selected, no unsolicited send");
+        } finally {
+            if (picker != null) removeMonitor(picker);
+        }
+    }
+
+    private boolean selectOwnDocument(String filename) {
+        android.view.accessibility.AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        if (root == null || !String.valueOf(root.getPackageName()).endsWith(".documentsui")) return false;
+        for (android.view.accessibility.AccessibilityNodeInfo item : root.findAccessibilityNodeInfosByText(filename)) {
+            if (!filename.contentEquals(String.valueOf(item.getText()))) continue;
+            while (item != null && !item.isClickable()) item = item.getParent();
+            if (item != null) return item.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+        }
+        return false;
+    }
+
     private void attachImage() throws Exception {
         ContentValues values = new ContentValues();
         values.put(
                 MediaStore.Images.Media.DISPLAY_NAME,
                 "qa-model-role-" + SystemClock.uptimeMillis() + ".png");
         values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        if (DeviceQa.isolated(this)) values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AIAnywhereQa");
         Uri uri =
                 activity.getContentResolver()
@@ -548,6 +705,10 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                         "synthetic PNG encoded");
             } finally {
                 bitmap.recycle();
+            }
+            if (DeviceQa.isolated(this)) {
+                pickFromComposer(uri, 1, values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME));
+                return;
             }
             ui(
                     () -> {
@@ -585,6 +746,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                 MediaStore.Downloads.DISPLAY_NAME,
                 "qa-model-role-" + SystemClock.uptimeMillis() + ".pdf");
         values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+        if (DeviceQa.isolated(this)) values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         values.put(MediaStore.Downloads.RELATIVE_PATH, "Download/AIAnywhereQa");
         Uri uri =
                 activity.getContentResolver()
@@ -605,6 +767,10 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                 }
             } finally {
                 pdf.close();
+            }
+            if (DeviceQa.isolated(this)) {
+                pickFromComposer(uri, 2, values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME));
+                return;
             }
             // The ordinary tool entry constructs the dialog owner. Return only our generated URI;
             // page rendering, selection, and adding the attachment use production native controls.

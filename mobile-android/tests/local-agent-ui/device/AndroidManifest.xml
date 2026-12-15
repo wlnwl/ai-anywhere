@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.ai.anywhere.deviceqa.runner" android:versionCode="1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+    <application android:label="AI Anywhere Test Runner" android:allowBackup="false" android:testOnly="true"/>
+    <instrumentation android:name="local.ai.anywhere.qa.SendFlightSmoke" android:targetPackage="local.ai.anywhere.deviceqa"/>
+    <instrumentation android:name="local.ai.anywhere.qa.LocalAgentModelRolesSmoke" android:targetPackage="local.ai.anywhere.deviceqa"/>
+</manifest>

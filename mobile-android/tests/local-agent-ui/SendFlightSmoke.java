@@ -46,9 +46,12 @@ public final class SendFlightSmoke extends Instrumentation {
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            check(java.util.Arrays.asList(android.os.Build.SUPPORTED_ABIS).contains("x86_64"),
+            boolean device = DeviceQa.isolated(this);
+            if (device) check(longOnly || keyboardOnly || sheetsOnly || bubblesOnly, "select a device fixture");
+            else check(java.util.Arrays.asList(android.os.Build.SUPPORTED_ABIS).contains("x86_64"),
                     "use an isolated Android emulator");
-            Activity activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName(
+            Activity activity = device ? DeviceQa.launch(this, keyboardOnly)
+                    : startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName(
                     "local.ai.anywhere","local.ai.anywhere.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             check(!(Boolean)field(activity,"ready"),"test requires a disconnected computer");
             if (sheetsOnly) {
@@ -157,7 +160,36 @@ public final class SendFlightSmoke extends Instrumentation {
         check(!error.isShown() && "https://example.org".contentEquals(url.getText()),
                 "editing the server retained the old validation error");
         result.putString("sheet", full + "," + small + "," + panel.getHeight());
+        if (DeviceQa.isolated(this)) DeviceQa.capture(this, panel, "connection-settings");
         ui(() -> { call(sheet, "dismiss"); return null; });
+        if (DeviceQa.isolated(this)) {
+            StringBuilder openings = new StringBuilder();
+            for (int i = 0; i < 6; i++) {
+                awaitLayout(activity.getWindow().getDecorView(), 120);
+                long start = SystemClock.elapsedRealtime();
+                Object reopened = ui(() -> {
+                    call(activity, "connection");
+                    Object one = field(activity, "connectionDialog");
+                    call(activity, "connection");
+                    check(one == field(activity, "connectionDialog"), "double tap opened two sheets");
+                    return one;
+                });
+                ViewGroup fields = (ViewGroup) field(reopened, "content");
+                awaitLayout(fields, 0);
+                openings.append(SystemClock.elapsedRealtime() - start).append(",");
+                ui(() -> {
+                    check("https://example.org".contentEquals(((EditText) fields.getChildAt(1)).getText()),
+                            "reopening lost the draft server");
+                    View link = findText(fields, "使用配对链接");
+                    while (!link.isClickable()) link = (View) link.getParent();
+                    link.performClick();
+                    check(findText(fields, "扫码配对").isShown(), "legacy pairing link inactive");
+                    ((View) field(reopened, "secondary")).performClick();
+                    return null;
+                });
+            }
+            result.putString("connectionOpenMs", openings.toString());
+        }
 
         // Exercise the real dialog with local counters. No network, download or installation.
         Object updates = field(activity, "appUpdates");
@@ -177,7 +209,7 @@ public final class SendFlightSmoke extends Instrumentation {
         report.invoke(callback, false, total / 4);
         awaitLayout(root, 500);
         check(findText(root, "本站 · 25%\n10.0 / 40.0 MB") != null, "incorrect progress");
-        capture("download-progress");
+        if (!DeviceQa.isolated(this)) capture("download-progress");
         report.invoke(callback, true, 0L);
         awaitLayout(root, 0);
         check(findText(root, "正在连接 GitHub…") != null, "fallback did not reset progress");
@@ -435,6 +467,10 @@ public final class SendFlightSmoke extends Instrumentation {
                 check(bubble.getTop() - scroll.getScrollY() == anchor, "filter moved the reader");
                 check((findText(rows, "正在核对 188") != null) == full, "process filter ignored");
             }
+            if (DeviceQa.isolated(this)) {
+                for (int pass = 0; pass < 3; pass++) swipeEarlier(scroll, rows, result, pass);
+                verifyFling(scroll, rows, result);
+            }
             View pivot = rows.getChildAt(2);
             int before = ui(() -> {
                 scroll.scrollTo(0, 0);
@@ -445,6 +481,14 @@ public final class SendFlightSmoke extends Instrumentation {
                     "prepending messages changed the reading position");
             result.putInt("pageDelta", pivot.getTop() - scroll.getScrollY() - before);
             capture("older-anchored");
+            Button jump = (Button) field(scroll, "latest");
+            android.graphics.Rect target = new android.graphics.Rect(), messagesArea = new android.graphics.Rect();
+            ui(() -> {
+                check(jump.getGlobalVisibleRect(target) && scroll.getGlobalVisibleRect(messagesArea)
+                                && !android.graphics.Rect.intersects(target, messagesArea),
+                        "jump button covers chat messages");
+                return null;
+            });
             for (int page = 0; page < 9 && findText(rows, "第 1 次验收") == null; page++) {
                 ui(() -> { scroll.scrollTo(0, 0); return null; });
                 awaitLayout(rows, 100);
@@ -454,6 +498,9 @@ public final class SendFlightSmoke extends Instrumentation {
             ui(() -> { scroll.scrollTo(0, 0); return null; });
             awaitLayout(rows, 0);
             capture("older-first");
+            ui(() -> { check(jump.performClick(), "jump button inactive"); return null; });
+            awaitLayout(rows, 250);
+            check(!scroll.canScrollVertically(1) && !jump.isShown(), "could not jump back from first page");
             check(new JSONObject(store.getString("chat:" + id, "")).getJSONArray("transcript").length() == 450,
                     "view paging rewrote history");
             result.putInt("totalRows", rows.getChildCount());
@@ -461,6 +508,79 @@ public final class SendFlightSmoke extends Instrumentation {
         } finally {
             prefs.edit().putBoolean("agentFullProcess", initial).apply();
         }
+    }
+
+    private void swipeEarlier(View scroll, ViewGroup rows, Bundle result, int pass) throws Exception {
+        int count = rows.getChildCount();
+        View pivot = rows.getChildAt(3);
+        float density = scroll.getResources().getDisplayMetrics().density;
+        int[] point = new int[2], offset = {Integer.MIN_VALUE};
+        StringBuffer trace = new StringBuffer();
+        int[] delta = { Integer.MIN_VALUE };
+        ui(() -> {
+            check(scroll.hasWindowFocus(), "swipe needs chat focus");
+            scroll.scrollTo(0, Math.round((pass == 1 ? 155 : 160) * density));
+            scroll.getLocationOnScreen(point);
+            scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+                trace.append(' ').append(y).append('/').append(pivot.getTop()).append('/').append(rows.getChildCount());
+                if (oldY > 72 * density && y <= 72 * density) offset[0] = pivot.getTop() - y;
+                if (rows.getChildCount() > count && offset[0] != Integer.MIN_VALUE && delta[0] == Integer.MIN_VALUE) {
+                    delta[0] = pivot.getTop() - y - offset[0];
+                }
+            });
+            return null;
+        });
+        awaitLayout(scroll, 160);
+        long start = SystemClock.uptimeMillis();
+        // Allow for touch slop on the first move, then cross the paging threshold exactly once
+        // and hold the pointer still. A second drag after crossing is real motion, not drift.
+        int[] distance = pass == 1 ? new int[] {0,30,60,90,120,120} : new int[] {0,16,48,72,136,136,136,136};
+        for (int i = 0; i < distance.length; i++) {
+            MotionEvent motion = MotionEvent.obtain(start, SystemClock.uptimeMillis(),
+                    i == 0 ? MotionEvent.ACTION_DOWN : i == distance.length - 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE,
+                    point[0] + scroll.getWidth() / 2f, point[1] + scroll.getHeight() * .35f + distance[i] * density, 0);
+            motion.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            sendPointerSync(motion);
+            motion.recycle();
+            if (i == 4) awaitLayout(rows, 280);
+            else SystemClock.sleep(pass == 2 ? 12 : 24);
+            trace.append(" #").append(i);
+        }
+        awaitLayout(rows, 90);
+        ui(() -> { scroll.setOnScrollChangeListener(null); return null; });
+        result.putString("swipeTrace" + pass, trace.toString());
+        check(offset[0] != Integer.MIN_VALUE && rows.getChildCount() > count, "swipe didn't load a page");
+        int shift = pivot.getTop() - scroll.getScrollY() - offset[0];
+        result.putInt("swipeDelta" + pass, delta[0]);
+        result.putInt("afterRelease" + pass, shift);
+        check(delta[0] == 0 && shift == 0, "page drift during swipe");
+    }
+
+    private void verifyFling(View scroll, ViewGroup rows, Bundle result) throws Exception {
+        int[] point = new int[2];
+        ui(() -> {
+            scroll.scrollTo(0, rows.getHeight() / 2);
+            scroll.getLocationOnScreen(point);
+            return null;
+        });
+        awaitLayout(rows, 120);
+        long downAt = SystemClock.uptimeMillis();
+        for (int i = 0; i <= 6; i++) {
+            MotionEvent event = MotionEvent.obtain(downAt, SystemClock.uptimeMillis(),
+                    i == 0 ? MotionEvent.ACTION_DOWN : i == 6 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE,
+                    point[0] + scroll.getWidth() * .5f, point[1] + scroll.getHeight() * (.25f + .06f * i), 0);
+            event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            sendPointerSync(event);
+            event.recycle();
+            if (i < 6) SystemClock.sleep(16);
+        }
+        int atRelease = scroll.getScrollY();
+        awaitLayout(rows, 160);
+        int coast = atRelease - scroll.getScrollY();
+        result.putInt("flingPx", coast);
+        check(coast > 0, "quick release should preserve momentum");
+        ui(() -> { ((android.widget.ScrollView) scroll).fling(0); return null; });
+        awaitLayout(rows, 80);
     }
 
     private void verifyAttachment(Activity activity, Bundle result) throws Exception {
@@ -586,7 +706,7 @@ public final class SendFlightSmoke extends Instrumentation {
                     "updates rebuilt selected text");
             check(findReceipt(rows.getChildAt(60), "对方已收到") != null, "receipt lost on append");
             Button latest = (Button) field(scroll, "latest");
-            check(latest.isShown() && "有新消息".contentEquals(latest.getText()), "unread reply not indicated");
+            check(latest.isShown() && "有新消息".contentEquals(latest.getContentDescription()), "unread reply not indicated");
             check(draft.getMaxLines() == 1 && composer.getHeight() <= Math.round(58 * draft.getResources().getDisplayMetrics().density),
                     "empty composer is taller than one row");
             check(findReceipt(composer,"添加图片或文件") != null && findReceipt(composer,"语音输入") != null,
@@ -646,7 +766,7 @@ public final class SendFlightSmoke extends Instrumentation {
                 return null;
             });
             awaitLayout(rows, 0);
-            check(scroll.getScrollY() == offset && "回到最新".contentEquals(latest.getText()),
+            check(scroll.getScrollY() == offset && "回到最新".contentEquals(latest.getContentDescription()),
                     "queued question interrupted reading or appeared as a reply");
         } finally {
             ui(() -> {
@@ -864,6 +984,10 @@ public final class SendFlightSmoke extends Instrumentation {
         sendPointerSync(e);e.recycle();
     }
     private void capture(String name) throws Exception {
+        if (DeviceQa.isolated(this)) {
+            DeviceQa.capture(this, (View) field(chat, "composer"), name);
+            return;
+        }
         Bitmap screen=getUiAutomation().takeScreenshot();
         check(screen!=null,"screenshot unavailable");
         File out=new File(getTargetContext().getExternalFilesDir(null),"send-flight-qa");out.mkdirs();

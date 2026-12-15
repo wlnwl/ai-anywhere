@@ -112,75 +112,27 @@ final class LocalAgentModelProfilesUi {
         LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
         picker.content.addView(list);
-        final List<LocalAgentRelay.ModelOption> loaded = new ArrayList<>();
-        final String[] loadedOrigin = { null };
-        Runnable renderRows = () -> {
-            if (!picker.dialog.isShowing() || loadedOrigin[0] == null) return;
+        RelaySection computers = new RelaySection(list, "电脑上的 Codex 和 agy",
+                "没有可用的电脑模型。请确认电脑连接器已更新、在线，并已在电脑上登录模型。");
+        RelaySection servers = new RelaySection(list, "服务器 API", "可在网页「工作台 → 模型 API」启用渠道后刷新。");
+        TextView noMatch = activity.popupUi.label("没有匹配的模型，请清空搜索词重试。");
+        list.addView(noMatch);
+        Runnable filter = () -> {
             String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
-            LocalAgentCredentials.Profile currentActive = null;
-            try { currentActive = credentials.snapshot().active(); } catch (Exception ignored) { }
-            list.removeAllViews();
-            int shown = 0;
-            Boolean previousGroup = null;
-            if (query.isEmpty() && loaded.stream().noneMatch(LocalAgentRelay.ModelOption::computer)) {
-                list.addView(activity.popupUi.label("电脑上的 Codex 和 agy"));
-                list.addView(activity.popupUi.label("没有可用的电脑模型。请确认电脑连接器已更新、在线，并已在电脑上登录模型。"));
-            }
-            for (LocalAgentRelay.ModelOption option : loaded) {
-                boolean computer = option.computer();
-                String haystack = (option.channelName + " " + option.model + " " + option.provider).toLowerCase(Locale.ROOT);
-                if (!query.isEmpty() && !haystack.contains(query)) continue;
-                if (previousGroup == null || previousGroup != computer) {
-                    list.addView(activity.popupUi.label(computer ? "电脑上的 Codex 和 agy" : "服务器 API"));
-                    previousGroup = computer;
-                }
-                shown++;
-                boolean active = false;
-                if (currentActive != null && currentActive.config.isRelay()) {
-                    active = option.channelId.equals(currentActive.config.relayChannelId())
-                            && option.model.equals(currentActive.config.model)
-                            && loadedOrigin[0].equalsIgnoreCase(currentActive.config.relayOrigin());
-                }
-                String title = option.channelName + " · " + option.model;
-                String subtitle = (active ? "当前使用 · " : "") + (computer
-                        ? ("antigravity".equals(option.provider) ? "agy" : "Codex") + (option.online ? " · 在线" : " · 电脑离线")
-                        : protocol(option.protocol));
-                View card = activity.popupUi.actionCard(title, subtitle, active, () -> {
-                    if (!picker.dialog.isShowing()) return;
-                    try {
-                        activateRelayOption(loadedOrigin[0], option);
-                        picker.dismiss();
-                        changed.run();
-                        activity.notice("手机 Agent 已切换为 AI Anywhere：" + option.model);
-                    } catch (IllegalArgumentException invalid) {
-                        picker.setError(invalid.getMessage());
-                    } catch (Exception saveError) {
-                        picker.setError("无法保存所选 AI Anywhere 模型，请重试。");
-                    }
-                });
-                card.setEnabled(option.online);
-                if (!option.online) card.setAlpha(0.65f);
-                list.addView(card);
-            }
-            if (loaded.isEmpty()) {
-                list.addView(activity.popupUi.label("服务器 API"));
-                list.addView(activity.popupUi.label("可在网页「工作台 → 模型 API」启用渠道后刷新。"));
-            } else if (shown == 0) {
-                list.addView(activity.popupUi.label("没有匹配的模型，请清空搜索词重试。"));
-            }
+            int matches = computers.filter(query) + servers.filter(query);
+            noMatch.setVisibility(!query.isEmpty() && matches == 0 ? View.VISIBLE : View.GONE);
         };
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { renderRows.run(); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { filter.run(); }
             public void afterTextChanged(Editable s) {}
         });
-        Runnable[] fetch = new Runnable[1];
-        fetch[0] = () -> {
+        Runnable fetch = () -> {
             if (!picker.dialog.isShowing()) return;
             picker.setError(null);
-            loadedOrigin[0] = null;
-            loaded.clear();
-            list.removeAllViews();
+            list.setVisibility(View.GONE);
+            computers.rows.removeAllViews();
+            servers.rows.removeAllViews();
             search.setVisibility(View.GONE);
             picker.setBusy(true, "正在刷新…");
             status.setText("正在从 AI Anywhere 服务端读取可用模型…");
@@ -189,12 +141,11 @@ final class LocalAgentModelProfilesUi {
                     handler.post(() -> {
                         if (!picker.dialog.isShowing()) return;
                         picker.setBusy(false, null);
-                        loadedOrigin[0] = origin;
-                        loaded.clear();
-                        loaded.addAll(options);
+                        addRelayCards(picker, origin, options, computers, servers);
                         search.setVisibility(options.size() > 6 || search.length() > 0 ? View.VISIBLE : View.GONE);
                         status.setText("已连接 " + URI.create(origin).getAuthority() + " · " + options.size() + " 个模型");
-                        renderRows.run();
+                        filter.run();
+                        list.setVisibility(View.VISIBLE);
                     });
                 }
                 public void onError(String message) {
@@ -207,10 +158,76 @@ final class LocalAgentModelProfilesUi {
                 }
             });
         };
-        picker.setPrimary("刷新列表", () -> fetch[0].run());
+        picker.setPrimary("刷新列表", fetch);
         picker.setSecondary("返回", () -> { picker.dismiss(); manager(); });
         picker.show();
-        fetch[0].run();
+        fetch.run();
+    }
+
+    // Read the encrypted profile once per response. Filtering does not touch the keystore.
+    private void addRelayCards(DialogUi.Sheet picker, String origin, List<LocalAgentRelay.ModelOption> options,
+                               RelaySection computers, RelaySection servers) {
+        LocalAgentCredentials.Profile currentActive = null;
+        try { currentActive = credentials.snapshot().active(); } catch (Exception ignored) { }
+        for (LocalAgentRelay.ModelOption option : options) {
+            boolean computer = option.computer();
+            boolean active = false;
+            if (currentActive != null && currentActive.config.isRelay()) {
+                active = option.channelId.equals(currentActive.config.relayChannelId())
+                        && option.model.equals(currentActive.config.model)
+                        && origin.equalsIgnoreCase(currentActive.config.relayOrigin());
+            }
+            String title = option.channelName + " · " + option.model;
+            String subtitle = (active ? "当前使用 · " : "") + (computer
+                    ? ("antigravity".equals(option.provider) ? "agy" : "Codex") + (option.online ? " · 在线" : " · 电脑离线")
+                    : protocol(option.protocol));
+            View card = activity.popupUi.actionCard(title, subtitle, active, () -> {
+                if (!picker.dialog.isShowing()) return;
+                try {
+                    activateRelayOption(origin, option);
+                    picker.dismiss();
+                    changed.run();
+                    activity.notice("手机 Agent 已切换为 AI Anywhere：" + option.model);
+                } catch (IllegalArgumentException invalid) {
+                    picker.setError(invalid.getMessage());
+                } catch (Exception saveError) {
+                    picker.setError("无法保存所选 AI Anywhere 模型，请重试。");
+                }
+            });
+            card.setEnabled(option.online);
+            if (!option.online) card.setAlpha(0.65f);
+            String terms = option.channelName + " " + option.model + " " + option.provider;
+            card.setTag(terms.toLowerCase(Locale.ROOT));
+            (computer ? computers : servers).rows.addView(card);
+        }
+    }
+
+    private final class RelaySection {
+        final TextView heading, empty;
+        final LinearLayout rows = new LinearLayout(activity);
+
+        RelaySection(LinearLayout parent, String title, String hint) {
+            heading = activity.popupUi.label(title);
+            empty = activity.popupUi.label(hint);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            parent.addView(heading);
+            parent.addView(empty);
+            parent.addView(rows);
+        }
+
+        int filter(String query) {
+            int shown = 0;
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                View row = rows.getChildAt(i);
+                boolean matches = ((String) row.getTag()).contains(query);
+                row.setVisibility(matches ? View.VISIBLE : View.GONE);
+                if (matches) shown++;
+            }
+            boolean showHint = query.isEmpty() && rows.getChildCount() == 0;
+            empty.setVisibility(showHint ? View.VISIBLE : View.GONE);
+            heading.setVisibility(shown > 0 || showHint ? View.VISIBLE : View.GONE);
+            return shown;
+        }
     }
 
     private void activateRelayOption(String relayOrigin, LocalAgentRelay.ModelOption option) throws Exception {

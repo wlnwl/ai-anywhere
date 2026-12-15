@@ -2658,29 +2658,31 @@ public class MainActivity extends Activity {
    sheet.content.addView(url);
    LinearLayout legacyPairing=new LinearLayout(this);
    legacyPairing.setOrientation(LinearLayout.VERTICAL);
-   boolean showPairing=!connectionPairDraft.isEmpty()||!scannedPair.isEmpty();
-   legacyPairing.setVisibility(showPairing?View.VISIBLE:View.GONE);
-   View legacyLink=popupUi.actionLink("使用配对链接","适用于仅支持配对的旧版中继。",()->legacyPairing.setVisibility(View.VISIBLE));
-   if(!showPairing)sheet.content.addView(legacyLink);
    sheet.content.addView(legacyPairing);
-   legacyPairing.addView(popupUi.actionLink("扫码配对", "扫描电脑提供的二维码，自动填入配对信息。",()->{
-     connectionServerDraft=url.getText().toString().trim();connectionPairDraft="";
-     scannedPair="";sheet.dismiss();
-     startActivityForResult(new Intent(this,ScanActivity.class),88);
-   }));
-   legacyPairing.addView(popupUi.label("或粘贴配对链接"));
-   EditText pair=popupUi.field("粘贴完整配对链接",connectionPairDraft.isEmpty()?scannedPair:connectionPairDraft,true);
-   pair.setMaxLines(3);
-   pair.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-   legacyPairing.addView(pair);
+   EditText[] pair={null};
+   Runnable showPairing=()->{
+     legacyPairing.removeAllViews();
+     legacyPairing.addView(popupUi.actionLink("扫码配对", "扫描电脑提供的二维码，自动填入配对信息。",()->{
+       connectionServerDraft=url.getText().toString().trim();connectionPairDraft="";
+       scannedPair="";sheet.dismiss();
+       startActivityForResult(new Intent(this,ScanActivity.class),88);
+     }));
+     legacyPairing.addView(popupUi.label("或粘贴配对链接"));
+     pair[0]=popupUi.field("粘贴完整配对链接",connectionPairDraft.isEmpty()?scannedPair:connectionPairDraft,true);
+     pair[0].setMaxLines(3);
+     pair[0].setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+     legacyPairing.addView(pair[0]);
+   };
+   if(!connectionPairDraft.isEmpty()||!scannedPair.isEmpty())showPairing.run();
+   else legacyPairing.addView(popupUi.actionLink("使用配对链接","适用于仅支持配对的旧版中继。",showPairing));
    sheet.setSecondary("取消",sheet::dismiss);
    sheet.setPrimary("连接",()->{
      if(connectionBusy)return;
-     String target=url.getText().toString().trim(),credential=pair.getText().toString().trim();
+     String target=url.getText().toString().trim(),credential=pair[0]==null?"":pair[0].getText().toString().trim();
      android.net.Uri pairing = pairingUri(credential);
      if (!credential.isEmpty() && pairing == null) {
        sheet.setError("配对链接格式不完整，请重新扫码或粘贴完整链接。");
-       pair.requestFocus();
+       pair[0].requestFocus();
        return;
      }
      if (target.isEmpty() && pairing != null) {
@@ -2702,7 +2704,7 @@ public class MainActivity extends Activity {
      sheet.setError("");sheet.setBusy(true,"正在连接…");
      notice("正在连接并验证设备…");
      android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
-     if(keyboard!=null)keyboard.hideSoftInputFromWindow(pair.getWindowToken(),0);
+     if(keyboard!=null)keyboard.hideSoftInputFromWindow(url.getWindowToken(),0);
      invalidateRelay();renderConversation(false);
      String normalized = serverAddress(uri);
      boolean changedRelay = !server.equals(normalized);
@@ -2716,17 +2718,21 @@ public class MainActivity extends Activity {
      if (changedRelay || !engineLoaded) loadRelayEngine(credential);
      else connectRelay(credential);
      final int attempt=++connectionAttempt;
-     new Handler().postDelayed(()->{
+     syncHandler.postAtTime(()->{
        if(connectionBusy&&attempt==connectionAttempt&&connectionDialog==sheet)
          finishConnectionError("连接未确认，请检查网络后重试。");
-     },20000);
+     },sheet,android.os.SystemClock.uptimeMillis()+20000);
    });
    sheet.dialog.setOnDismissListener(dialog->{
+     syncHandler.removeCallbacksAndMessages(sheet);
+     if(connectionDialog!=sheet)return;
+     connectionDialog=null;
+     completeConnection=null;
      if(completed[0])return;
-     if(connectionBusy&&connectionDialog==sheet){connectAfterLoad=false;pendingPairCredential=null;connectionAttempt++;js("cancelConnection()");notice("已取消连接");}
+     if(connectionBusy){connectAfterLoad=false;pendingPairCredential=null;connectionAttempt++;js("cancelConnection()");notice("已取消连接");}
      connectionBusy=false;
      connectionServerDraft=url.getText().toString().trim();
-     connectionPairDraft=pair.getText().toString().trim();
+     connectionPairDraft=pair[0]==null?"":pair[0].getText().toString().trim();
    });
    sheet.show();
  }

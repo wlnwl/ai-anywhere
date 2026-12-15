@@ -15,7 +15,6 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
@@ -247,17 +246,16 @@ final class LocalAgentUi {
         for (Button button : new Button[]{continueTask, copyTask, abandonTask}) recoveryActions.addView(button, new LinearLayout.LayoutParams(0, -2, 1f));
         recoveryPanel.addView(recoveryActions); panel.addView(recoveryPanel);
 
-        FrameLayout conversation = new FrameLayout(activity);
         scroll = new ConversationScroll();
         rows = new LinearLayout(activity);
         rows.setOrientation(LinearLayout.VERTICAL);
         rows.setPadding(0, 0, 0, dp(8));
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
-        conversation.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
-        FrameLayout.LayoutParams jump = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        jump.bottomMargin = dp(8);
-        conversation.addView(scroll.latest, jump);
-        panel.addView(conversation, new LinearLayout.LayoutParams(-1, 0, 1f));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        // A floating jump button can obscure the very message the user scrolled up to read.
+        LinearLayout.LayoutParams jump = new LinearLayout.LayoutParams(-2, -2);
+        jump.setMarginEnd(dp(6));
+        header.addView(scroll.latest, header.indexOfChild(modelButton), jump);
         stop = pill("停止当前任务", () -> stopRun(true));
         panel.addView(stop);
         attachmentRow = new LinearLayout(activity); attachmentRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -314,8 +312,14 @@ final class LocalAgentUi {
         composer.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
         panel.addView(composer);
         EditText editor = input;
-        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                fitDraftLines(editor, panel, header));
+        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (editor != input) return;
+            if (right - left != oldRight - oldLeft) {
+                modelButton.setMaxWidth(Math.min(dp(196), panel.getWidth() / 2));
+                scroll.styleLatest();
+            }
+            fitDraftLines(editor, panel, header);
+        });
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -345,6 +349,10 @@ final class LocalAgentUi {
 
     private void fitDraftLines(EditText editor, LinearLayout panel, View header) {
         if (editor != input || panel.getHeight() == 0) return;
+        boolean withFile = attachmentRow.getVisibility() == View.VISIBLE;
+        boolean tight = editor.hasFocus() && panel.getHeight() < dp(withFile ? 232 : 188);
+        boolean inline = tight && withFile && panel.getHeight() < dp(150) && panel.getWidth() >= dp(460);
+        if (inline != (attachmentRow.getParent() == composer)) placeAttachment(panel, inline);
         // Only the conversation is flexible. Reserve the measured rows before growing the editor.
         int room = panel.getHeight();
         for (int i = 0; i < panel.getChildCount(); i++) {
@@ -354,9 +362,6 @@ final class LocalAgentUi {
             if (row.getVisibility() != View.GONE && lp.weight == 0)
                 room -= row.getHeight() + lp.topMargin + lp.bottomMargin;
         }
-        // The attachment label may wrap when the keyboard closes. Decide independent of its measured height.
-        boolean withFile = attachmentRow.getVisibility() == View.VISIBLE;
-        boolean tight = editor.hasFocus() && panel.getHeight() < dp(withFile ? 232 : 188);
         header.setVisibility(tight ? View.GONE : View.VISIBLE);
         // Only trim the frame for attachments. Preserve normal draft sizing and the 44 dp buttons.
         boolean compactFile = tight && withFile;
@@ -373,6 +378,30 @@ final class LocalAgentUi {
         int available = room - dp(48) - 2 * inset - editor.getPaddingTop() - editor.getPaddingBottom();
         int lines = editor.length() == 0 ? 1 : Math.max(1, Math.min(5, available / editor.getLineHeight()));
         if (editor.getMaxLines() != lines) editor.setMaxLines(lines);
+    }
+
+    // With a tall landscape keyboard there may be only 110 dp for both reading and typing.
+    // Move the same preview and remove control rather than duplicating the attachment or shrinking the editor.
+    private void placeAttachment(LinearLayout panel, boolean inline) {
+        ((LinearLayout) attachmentRow.getParent()).removeView(attachmentRow);
+        if (inline) {
+            LinearLayout.LayoutParams preview = new LinearLayout.LayoutParams(0, dp(44), .68f);
+            preview.gravity = Gravity.CENTER_VERTICAL;
+            composer.addView(attachmentRow, 1, preview);
+        } else {
+            LinearLayout.LayoutParams preview = new LinearLayout.LayoutParams(-1, -2);
+            preview.bottomMargin = dp(4);
+            panel.addView(attachmentRow, panel.indexOfChild(composer), preview);
+        }
+        updateRemoveLabel();
+    }
+
+    private void updateRemoveLabel() {
+        String label = selectedAttachment != null && !selectedAttachment.images.isEmpty() ? "移除图片" : "移除附件";
+        boolean inline = attachmentRow.getParent() == composer;
+        removeAttachment.setText(inline ? "移除" : label);
+        removeAttachment.setContentDescription(label);
+        removeAttachment.setPadding(dp(inline ? 8 : 13), dp(6), dp(inline ? 8 : 13), dp(6));
     }
 
     private void send() {
@@ -1363,21 +1392,26 @@ final class LocalAgentUi {
         boolean full;
         private JSONObject anchor;
         private int anchorOffset;
+        private long lastMoveTime;
 
         ConversationScroll() {
             super(LocalAgentUi.this.activity);
-            latest = ChatSurfaceUi.pillButton(activity, palette, "回到最新", false, false, this::showLatest);
-            latest.setElevation(dp(3));
-            latest.setCompoundDrawablePadding(dp(3));
+            latest = ChatSurfaceUi.pillButton(activity, palette, "", false, false, this::showLatest);
             latest.setMinHeight(dp(40));
-            latest.setVisibility(INVISIBLE);
+            latest.setVisibility(GONE);
             styleLatest();
         }
 
         private void styleLatest() {
             int ink = unread ? palette.primaryCtaInk : palette.text;
             int fill = unread ? palette.primaryCtaFill : palette.dialogStart;
-            latest.setText(unread ? "有新消息" : "回到最新");
+            String label = unread ? "有新消息" : "回到最新";
+            boolean compact = getResources().getDisplayMetrics().widthPixels < dp(480);
+            latest.setContentDescription(label);
+            latest.setTooltipText(label);
+            latest.setText(compact ? "" : label);
+            latest.setCompoundDrawablePadding(compact ? 0 : dp(3));
+            latest.setPadding(dp(11), dp(6), dp(11), dp(6));
             latest.setTextColor(ink);
             latest.setCompoundDrawablesRelative(ChatSurfaceUi.icon(activity, UiIcon.Shape.CHEVRON_DOWN, ink, 18), null, null, null);
             latest.setBackground(ChatSurfaceUi.ripple(activity, palette, fill | 0xff000000, palette.rim, DesignTokens.RADIUS_PILL));
@@ -1443,6 +1477,18 @@ final class LocalAgentUi {
             updatePosition();
         }
 
+        @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == android.view.MotionEvent.ACTION_DOWN) lastMoveTime = 0;
+            if (action == android.view.MotionEvent.ACTION_MOVE) lastMoveTime = event.getEventTime();
+            // Some devices retain the last drag velocity across a stationary hold with no MOVE events.
+            boolean held = action == android.view.MotionEvent.ACTION_UP && lastMoveTime != 0
+                    && event.getEventTime() - lastMoveTime >= android.view.ViewConfiguration.getTapTimeout();
+            boolean handled = super.onTouchEvent(event);
+            if (held && handled) fling(0);
+            return handled;
+        }
+
         @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
             super.onScrollChanged(x, y, oldX, oldY);
             updatePosition();
@@ -1456,7 +1502,7 @@ final class LocalAgentUi {
                 unread = false;
                 styleLatest();
             }
-            latest.setVisibility(unread || remaining > dp(48) ? VISIBLE : INVISIBLE);
+            latest.setVisibility(unread || remaining > dp(48) ? VISIBLE : GONE);
         }
     }
 
@@ -1697,7 +1743,7 @@ final class LocalAgentUi {
             LocalAgentImage.Image first = attachment.images.get(0);
             imagePreview.setImageBitmap(BitmapFactory.decodeByteArray(first.jpeg, 0, first.jpeg.length));
         }
-        removeAttachment.setText(attachment.images.isEmpty() ? "移除附件" : "移除图片");
+        updateRemoveLabel();
         attachmentRow.setVisibility(View.VISIBLE);
         status.setVisibility(View.GONE);
         updateModelLabel();
