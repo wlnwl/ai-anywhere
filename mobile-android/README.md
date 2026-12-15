@@ -1,6 +1,6 @@
 # AI Anywhere 安卓版
 
-[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [0.9.3 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.3)
+[下载最新 APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [最新版本说明](https://github.com/wlnwl/ai-anywhere/releases/latest)
 
 ## 任务指挥与成果交付
 
@@ -37,6 +37,10 @@
 ## 手机上直接用 Agent
 
 从首页打开「手机 Agent」，也可以长按桌面的 AI Anywhere 图标，选择「手机 Agent」回到上次的本机对话。问「这台手机还剩多少内存」可以直接拿到带采样时间的 Android 系统读数。聊天、草稿和选用的资料保存在本机。这个入口可以在连接电脑和登录团队之前使用。
+
+在「手机 Agent」里，短消息气泡贴合文字，发送回执跟在消息末尾。上翻记录或选中文字时，收到新回复也会停在原处。点「有新消息」或「回到最新」可跳到末尾，自己发送消息时也会回到底部。
+
+输入框从一行开始，最多展开五行。横屏打字时，如果键盘上方空间不足，标题和模型选择会暂时收起，关闭键盘即可恢复。切换对话会保留各自未发送的草稿。
 
 点聊天右上角的模型名可切换模型，未配置时按钮显示「选用模型」。点聊天标题打开「对话选项」，可管理本机对话、任务、设备工具和已选资料，也可从这里选择图片。输入框左侧的「＋」可直接添加一张图片或一个 PDF、Word（.doc、.docx）、TXT 文件。看到附件名后即可发送，也可补充问题、更换或移除附件。Word 和 TXT 会把正文交给文字模型，每份最多 8 MiB、32,000 个 UTF-16 字符。
 

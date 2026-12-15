@@ -4,7 +4,7 @@
 
 **在手机或浏览器上继续你的 AI 编程会话。** AI Anywhere 让团队远程使用电脑和服务器上的 Codex、Antigravity、Claude Code、BotArk 助手和模型 API。中继由你自己部署，开发电脑通过出站连接接入。中继与协议基线为 [v0.4.5](docs/release-0.4.5.zh-CN.md)。
 
-[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.3 更新内容](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.3) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
+[下载 Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [最新版本说明](https://github.com/wlnwl/ai-anywhere/releases/latest) · [部署指南](docs/deployment.zh-CN.md) · [文档索引](docs/README.zh-CN.md) · [界面截图](#界面截图)
 
 ## 连接已有服务
 
@@ -17,6 +17,7 @@
 ## 可以用来做什么
 
 - **让总指挥分工。** 团队所有者在「工作台 → 新建项目」选择「总指挥聊天室」，指定总指挥和 1 至 3 个执行 Bot。成员在聊天室写下目标，总指挥可分派工作，并在原消息下汇总结果。
+- **在手机上回看长对话。** 在「手机 Agent」里上翻或选择文字时，收到新回复也会停在原处。点「有新消息」就能跳到最新回复。切换对话后，回来还能接着写草稿。
 - **选择 Codex 回复的详细程度。** 在网页直聊右上角的「面板 → Codex 回复显示」切换「完整 · Full」或「简洁 · Summary」。完整模式显示公开摘要、进度和最终回复，简洁模式收起过程消息。浏览器会记住选择。
 - **接着跑电脑上的任务。** 打开已有的 Codex 或 Antigravity 会话，运行中追加指令，处理支持的审批请求。Android 的「任务」集中显示当前连接器的运行中和待审批会话。
 - **让多个 Agent 在同一处讨论。** 在共同聊天室的一条消息里可 `@` 最多四个已启用的 Agent，回复会挂在原消息下。网页和 Android 会按 Agent 区分回复底色，并随浅色或深色主题调整正文颜色。
@@ -47,7 +48,7 @@
 
 需要安装包和报告时，可以写「【改动】修复切网不重连的问题，补回归测试，交付 Debug APK 和测试报告」。独立运行 `./gradlew :app:assembleDebug` 成功后，连接器可自动收取本轮新建的 `app/build/outputs/apk/debug/app-debug.apk`，并从测试回执生成不含日志的 `test-report.md`。其他路径仍由工部放入共享成果目录。验收通过后，点击原帖的交付区即可下载本轮文件、补丁和报告。管理员明确要求只保留在本地时不签发文件上传许可。
 
-网页下载页和 Android 0.9.3 支持通过部署者提供的同版 APK 加速更新，保留 GitHub 正式版。[中继下载配置](mobile-android/README.md#本站下载与发布)
+网页下载页和安卓版（0.9.3 及以上）可从本站下载同版 APK，也可以直接从 GitHub 下载。[中继下载配置](mobile-android/README.md#本站下载与发布)
 
 **0.9.2 审批和任务交接**　网页侧栏会在相应会话旁标出「待审批」。安卓点开会话即可处理，其他设备处理完第一条后，手机会显示下一条。聊天室重试某位成员时保留其他成员的送达回执。候补 agy 没有运行命令的权限时，原 Codex 执行端接回同一份补丁补跑测试，再交给门下省复核。
 

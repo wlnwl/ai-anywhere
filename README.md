@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Continue your coding sessions from your phone or browser.** AI Anywhere connects your team's browser and Android clients to Codex, Antigravity, Claude Code, BotArk, and model APIs. The relay is self-hosted, and your development machines connect to it over outbound connections. Relay and protocol baseline: [v0.4.5](docs/release-0.4.5.md).
 
-[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Android 0.9.3 release notes](https://github.com/wlnwl/ai-anywhere/releases/tag/android-v0.9.3) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
+[Download Android APK](https://github.com/wlnwl/ai-anywhere/releases/latest/download/AIAnywhere.apk) · [Latest release notes](https://github.com/wlnwl/ai-anywhere/releases/latest) · [Deployment guide](docs/deployment.md) · [Documentation](docs/README.md) · [Screenshots](#screenshots)
 
 ## Connect to an existing relay
 
@@ -17,6 +17,7 @@ English | [简体中文](README.zh-CN.md)
 ## What you can do
 
 - **Delegate through a coordinator.** In the web workbench, a team owner can create a project with the **Coordinator room** template and choose a lead and one to three worker bots. Post a goal in the room. The coordinator can delegate to the workers and summarize their results under your original message.
+- **Read long chats on Android.** In Phone Agent, scroll up or select text without losing your place when a reply arrives. Tap the new-message button to catch up. The composer expands as you type and keeps your draft when you switch chats.
 - **Choose how much Codex shows.** Open the panel at the top right of a web chat and look for **Codex reply display**. Full shows public summaries, progress updates, and final replies. Summary folds away the progress messages. The browser remembers your choice.
 - **Continue real coding sessions.** Open a Codex or Antigravity session, send a follow-up while it runs, and handle supported approval requests. Android's **Tasks (任务)** view lists running sessions and requests awaiting approval on the selected connector.
 - **Collaborate in a project room.** Mention up to four enabled agents in one message. Their replies stay under the original post. Web and Android give each agent a consistent reply background and adjust text colors for the selected light or dark theme.
@@ -47,7 +48,7 @@ In Project settings, an owner can save up to 32 shared rules, facts or lessons o
 
 To request both deliverables, try “Fix reconnection after a network change, add a regression test and deliver a Debug APK and a test report.” After a successful standalone `./gradlew :app:assembleDebug`, the connector can collect a newly created `app/build/outputs/apk/debug/app-debug.apk` and produce `test-report.md` from test receipts without raw logs. Use the evidence directory for custom outputs. Open the original post to download accepted files, patches and reports. A local-only instruction withholds the file upload grant.
 
-The download page and Android 0.9.3 can use a [relay copy of the GitHub release](mobile-android/README.md#本站下载与发布). GitHub remains available for direct downloads and updates.
+The download page and the Android app (0.9.3 and later) can use a [relay copy of the GitHub release](mobile-android/README.md#本站下载与发布). GitHub remains available for direct downloads and updates.
 
 **Approvals and handoffs (0.9.2).** A pending approval appears next to the conversation in the web sidebar. Tap that conversation on Android to review the request. If someone handles it on another device, the next pending request appears. Retrying one teammate’s reply keeps other delivery receipts. When a restricted agy backup returns a patch, the original Codex worker can run the missing checks on that same patch before independent review.
 
