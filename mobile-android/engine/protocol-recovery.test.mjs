@@ -236,6 +236,64 @@ function loginForChats(h, id = 'member-a', origin = chatRelay) {
   return socket;
 }
 
+test('phone model list retries once and still accepts the original response after four seconds', () => {
+  const h = harness();
+  const ws = loginForChats(h);
+  h.context.phoneAgentRequest('phoneAgent.models', {}, 'list', 'member-a', chatRelay);
+  const requests = () => ws.frames.filter(frame => frame.action === 'phoneAgent.models');
+  const replies = () => h.events.filter(event => event.type === 'phoneAgentResponse');
+  h.advance(3999);
+  assert.equal(requests().length, 1);
+  h.advance(1);
+  const [first, retry] = requests();
+  assert.equal(requests().length, 2);
+  assert.equal(first.requestId, retry.requestId);
+  assert.equal(retry.payload.includeComputerModels, true);
+  const answer = (request, name) => ws.server({
+    type: 'relay.response', requestId: request.requestId, ok: true, data: { accountId: 'member-a', channels: [name] },
+  });
+  h.advance(1000);
+  answer(first, 'original');
+  assert.equal(replies().length, 1);
+  answer(retry, 'duplicate');
+  h.advance(30000);
+  assert.deepEqual(replies().map(event => [event.requestId, event.ok, event.data.channels]), [['list', true, ['original']]]);
+  assert.equal(requests().length, 2);
+});
+
+test('only the model list may retry on timeout, never a completion or an explicit error', () => {
+  const h = harness();
+  const ws = loginForChats(h);
+  const call = (action, id) => h.context.phoneAgentRequest(action, {}, id, 'member-a', chatRelay);
+  call('phoneAgent.models', 'denied');
+  ws.server({ type: 'relay.response', requestId: ws.frames.at(-1).requestId, ok: false, error: 'account_login_required' });
+  call('phoneAgent.models', 'missing');
+  call('phoneAgent.complete', 'send');
+  h.advance(12000);
+  const replies = () => h.events.filter(event => event.type === 'phoneAgentResponse');
+  assert.deepEqual(replies().map(event => [event.requestId, event.error]),
+    [['denied', 'account_login_required'], ['missing', 'phone_model_list_timeout']]);
+  h.advance(130000);
+  assert.equal(ws.frames.filter(frame => frame.action === 'phoneAgent.models').length, 3);
+  assert.equal(ws.frames.filter(frame => frame.action === 'phoneAgent.complete').length, 1);
+  assert.equal(replies().length, 3);
+});
+
+test('leaving the app, account, or relay stops the model list retry', () => {
+  for (const leave of ['background', 'account', 'relay', 'closed']) {
+    const h = harness();
+    const ws = loginForChats(h);
+    h.context.phoneAgentRequest('phoneAgent.models', {}, 'list', 'member-a', chatRelay);
+    if (leave === 'background') h.context.setForeground(false);
+    if (leave === 'account') loginForChats(h, 'member-b');
+    if (leave === 'relay') loginForChats(h, 'member-a', 'https://another.test');
+    if (leave === 'closed') ws.close(1006);
+    h.advance(30000);
+    assert.equal(h.sockets.flatMap(s => s.frames).filter(f => f.action === 'phoneAgent.models').length, 1, leave);
+    assert.equal(h.events.filter(e => e.type === 'phoneAgentResponse' && e.requestId === 'list').length, 1, leave);
+  }
+});
+
 test('phone model requests reuse the selected secure channel and use another host without changing chats', async () => {
   const h = harness();
   const ws = loginForChats(h);

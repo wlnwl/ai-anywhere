@@ -87,6 +87,9 @@ public final class LocalAgentModelEditorTest {
         check(LocalAgentRelay.friendlyError("phone_model_auth_required").contains("登录")
                 && LocalAgentRelay.friendlyError("phone_model_offline").contains("离线")
                 && LocalAgentRelay.friendlyError("phone_model_timeout").contains("时限"), "node diagnostics distinguish sign-in, offline and timeout");
+        check(LocalAgentRelay.friendlyError("phone_model_list_timeout").contains("列表读取超时")
+                && LocalAgentRelay.friendlyError("relay_disconnected").contains("连接已中断"),
+                "catalogue timeout is distinct from a disconnected relay");
         String[][] connectorErrors = {
                 {"unavailable", "重新选择"}, {"busy", "另一条请求"}, {"media_unsupported", "支持看图"}, {"attachment_limit", "减少页数"},
                 {"invalid_request", "本次输入"}, {"invalid_tools", "工具定义"}, {"invalid_output", "格式"},

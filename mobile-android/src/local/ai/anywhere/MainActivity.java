@@ -598,6 +598,7 @@ public class MainActivity extends Activity {
  void openCourtRoom() { endComputerDiagnostic(); researchRoom.open(true); }
 
  private void openActions() {
+   if (actionsSheet != null && actionsSheet.dialog.isShowing()) return;
    DialogUi.Sheet sheet = popupUi.create("", "更多操作", "");
    actionsSheet = sheet;
    sheet.dialog.setOnDismissListener(dialog -> { if (actionsSheet == sheet) actionsSheet = null; });

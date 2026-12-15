@@ -12,6 +12,8 @@ import android.view.View;
 import android.view.WindowManager;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Device checks operate only on two disposable, test-only packages. */
 final class DeviceQa {
@@ -39,7 +41,29 @@ final class DeviceQa {
             if (SystemClock.uptimeMillis() > end) throw new AssertionError("orientation not applied");
             SystemClock.sleep(40);
         }
-        test.waitForIdleSync();
+        // Configuration can change before the rotation and the input window settle.
+        // Require a visible, focused frame, then recheck after the transition.
+        View decor = activity.getWindow().getDecorView();
+        CountDownLatch ready = new CountDownLatch(1);
+        decor.postOnAnimation(new Runnable() {
+            long focusedSince;
+            public void run() {
+                long now = SystemClock.uptimeMillis();
+                if (now >= end) return;
+                if (decor.isShown() && decor.hasWindowFocus() && decor.isLaidOut()
+                        && (decor.getWidth() > decor.getHeight()) == landscape) {
+                    if (focusedSince == 0) focusedSince = now;
+                    if (now - focusedSince >= 250) { ready.countDown(); return; }
+                } else focusedSince = 0;
+                decor.postOnAnimation(this);
+            }
+        });
+        try {
+            if (!ready.await(5, TimeUnit.SECONDS)) throw new AssertionError("QA window did not receive input focus");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
     }
 
     static Activity launch(Instrumentation test, boolean landscape) throws Exception {

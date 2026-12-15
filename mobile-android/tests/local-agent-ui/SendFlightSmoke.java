@@ -189,6 +189,25 @@ public final class SendFlightSmoke extends Instrumentation {
                 });
             }
             result.putString("connectionOpenMs", openings.toString());
+            awaitLayout(activity.getWindow().getDecorView(), 120);
+            Object actions = ui(() -> {
+                call(activity, "openActions");
+                Object first = field(activity, "actionsSheet");
+                call(activity, "openActions");
+                check(first == field(activity, "actionsSheet"), "double tap stacked the settings menu");
+                return first;
+            });
+            View menu = (View) field(actions, "panel");
+            awaitLayout(menu, 180);
+            ui(() -> {
+                check(menu.hasWindowFocus(), "settings menu did not take focus");
+                call(actions, "dismiss");
+                return null;
+            });
+            awaitLayout(activity.getWindow().getDecorView(), 180);
+            check(ui(() -> activity.hasWindowFocus() && field(activity, "actionsSheet") == null),
+                    "settings menu retained focus after dismissal");
+            result.putString("singleActionsSheet", "true");
         }
 
         // Exercise the real dialog with local counters. No network, download or installation.

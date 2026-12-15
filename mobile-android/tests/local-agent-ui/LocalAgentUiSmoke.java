@@ -252,6 +252,10 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         ui(() -> {
             method(local, "openModelSettings").invoke(local);
             tapAction(local, "管理模型配置");
+            return null;
+        });
+        waitForProfile(local, "模型配置：QA configuration");
+        ui(() -> {
             tapAction(local, "添加自定义 API");
             find(latest(local).getWindow().getDecorView(), "Gemini 原生").performClick();
             java.util.List<EditText> inputs = new java.util.ArrayList<>();
@@ -266,6 +270,7 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         Object second = method(credentials, "load").invoke(credentials);
         require(!firstId.equals(field(second, "profileId")) && "qa-other-account-key".equals(field(second, "apiKey")),
                 "new configuration selected with its own credential for the same model and service");
+        waitForProfile(local, "模型配置：QA configuration");
         ui(() -> {
             tapAction(local, "模型配置：QA configuration");
             tapAction(local, "使用这个配置");
@@ -274,15 +279,33 @@ public final class LocalAgentUiSmoke extends Instrumentation {
         Object again = method(credentials, "load").invoke(credentials);
         require(firstId.equals(field(again, "profileId")) && "qa-fake-key-never-sent".equals(field(again, "apiKey")),
                 "selecting first configuration brings back only that account's key");
+        waitForProfile(local, "模型配置：QA second");
         ui(() -> {
             tapAction(local, "模型配置：QA second");
             tapAction(local, "删除这项配置");
             confirmProfileRemoval(local);
+            return null;
+        });
+        waitForProfile(local, "模型配置：QA configuration");
+        ui(() -> {
             tapAction(local, "关闭");
             return null;
         });
         require(firstId.equals(field(method(credentials, "load").invoke(credentials), "profileId")),
                 "removal of inactive configuration leaves selected account usable");
+    }
+
+    private void waitForProfile(Object local, String label) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + 10000;
+        do {
+            if (ui(() -> {
+                Dialog dialog = latest(local);
+                View row = findPrefix(dialog.getWindow().getDecorView(), label);
+                return dialog.isShowing() && row != null && row.isEnabled() && row.isShown() && row.hasWindowFocus();
+            })) return;
+            SystemClock.sleep(30);
+        } while (SystemClock.uptimeMillis() < deadline);
+        require(false, "waiting for saved model row " + label);
     }
 
     private void tapAction(Object local, String label) throws Exception {

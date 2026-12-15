@@ -5256,11 +5256,11 @@ ${visibleText}` };
         emit(responseType, { ...fields, ok: false, error: "phone_model_offline" });
         return;
       }
-      const generation = epoch;
+      const generation2 = epoch;
       const options = { requestId: "phone-inference-" + requestId, timeoutMs: 125e3 };
       const input = { model: payload.model, payload: payload.payload };
       const finish = (result2) => {
-        if (generation === epoch && accountId === teamAccountId && origin === relayOrigin) emit(responseType, { ...fields, ...result2 });
+        if (generation2 === epoch && accountId === teamAccountId && origin === relayOrigin) emit(responseType, { ...fields, ...result2 });
       };
       if (target === route && !channel?.isReady()) {
         finish({ ok: false, error: "phone_model_connection_pending" });
@@ -5273,12 +5273,19 @@ ${visibleText}` };
       });
       return;
     }
-    if (action === "phoneAgent.models") payload = { ...payload, includeComputerModels: true };
+    const modelList = action === "phoneAgent.models";
+    if (modelList) payload = { ...payload, includeComputerModels: true };
     const wireId = "native-chat-" + ++chatSequence;
-    const expire = () => chatResponses.get(wireId)?.();
-    const timer = setTimeout(expire, action === "phoneAgent.complete" ? 125e3 : 2e4);
+    const request = { type: "relay.request", requestId: wireId, action, payload };
+    const expire = () => chatResponses.get(wireId)?.(modelList ? { ok: false, error: "phone_model_list_timeout" } : void 0);
+    const timer = setTimeout(expire, modelList ? 12e3 : action === "phoneAgent.complete" ? 125e3 : 2e4);
+    const generation = epoch;
+    const retry = modelList ? setTimeout(() => {
+      if (foreground && generation === epoch && isRelayReady() && !teamRequestId && teamAccountId === accountId && relayOrigin === origin && chatResponses.has(wireId)) send(request);
+    }, 4e3) : null;
     chatResponses.set(wireId, (frame) => {
       clearTimeout(timer);
+      if (retry !== null) clearTimeout(retry);
       chatResponses.delete(wireId);
       const uncertain = action === "direct.send" ? "direct_delivery_unknown" : action === "collab.room.send" || action === "collab.room.continueCourt" || action === "collab.room.retry" ? "room_delivery_unknown" : action === "collab.createProject" ? "project_create_unknown" : "relay_request_interrupted";
       const sameAccount = action === "direct.channels" || action === "phoneAgent.models" ? frame?.data?.accountId === accountId : action !== "collab.list" || frame?.data?.viewerId === accountId;
@@ -5292,7 +5299,7 @@ ${visibleText}` };
         });
       }
     });
-    if (!send({ type: "relay.request", requestId: wireId, action, payload })) {
+    if (!send(request)) {
       chatResponses.get(wireId)?.({ ok: false, error: "relay_disconnected" });
     }
   }

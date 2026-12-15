@@ -106,6 +106,12 @@ final class LocalAgentRelay {
                 if (waiting != null) waiting.onError("AI Anywhere 中继尚未就绪，请稍后重试。");
                 return;
             }
+            // The engine normally answers in at most 12 s. A suspended or missing WebView
+            // may never start its timer, so let the native picker leave its busy state too.
+            activity.syncHandler.postDelayed(() -> {
+                ModelsListener waiting = pendingLists.remove(reqId);
+                if (waiting != null) waiting.onError(friendlyError("phone_model_list_timeout"));
+            }, 15_000);
             activity.js("phoneAgentRequest('phoneAgent.models',{},"
                     + JSONObject.quote(reqId) + ","
                     + JSONObject.quote(boundAccount) + ","
@@ -264,6 +270,8 @@ final class LocalAgentRelay {
     static String friendlyError(String code) {
         if ("account_login_required".equals(code) || "account_mismatch".equals(code))
             return "请先登录 AI Anywhere 团队账号后再使用线上模型。";
+        if ("phone_model_list_timeout".equals(code))
+            return "模型列表读取超时，请刷新列表重试。";
         if ("relay_disconnected".equals(code) || "relay_request_interrupted".equals(code))
             return "AI Anywhere 中继连接已中断，请稍后重试。";
         if ("unsupported_relay_action".equals(code))

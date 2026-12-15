@@ -32,7 +32,9 @@ foreach ($case in $Cases) {
         { $_ -in 'files','picker','settings' } { $class='LocalAgentModelRolesSmoke'; '-e','roles',$case }
         default { '-e',($case+'Only'),'true' }
     }
-    $lines=Invoke-DeviceAdb shell am instrument -w -r @flags "$runner/local.ai.anywhere.qa.$class"
+    # A denied background launch can leave am instrument waiting indefinitely on MIUI.
+    # Bound the wait on the device, preserving the result and the failure status.
+    $lines=Invoke-DeviceAdb shell timeout -k 5 120 am instrument -w -r @flags "$runner/local.ai.anywhere.qa.$class"
     $lines | Set-Content -LiteralPath "$dir/$case.log" -Encoding utf8
     if ($lines -notcontains 'INSTRUMENTATION_CODE: -1' -or !($lines -match '^INSTRUMENTATION_RESULT: (ok=true|result=PASS)')) {
         throw "Device case $case failed. Inspect $dir/$case.log"

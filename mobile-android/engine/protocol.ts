@@ -156,12 +156,22 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
     });
     return;
   }
-  if (action === 'phoneAgent.models') payload = { ...payload, includeComputerModels: true };
+  const modelList = action === 'phoneAgent.models';
+  if (modelList) payload = { ...payload, includeComputerModels: true };
   const wireId = 'native-chat-' + (++chatSequence);
-  const expire = () => chatResponses.get(wireId)?.();
-  const timer = setTimeout(expire, action === 'phoneAgent.complete' ? 125_000 : 20_000);
+  const request = { type: 'relay.request', requestId: wireId, action, payload };
+  const expire = () => chatResponses.get(wireId)?.(modelList ? { ok: false, error: 'phone_model_list_timeout' } : undefined);
+  const timer = setTimeout(expire, modelList ? 12_000 : action === 'phoneAgent.complete' ? 125_000 : 20_000);
+  // Retry only the read-only catalogue. Keep the same ID so a slow original response
+  // can still finish the request. The first response removes the only callback.
+  const generation = epoch;
+  const retry = modelList ? setTimeout(() => {
+    if (foreground && generation === epoch && isRelayReady() && !teamRequestId
+      && teamAccountId === accountId && relayOrigin === origin && chatResponses.has(wireId)) send(request);
+  }, 4_000) : null;
   chatResponses.set(wireId, frame => {
     clearTimeout(timer);
+    if (retry !== null) clearTimeout(retry);
     chatResponses.delete(wireId);
     // Refresh server state before retrying an operation whose acknowledgement was lost.
     const uncertain = action === 'direct.send' ? 'direct_delivery_unknown'
@@ -176,7 +186,7 @@ function chatRequest(area: ChatArea, action: string, payload: Frame, requestId: 
         error: frame?.ok ? 'account_mismatch' : String(frame?.error || uncertain) });
     }
   });
-  if (!send({ type: 'relay.request', requestId: wireId, action, payload })) {
+  if (!send(request)) {
     chatResponses.get(wireId)?.({ ok: false, error: 'relay_disconnected' });
   }
 }

@@ -47,7 +47,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -68,6 +71,7 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
             VISION_NAME = "QA 视觉 B",
             OTHER_NAME = "QA 主 C",
             GEMINI_NAME = "QA 视觉 G";
+    private static final String ACTIVE_ROW = "模型配置：" + MAIN_NAME + "，当前使用";
     private static final String SIGNATURE = "qa-vision-only-private-signature";
     private static final String GEMINI_SIGNATURE = "qa-gemini-only-private-signature";
     private static final String DRAFT = "模型分工测试保留的独立草稿";
@@ -540,20 +544,39 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
         Object profiles = field(chat, "modelProfiles");
         List<?> owned = (List<?>) field(profiles, "owned");
         ArrayList<Long> opens = new ArrayList<>(), times = new ArrayList<>();
+        ArrayList<Long> clicks = new ArrayList<>(), firstRows = new ArrayList<>();
         setDraft("切换设置后保留的草稿");
         for (int i = 0; i < 6; i++) {
+            AtomicLong firstRowUs = new AtomicLong();
             long start = SystemClock.elapsedRealtimeNanos();
             View panel = ui(() -> {
-                check(button.performClick(), "open model settings");
-                return (View) field(owned.get(0), "panel");
+                long clickStart = SystemClock.elapsedRealtimeNanos();
+                boolean handled = button.performClick();
+                clicks.add((SystemClock.elapsedRealtimeNanos() - clickStart) / 1000);
+                check(handled, "open model settings");
+                View root = (View) field(owned.get(0), "panel");
+                // Sample on frame boundaries, independently of the instrumentation polling interval.
+                root.postOnAnimation(new Runnable() {
+                    public void run() {
+                        if (!root.isAttachedToWindow()) return;
+                        long elapsed = SystemClock.elapsedRealtimeNanos() - clickStart;
+                        if (activeRowReady(root)) firstRowUs.set(elapsed / 1000);
+                        else if (elapsed < TimeUnit.SECONDS.toNanos(15)) root.postOnAnimation(this);
+                    }
+                });
+                return root;
             });
             waitForIdleSync();
             waitFor(() -> ui(panel::hasWindowFocus), "settings got focus");
             opens.add((SystemClock.elapsedRealtimeNanos() - start) / 1000000);
+            waitFor(() -> firstRowUs.get() > 0, "active model row is interactive");
+            firstRows.add(firstRowUs.get());
             ui(() -> ((View) field(owned.get(0), "secondary")).performClick());
             waitFor(() -> ui(button::hasWindowFocus), "chat regained focus");
         }
         report.putString("openMs", opens.toString());
+        report.putString("clickUs", clicks.toString());
+        report.putString("firstRowUs", firstRows.toString());
         stage = "model_settings_search";
         // Supply only a model-list response. No credentials or network for the simulated relay.
         Object relay = field(activity, "localAgentRelay");
@@ -611,7 +634,70 @@ public final class LocalAgentModelRolesSmoke extends Instrumentation {
                 return null;
             });
         }
+        verifyBlockedRead(report, button, profiles, owned);
         check("切换设置后保留的草稿".equals(draft()) && fixture.requests.get() == 0, "no draft loss or inference");
+    }
+
+    private static boolean activeRowReady(View panel) {
+        View row = find(panel, ACTIVE_ROW);
+        return row != null && row.hasWindowFocus() && row.isShown() && row.isLaidOut()
+                && row.isEnabled() && row.isClickable();
+    }
+
+    private void verifyBlockedRead(Bundle report, View button, Object profiles, List<?> owned) throws Exception {
+        try {
+            profiles.getClass().getDeclaredField("reading");
+        } catch (NoSuchFieldException baseline) {
+            return; // 0.9.8 reads synchronously. Never hold its credential lock on this path.
+        }
+        stage = "model_settings_blocked_read";
+        waitFor(() -> ui(button::hasWindowFocus), "chat focused before stalled read");
+        Object first, next;
+        // A bounded get releases LOCK even if a regression tries to decrypt on the main thread.
+        synchronized (field(credentials, "LOCK")) {
+            FutureTask<Object> open = new FutureTask<>(() -> {
+                check(button.performClick() && owned.size() == 1, "open while credentials are locked");
+                Object page = owned.get(0);
+                check(button.performClick() && owned.size() == 1 && owned.get(0) == page
+                        && field(profiles, "reading") == page, "double tap keeps one pending sheet");
+                return page;
+            });
+            activity.runOnUiThread(open);
+            first = open.get(1500, TimeUnit.MILLISECONDS);
+            View close = (View) field(first, "secondary");
+            FutureTask<Object> reopen = new FutureTask<>(() -> {
+                check(field(profiles, "reading") == first && close.isEnabled() && close.performClick()
+                        && !((Dialog) field(first, "dialog")).isShowing(), "close before read finishes");
+                check(button.performClick() && owned.size() == 1, "reopen before read finishes");
+                Object page = owned.get(0);
+                check(page != first && field(profiles, "reading") == page
+                        && find((View) field(page, "panel"), ACTIVE_ROW) == null, "fresh pending sheet");
+                return page;
+            });
+            activity.runOnUiThread(new Runnable() {
+                public void run() {
+                    if (reopen.isDone()) return;
+                    if (close.isShown() && close.hasWindowFocus() && close.isLaidOut()) reopen.run();
+                    else close.postOnAnimation(this);
+                }
+            });
+            try {
+                next = reopen.get(1500, TimeUnit.MILLISECONDS);
+            } finally {
+                reopen.cancel(false);
+            }
+        }
+        waitFor(() -> ui(() -> field(profiles, "reading") == null && owned.size() == 1
+                && owned.get(0) == next && activeRowReady((View) field(next, "panel"))),
+                "only the reopened model page becomes interactive");
+        ui(() -> {
+            check(find((View) field(first, "panel"), ACTIVE_ROW) == null, "old sheet never populated");
+            check(((View) field(next, "secondary")).performClick(), "close reopened sheet");
+            return null;
+        });
+        waitFor(() -> ui(() -> owned.isEmpty() && field(profiles, "reading") == null
+                && button.hasWindowFocus()), "no pending sheet or lost chat focus");
+        report.putBoolean("blockedReadRecovery", true);
     }
 
     private static boolean visible(View root, String label) {
