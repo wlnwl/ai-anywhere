@@ -26,6 +26,7 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.PathInterpolator;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -222,6 +223,7 @@ final class DialogUi {
     }
 
     final class Sheet {
+        private static final int MIN_EDITOR_WITH_HEADER_DP = 202;
         final Dialog dialog;
         final LinearLayout content;
         private final LinearLayout panel;
@@ -231,7 +233,7 @@ final class DialogUi {
         private final LinearLayout footer;
         private final Button primary;
         private final Button secondary;
-        private ViewTreeObserver.OnGlobalLayoutListener keyboardWatcher;
+        private final ViewTreeObserver.OnGlobalLayoutListener keyboardWatcher = this::syncKeyboardHeight;
         private int lastVisibleHeight;
         private boolean primaryEnabled = true;
         private boolean busy;
@@ -242,8 +244,22 @@ final class DialogUi {
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             dialog.setCanceledOnTouchOutside(true);
 
-            // A wrap-content panel grows with content and shrinks above the keyboard.
+            LinearLayout header = new LinearLayout(activity);
+            grabber = new View(activity);
+            // A floating window can still report its old keyboard bounds after the IME leaves.
+            View owner = activity.getWindow().getDecorView();
             panel = new LinearLayout(activity) {
+                @Override protected void onAttachedToWindow() {
+                    super.onAttachedToWindow();
+                    lastVisibleHeight = visibleDialogHeight();
+                    owner.getViewTreeObserver().addOnGlobalLayoutListener(keyboardWatcher);
+                }
+
+                @Override protected void onDetachedFromWindow() {
+                    owner.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
+                    super.onDetachedFromWindow();
+                }
+
                 @Override protected void onMeasure(int widthSpec, int heightSpec) {
                     int screenHeight = activity.getResources().getDisplayMetrics().heightPixels;
                     int visibleHeight = visibleDialogHeight();
@@ -252,16 +268,23 @@ final class DialogUi {
                     if (View.MeasureSpec.getMode(heightSpec) != View.MeasureSpec.UNSPECIFIED && supplied > 0) {
                         cap = Math.min(cap, supplied);
                     }
+                    boolean compact = activity.getResources().getDisplayMetrics().widthPixels < dp(600);
+                    boolean typing = dialog.getCurrentFocus() instanceof EditText && visibleHeight < screenHeight - dp(48);
+                    boolean shortWindow = typing && cap < dp(280);
+                    grabber.setVisibility(compact && !shortWindow ? VISIBLE : GONE);
+                    boolean tiny = shortWindow && cap < dp(MIN_EDITOR_WITH_HEADER_DP);
+                    boolean validation = error.length() > 0;
+                    header.setVisibility(tiny || (shortWindow && validation) ? GONE : VISIBLE);
+                    error.setVisibility(validation && !tiny ? VISIBLE : GONE);
+                    setPadding(dp(20), dp(shortWindow ? 5 : compact ? 10 : 18), dp(20), dp(shortWindow ? 5 : 20));
                     super.onMeasure(widthSpec, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST));
                 }
             };
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setPadding(dp(20), dp(12), dp(20), dp(20));
             panel.setFocusableInTouchMode(true);
             FrostedSurface.attach(dialog.getWindow(), panel, DesignTokens.sheetSurface(palette,
                     dp(DesignTokens.RADIUS_PANEL_HERO), dp(DesignTokens.STROKE_RIM_DP)));
 
-            grabber = new View(activity);
             grabber.setBackground(rounded(palette.indicatorOutline, Color.TRANSPARENT, DesignTokens.RADIUS_PILL));
             grabber.setAlpha(.55f);
             grabber.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -270,7 +293,6 @@ final class DialogUi {
             grabberLayout.bottomMargin = dp(10);
             panel.addView(grabber, grabberLayout);
 
-            LinearLayout header = new LinearLayout(activity);
             header.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout titles = new LinearLayout(activity);
             titles.setOrientation(LinearLayout.VERTICAL);
@@ -307,12 +329,14 @@ final class DialogUi {
             header.addView(close, closeLayout);
             panel.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
+            LinearLayout body = new LinearLayout(activity);
+            body.setOrientation(LinearLayout.VERTICAL);
             if (description != null && !description.isEmpty()) {
                 TextView descriptionView = text(description, 13, palette.muted);
                 descriptionView.setLineSpacing(dp(4), 1f);
                 LinearLayout.LayoutParams descriptionLayout = new LinearLayout.LayoutParams(-1, -2);
                 descriptionLayout.topMargin = dp(8);
-                panel.addView(descriptionView, descriptionLayout);
+                body.addView(descriptionView, descriptionLayout);
             }
 
             scroller = new ScrollView(activity);
@@ -322,10 +346,14 @@ final class DialogUi {
             scroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             content = new LinearLayout(activity);
             content.setOrientation(LinearLayout.VERTICAL);
-            scroller.addView(content, new ScrollView.LayoutParams(-1, -2));
-            LinearLayout.LayoutParams scrollLayout = new LinearLayout.LayoutParams(-1, -2, 1f);
-            scrollLayout.topMargin = dp(16);
-            panel.addView(scroller, scrollLayout);
+            LinearLayout.LayoutParams fields = new LinearLayout.LayoutParams(-1, -2);
+            fields.topMargin = dp(16);
+            body.addView(content, fields);
+            scroller.addView(body, new ScrollView.LayoutParams(-1, -2));
+            panel.addView(scroller, new LinearLayout.LayoutParams(-1, -2, 1f));
+            scroller.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (b - t != ob - ot) scroller.post(this::revealFocusedField);
+            });
 
             error = text("", 12, palette.error);
             error.setLineSpacing(dp(3), 1f);
@@ -370,8 +398,6 @@ final class DialogUi {
             if (activity.isFinishing() || activity.isDestroyed() || dialog.isShowing()) return;
             int screenWidth = activity.getResources().getDisplayMetrics().widthPixels;
             boolean compact = screenWidth < dp(600);
-            grabber.setVisibility(compact ? View.VISIBLE : View.GONE);
-            panel.setPadding(dp(20), dp(compact ? 10 : 18), dp(20), dp(20));
             Window window = dialog.getWindow();
             if (window != null) {
                 window.setLayout(Math.min(screenWidth - dp(24), dp(520)), ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -388,7 +414,6 @@ final class DialogUi {
             panel.setScaleX(initialScale);
             panel.setScaleY(initialScale);
             dialog.show();
-            attachKeyboardWatcher();
             if (!animate) return;
             ViewPropertyAnimator entrance = panel.animate()
                     .setDuration(compact ? 240 : 210)
@@ -399,9 +424,7 @@ final class DialogUi {
         }
 
         private int visibleDialogHeight() {
-            Window window = dialog.getWindow();
-            View decor = window != null ? window.getDecorView() : null;
-            View source = decor != null && decor.isAttachedToWindow() ? decor : activity.getWindow().getDecorView();
+            View source = activity.getWindow().getDecorView();
             Rect visible = new Rect();
             source.getWindowVisibleDisplayFrame(visible);
             int height = visible.height() > 0 ? visible.height() : activity.getResources().getDisplayMetrics().heightPixels;
@@ -428,51 +451,25 @@ final class DialogUi {
                 parent = parent.getParent();
             }
             if (!inScroller) return;
-            scroller.post(() -> {
-                Rect rect = new Rect(0, 0, focused.getWidth(), focused.getHeight());
-                focused.requestRectangleOnScreen(rect, false);
-            });
+            Rect field = new Rect();
+            focused.getDrawingRect(field);
+            Rect position = new Rect(field);
+            scroller.offsetDescendantRectToMyCoords(focused, position);
+            // Restore the label above the field when the whole first section fits again.
+            if (position.bottom <= scroller.getHeight()) scroller.scrollTo(0, 0);
+            else focused.requestRectangleOnScreen(field, false);
         }
 
-        private void attachKeyboardWatcher() {
-            Window window = dialog.getWindow();
-            if (window == null) return;
-            View decor = window.getDecorView();
-            lastVisibleHeight = visibleDialogHeight();
-            if (keyboardWatcher != null) {
-                decor.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
-            }
-            keyboardWatcher = () -> {
-                if (!dialog.isShowing()) {
-                    decor.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
-                    keyboardWatcher = null;
-                    return;
-                }
-                int next = visibleDialogHeight();
-                if (next != lastVisibleHeight) {
-                    lastVisibleHeight = next;
-                    panel.requestLayout();
-                    revealFocusedField();
-                }
-            };
-            decor.getViewTreeObserver().addOnGlobalLayoutListener(keyboardWatcher);
-            if (Build.VERSION.SDK_INT >= 30) {
-                decor.setOnApplyWindowInsetsListener((view, insets) -> {
-                    WindowInsets applied = view.onApplyWindowInsets(insets);
-                    panel.requestLayout();
-                    revealFocusedField();
-                    return applied;
-                });
+        private void syncKeyboardHeight() {
+            int next = visibleDialogHeight();
+            if (next != lastVisibleHeight) {
+                lastVisibleHeight = next;
+                panel.requestLayout();
             }
         }
 
         void dismiss() {
             panel.animate().cancel();
-            Window window = dialog.getWindow();
-            if (window != null && keyboardWatcher != null) {
-                window.getDecorView().getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
-                keyboardWatcher = null;
-            }
             dialog.dismiss();
         }
 
@@ -500,8 +497,14 @@ final class DialogUi {
         }
 
         void setError(String message) {
+            if (error.length() == 0 && (message == null || message.isEmpty())) return;
             error.setText(message == null ? "" : message);
-            error.setVisibility(message == null || message.isEmpty() ? View.GONE : View.VISIBLE);
+            // A landscape IME can leave room for just the editor and the buttons.
+            if (error.length() > 0 && panel.getHeight() < dp(MIN_EDITOR_WITH_HEADER_DP)
+                    && dialog.getCurrentFocus() instanceof EditText) {
+                activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(panel.getWindowToken(), 0);
+            }
+            panel.requestLayout();
         }
 
         void setPrimaryEnabled(boolean enabled) {

@@ -28,6 +28,7 @@ import org.json.JSONObject;
 
 /** Runs in a dedicated JVM. All HTTPS traffic is intercepted without using a network or TLS secrets. */
 public final class AppUpdatesTest {
+    private static final AppUpdates.DownloadProgress IGNORE = (github, received) -> {};
     private static final String ORIGIN = "https://relay.example:8443";
     private static final String META = ORIGIN + "/downloads/android/latest.json";
     private static final String APK = ORIGIN + "/downloads/android/android-v0.9.3/AIAnywhere.apk";
@@ -132,7 +133,14 @@ public final class AppUpdatesTest {
             routes.put(APK, BYTES);
             routes.put(PUBLIC, BYTES);
             requests.clear();
-            AppUpdates.transfer(release, part);
+            List<String> events = new java.util.ArrayList<>();
+            AppUpdates.DownloadProgress progress = (github, received) ->
+                    events.add((github ? "github:" : "mirror:") + received);
+            AppUpdates.transfer(release, part, progress);
+            check(events.equals(Arrays.asList("mirror:0", "mirror:5")), "mirror start and verified end");
+            check(AppUpdates.downloadStatus(false, 1048576, 4194304).equals("本站 · 25%\n1.0 / 4.0 MB"), "real units");
+            check(AppUpdates.downloadStatus(true, 42, 85).startsWith("GitHub · 49%"), "round progress down");
+            check(AppUpdates.downloadStatus(true, 5, 5).contains("正在校验"), "report verification separately");
             check(requests.equals(Collections.singletonList(APK)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())), "fast mirror only");
             redirect = APK;
             fallback(release, part, "no APK redirects from mirror");
@@ -141,26 +149,32 @@ public final class AppUpdatesTest {
             fallback(release, part, "mirror missing");
             routes.put(APK, new byte[]{1, 2});
             fallback(release, part, "mirror truncated");
+            events.clear();
+            AppUpdates.transfer(release, part, progress);
+            check(events.equals(Arrays.asList("mirror:0", "mirror:2", "github:0", "github:5")),
+                    "restart the count on a new source");
             routes.put(APK, new byte[]{1, 2, 3, 4, 5, 6});
             fallback(release, part, "mirror too large");
             routes.put(APK, new byte[]{1, 2, 3, 4, 5});
             fallback(release, part, "mirror checksum mismatch");
             routes.put(PUBLIC, new byte[]{0, 0, 0, 0, 0});
-            try { AppUpdates.transfer(release, part); throw new AssertionError("invalid fallback body"); }
+            events.clear();
+            try { AppUpdates.transfer(release, part, progress); throw new AssertionError("invalid fallback body"); }
             catch (IOException expected) { check(expected.getMessage().contains("SHA-256"), "corrupt on both"); }
+            check(events.equals(Arrays.asList("mirror:0", "github:0")), "bad digest never shows success");
             redirect = PUBLIC;
             requests.clear();
-            try { AppUpdates.transfer(release, part); throw new AssertionError("external fallback redirect"); }
+            try { AppUpdates.transfer(release, part, IGNORE); throw new AssertionError("external fallback redirect"); }
             catch (IOException expected) { check(!requests.contains("https://unknown.example/fake.apk"), "reject external redirects"); }
             routes.put(ASSET, BYTES);
             requests.clear();
-            AppUpdates.transfer(official, part);
+            AppUpdates.transfer(official, part, IGNORE);
             check(requests.equals(Arrays.asList(PUBLIC, ASSET)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())),
                     "GitHub release asset redirect still works");
             redirect = null;
             requests.clear();
             Thread.currentThread().interrupt();
-            try { AppUpdates.transfer(release, part); throw new AssertionError("cancelled"); }
+            try { AppUpdates.transfer(release, part, IGNORE); throw new AssertionError("cancelled"); }
             catch (IOException expected) { check(requests.isEmpty(), "cancel suppresses both requests"); }
             finally { Thread.interrupted(); }
         } finally { Files.deleteIfExists(part.toPath()); }
@@ -171,7 +185,7 @@ public final class AppUpdatesTest {
 
     private static void fallback(UpdateRelease release, File part, String message) throws Exception {
         requests.clear();
-        AppUpdates.transfer(release, part);
+        AppUpdates.transfer(release, part, IGNORE);
         check(requests.equals(Arrays.asList(APK, PUBLIC)) && Arrays.equals(BYTES, Files.readAllBytes(part.toPath())), message);
     }
 

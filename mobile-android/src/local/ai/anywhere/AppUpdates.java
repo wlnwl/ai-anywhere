@@ -11,6 +11,7 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.widget.ProgressBar;
 import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -206,12 +207,12 @@ final class AppUpdates {
         manual = true;
         if (!currentCheck()) return;
         checkedAccount = account.get();
-        progress("正在下载安装包并校验签名…");
+        DownloadProgress progress = downloadProgress(release);
         run(() -> {
             File output = UpdateApkProvider.file(activity, release.version);
             File part = File.createTempFile("ai-update-", ".apk", activity.getCacheDir());
             try {
-                transfer(release, part);
+                transfer(release, part, progress);
                 verify(part, release.version);
                 Files.move(part.toPath(), output.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally { part.delete(); }
@@ -222,25 +223,56 @@ final class AppUpdates {
         });
     }
 
-    static void transfer(UpdateRelease release, File part) throws Exception {
+    interface DownloadProgress {
+        void report(boolean github, long received);
+    }
+
+    private DownloadProgress downloadProgress(UpdateRelease release) {
+        ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        int side = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+        bar.setPadding(side, 0, side, 0);
+        bar.setMax(100);
+        show(new AlertDialog.Builder(activity).setTitle("下载 AI Anywhere " + release.version)
+                .setMessage("正在连接下载源…").setView(bar)
+                .setNegativeButton("取消", (d, w) -> cancel()).setOnCancelListener(d -> cancel()));
+        AlertDialog active = dialog;
+        return (github, received) -> activity.runOnUiThread(() -> {
+            if (dialog != active || !active.isShowing()) return;
+            bar.setProgress((int) (100 * received / release.size));
+            active.setMessage(downloadStatus(github, received, release.size));
+        });
+    }
+
+    static String downloadStatus(boolean github, long received, long total) {
+        if (received == 0) return github ? "正在连接 GitHub…" : "正在连接本站…";
+        if (received == total) return "下载完成，正在校验安装包签名…";
+        return String.format(Locale.ROOT, "%s · %d%%\n%.1f / %.1f MB",
+                github ? "GitHub" : "本站", 100 * received / total, received / 1048576.0, total / 1048576.0);
+    }
+
+    static void transfer(UpdateRelease release, File part, DownloadProgress progress) throws Exception {
         if (release.relayUrl != null && CookieHandler.getDefault() == null) {
             try {
-                fetchApk(release, part, release.relayUrl, false);
+                fetchApk(release, part, release.relayUrl, false, progress);
                 return;
             } catch (IOException unavailable) {
                 if (Thread.currentThread().isInterrupted()) throw unavailable;
                 // Reopen the temporary file from byte zero and check the same digest.
             }
         }
-        fetchApk(release, part, release.url, true);
+        fetchApk(release, part, release.url, true, progress);
     }
 
-    private static void fetchApk(UpdateRelease release, File part, String url, boolean github) throws Exception {
+    private static void fetchApk(UpdateRelease release, File part, String url, boolean github,
+                                 DownloadProgress progress) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
+        progress.report(github, 0);
         HttpsURLConnection connection = open(url, github);
         try (InputStream stream = connection.getInputStream(); FileOutputStream dest = new FileOutputStream(part)) {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[32768];
             long bytes = 0;
+            long lastPercent = -1;
             int count;
             while ((count = stream.read(buffer)) != -1) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("下载已取消。");
@@ -248,12 +280,19 @@ final class AppUpdates {
                 if (bytes > release.size) throw new IOException("安装包大小与发布记录不符。");
                 dest.write(buffer, 0, count);
                 hash.update(buffer, 0, count);
+                // Publish at most once per percent. Show completion only after checking the digest.
+                long percent = 100 * bytes / release.size;
+                if (percent != lastPercent && bytes < release.size) {
+                    progress.report(github, bytes);
+                    lastPercent = percent;
+                }
             }
             if (bytes != release.size) throw new IOException("安装包下载不完整，请重试。");
             StringBuilder digest = new StringBuilder("sha256:");
             for (byte b : hash.digest()) digest.append(String.format(Locale.ROOT, "%02x", b & 255));
             if (!release.digest.isEmpty() && !digest.toString().equalsIgnoreCase(release.digest))
                 throw new IOException("安装包 SHA-256 摘要与发布记录不一致。");
+            progress.report(github, bytes);
         } finally { connection.disconnect(); }
     }
 

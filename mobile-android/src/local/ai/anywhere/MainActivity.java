@@ -2650,6 +2650,11 @@ public class MainActivity extends Activity {
    sheet.content.addView(popupUi.label("服务器地址"));
    EditText url=popupUi.field("https://example.com:8443/",connectionServerDraft.isEmpty()?server:connectionServerDraft,false);
    url.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+   url.addTextChangedListener(new android.text.TextWatcher() {
+     public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+     public void onTextChanged(CharSequence text, int start, int before, int count) { sheet.setError(""); }
+     public void afterTextChanged(android.text.Editable value) {}
+   });
    sheet.content.addView(url);
    LinearLayout legacyPairing=new LinearLayout(this);
    legacyPairing.setOrientation(LinearLayout.VERTICAL);

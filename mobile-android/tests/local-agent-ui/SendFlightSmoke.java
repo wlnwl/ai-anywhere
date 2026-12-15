@@ -27,11 +27,12 @@ import org.json.JSONObject;
 
 /** Exercises the installed APK's actual phone-agent composer without a relay or model call. */
 public final class SendFlightSmoke extends Instrumentation {
-    private boolean bubblesOnly, keyboardOnly;
+    private boolean bubblesOnly, keyboardOnly, sheetsOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         bubblesOnly = args != null && "true".equals(args.getString("bubblesOnly"));
         keyboardOnly = args != null && "true".equals(args.getString("keyboardOnly"));
+        sheetsOnly = args != null && "true".equals(args.getString("sheetsOnly"));
         start();
     }
     private Object chat;
@@ -48,6 +49,11 @@ public final class SendFlightSmoke extends Instrumentation {
             Activity activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName(
                     "local.ai.anywhere","local.ai.anywhere.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             check(!(Boolean)field(activity,"ready"),"test requires a disconnected computer");
+            if (sheetsOnly) {
+                verifySheets(activity, result);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             chat=field(activity,"localAgentUi");
             ui(() -> { call(chat,"open"); call(chat,"newChat"); return null; });
             awaitLayout((View) field(chat, "rows"), 0);
@@ -100,6 +106,92 @@ public final class SendFlightSmoke extends Instrumentation {
         } catch(Throwable e) { result.putString("failure",android.util.Log.getStackTraceString(e)); finish(Activity.RESULT_CANCELED,result); }
     }
     // Run with -e keyboardOnly true on a landscape emulator with the soft keyboard enabled.
+    private void verifySheets(Activity activity, Bundle result) throws Exception {
+        Object sheet = ui(() -> {
+            call(activity, "connection");
+            return field(activity, "connectionDialog");
+        });
+        ViewGroup content = (ViewGroup) field(sheet, "content");
+        EditText url = (EditText) content.getChildAt(1);
+        View panel = (View) field(sheet, "panel");
+        View scroll = (View) field(sheet, "scroller");
+        View primary = (View) field(sheet, "primary");
+        awaitLayout(panel, 700);
+        int full = panel.getHeight();
+        ui(() -> {
+            check(url.length() == 0, "requires a fresh emulator without a configured server");
+            url.getLocationOnScreen(center);
+            center[0] += url.getWidth() / 2;
+            center[1] += url.getHeight() / 2;
+            return null;
+        });
+        gesture(MotionEvent.ACTION_DOWN, 0);
+        gesture(MotionEvent.ACTION_UP, 0);
+        awaitLayout(panel, 1200);
+        int small = panel.getHeight();
+        check(small < full, "open the soft keyboard on a small emulator");
+        check(contains(scroll, url) && contains(panel, primary), "keyboard clipped the server form");
+        ui(() -> { primary.performClick(); return null; });
+        awaitLayout(panel, 900);
+        TextView error = (TextView) field(sheet, "error");
+        check(error.isShown() && contains(panel, error) && contains(panel, primary)
+                && contains(scroll, url), "validation hid the address or controls");
+        ui(() -> {
+            url.setText("https://example.org");
+            activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(url.getWindowToken(), 0);
+            return null;
+        });
+        awaitLayout(panel, 1000);
+        check(panel.getHeight() == full && scroll.getScrollY() == 0
+                        && contains(scroll, url) && contains(panel, primary),
+                "dialog kept keyboard bounds after dismissal");
+        check(!error.isShown() && "https://example.org".contentEquals(url.getText()),
+                "editing the server retained the old validation error");
+        result.putString("sheet", full + "," + small + "," + panel.getHeight());
+        ui(() -> { call(sheet, "dismiss"); return null; });
+
+        // Exercise the real dialog with local counters. No network, download or installation.
+        Object updates = field(activity, "appUpdates");
+        Class<?> type = Class.forName("local.ai.anywhere.UpdateRelease");
+        java.lang.reflect.Constructor<?> init = type.getDeclaredConstructor(
+                String.class, String.class, String.class, long.class, String.class);
+        init.setAccessible(true);
+        long total = 40L * 1024 * 1024;
+        Object release = init.newInstance("0.9.6", "", "", total, null);
+        Method show = updates.getClass().getDeclaredMethod("downloadProgress", type);
+        show.setAccessible(true);
+        Object callback = ui(() -> show.invoke(updates, release));
+        Method report = show.getReturnType().getDeclaredMethod("report", boolean.class, long.class);
+        report.setAccessible(true);
+        android.app.AlertDialog progress = (android.app.AlertDialog) field(updates, "dialog");
+        View root = progress.getWindow().getDecorView();
+        report.invoke(callback, false, total / 4);
+        awaitLayout(root, 500);
+        check(findText(root, "本站 · 25%\n10.0 / 40.0 MB") != null, "incorrect progress");
+        capture("download-progress");
+        report.invoke(callback, true, 0L);
+        awaitLayout(root, 0);
+        check(findText(root, "正在连接 GitHub…") != null, "fallback did not reset progress");
+        report.invoke(callback, true, total / 2);
+        awaitLayout(root, 180);
+        check(findText(root, "GitHub · 50%\n20.0 / 40.0 MB") != null, "fallback progress missing");
+        ui(() -> { progress.cancel(); return null; });
+        report.invoke(callback, true, total);
+        ui(() -> { check(!progress.isShowing(), "late progress restored dialog"); return null; });
+        result.putString("result", "PASS: server address, keyboard, validation, download progress and cancellation");
+    }
+
+    private boolean contains(View parent, View child) throws Exception {
+        return ui(() -> {
+            int[] outer = new int[2], inner = new int[2];
+            parent.getLocationOnScreen(outer);
+            child.getLocationOnScreen(inner);
+            return child.isShown() && child.getHeight() > 0 && inner[1] >= outer[1]
+                    && inner[1] + child.getHeight() <= outer[1] + parent.getHeight();
+        });
+    }
+
     private void verifyKeyboard(Activity activity, Bundle result) throws Exception {
         EditText editor = (EditText) field(chat, "input");
         View composer = (View) field(chat, "composer");
